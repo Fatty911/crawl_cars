@@ -27,6 +27,8 @@
           <button class="icon-button" id="resetFilters" type="button" title="恢复默认筛选" aria-label="恢复默认筛选">
             <span aria-hidden="true">↺</span>
           </button>
+          <button class="text-button side-panel-toggle" id="toggleSidePanel" type="button"
+                  aria-expanded="true" aria-controls="sidePanel">收起右侧工具栏 »</button>
           <button class="text-button" id="saveHistory" type="button">保存筛选</button>
           <button class="text-button" id="exportCsv" type="button">导出当前CSV</button>
           <button class="text-button" id="exportJson" type="button">导出当前JSON</button>
@@ -127,7 +129,6 @@
               <datalist id="pageSizeOptions"><option value="20"><option value="50"><option value="100"><option value="200"><option value="500"><option value="1000"></datalist>
             </label>
             <button id="applyPageSize" type="button" class="text-button">应用每页条数</button>
-            <button id="toggleSidePanel" type="button" class="text-button" aria-expanded="true" aria-controls="sidePanel">隐藏侧栏</button>
             <span id="tableRenderStatus" role="status" aria-live="polite"></span>
           </div>
 

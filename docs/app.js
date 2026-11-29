@@ -93,7 +93,7 @@
     columnSearch: "",
     composing: false,
     saleScope: "onSale",
-    sidePanelCollapsed: false,
+    sidePanelCollapsed: { center: false, table: false },
     syncId: "",
     githubToken: "",
     histories: []
@@ -1543,6 +1543,17 @@
     }
     columnHasNonMissing.forEach(function (column) {
       if (declared.has(column) || columns.has(column)) { return; }
+      // Presence-only columns that encode a combination or a measurement value
+      // are evidence about equipment, not independent attribute headers.
+      var parts = column.split(/[+＋、]/).map(function (part) { return part.trim(); });
+      var isCombinedValue = parts.length > 1 && parts.every(function (part) {
+        return (part.match(/[\u3400-\u9fff]/g) || []).length >= 3;
+      });
+      var isMeasurementValue = /(?:功率|容量|尺寸|电量|电压|扭矩|对外放电)\s*[:：]?\s*\d+(?:\.\d+)?\s*(?:kWh?|W|V|N[·.]?m|英寸|mm)$/i.test(column);
+      if (!columnHasNonPresence.has(column) && (isCombinedValue || isMeasurementValue)) {
+        columns.add(column);
+        return;
+      }
       if (columnHasSelfEcho.has(column) && !columnHasNonSelfEcho.has(column)) {
         columns.add(column);
         return;
@@ -3215,7 +3226,6 @@
       });
       if (table) {
         classes.push("mode-table");
-        if (state.sidePanelCollapsed) { classes.push("side-panel-collapsed"); }
       }
       els.workspace.className = classes.join(" ");
     }
@@ -3225,7 +3235,8 @@
   }
 
   function applySidePanelState() {
-    var collapsed = state.mode === "table" && Boolean(state.sidePanelCollapsed);
+    var panelMode = state.mode === "table" ? "table" : "center";
+    var collapsed = state.sidePanelCollapsed[panelMode];
     if (els.sidePanel) { els.sidePanel.hidden = collapsed; }
     if (els.workspace) {
       var classes = String(els.workspace.className || "").split(/\s+/).filter(function (name) {
@@ -4390,7 +4401,8 @@
     bindPanelToggle(els.toggleColumnPanel, els.columnPanelBody);
     if (els.toggleSidePanel) {
       els.toggleSidePanel.addEventListener("click", function () {
-        state.sidePanelCollapsed = !state.sidePanelCollapsed;
+        var panelMode = state.mode === "table" ? "table" : "center";
+        state.sidePanelCollapsed[panelMode] = !state.sidePanelCollapsed[panelMode];
         applySidePanelState();
         if (state.mode === "table") { syncTableHeaderOffsets(); }
       });
@@ -4865,7 +4877,7 @@
     var grid = document.createElement("div");
     grid.className = "data-meta-grid";
     items.forEach(function (pair) {
-      var cell = document.createElement("span");
+      var cell = document.createElement("div");
       cell.className = "data-meta-item";
       var label = document.createElement("span");
       label.className = "data-meta-label";

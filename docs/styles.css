@@ -251,9 +251,11 @@ button {
 .workspace.mode-table .center-region { grid-column: 1 / -1; }
 .workspace.mode-table .table-region { grid-column: 1; }
 .workspace.mode-table .side-panel { grid-column: 2; }
-.workspace.mode-table.side-panel-collapsed { grid-template-columns: minmax(0, 1fr); }
-.workspace.mode-table.side-panel-collapsed .table-region { grid-column: 1 / -1; }
-.workspace.mode-table.side-panel-collapsed .side-panel { display: none; }
+.workspace.side-panel-collapsed { grid-template-columns: minmax(0, 1fr); }
+.workspace.side-panel-collapsed .center-region,
+.workspace.side-panel-collapsed .table-region { grid-column: 1 / -1; }
+.workspace.side-panel-collapsed .side-panel { display: none; }
+.side-panel-toggle { white-space: nowrap; }
 
 .table-region,
 .side-panel {
