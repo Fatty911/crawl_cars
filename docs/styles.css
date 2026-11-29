@@ -116,7 +116,6 @@ button {
 
 .toolbar,
 .quick-filters,
-.summary-strip,
 .pager,
 .field-filter,
 .history-actions,
@@ -266,8 +265,8 @@ button {
 .summary-strip {
   display: grid;
   grid-column: 1 / -1;
-  grid-template-columns: repeat(6, minmax(100px, 1fr));
-  margin-bottom: 10px;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  margin-bottom: 6px;
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -275,7 +274,8 @@ button {
 }
 
 .summary-strip div {
-  padding: 12px 14px;
+  min-width: 0;
+  padding: 7px 10px;
   border-right: 1px solid var(--border);
 }
 
@@ -292,7 +292,7 @@ button {
 }
 
 .summary-strip strong {
-  font-size: 22px;
+  font-size: 20px;
   line-height: 1;
 }
 
@@ -747,14 +747,6 @@ tbody tr:hover td {
   .table-wrap {
     height: 62vh;
   }
-
-  .summary-strip {
-    grid-template-columns: repeat(2, minmax(120px, 1fr));
-  }
-
-  .summary-strip div:nth-child(even) {
-    border-right: 0;
-  }
 }
 
 .center-region {
@@ -833,10 +825,6 @@ tbody tr:hover td {
     padding: 10px;
   }
 
-  .summary-strip div {
-    border-right: 0;
-  }
-
   .search-control,
   .search-control input,
   .text-button,
@@ -912,7 +900,14 @@ tbody tr:hover td {
   }
 
   .summary-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .summary-strip div {
+    flex: 1 0 25%;
+    padding: 6px 4px;
+    border-right: 0;
   }
 
   .summary-label {
@@ -920,7 +915,7 @@ tbody tr:hover td {
   }
 
   .summary-strip strong {
-    font-size: 24px;
+    font-size: 20px;
   }
 
   .center-hero,
