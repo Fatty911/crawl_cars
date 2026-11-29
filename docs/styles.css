@@ -52,8 +52,8 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
-  padding: 16px 20px;
+  gap: 10px 14px;
+  padding: 8px 14px;
   background: rgba(255, 255, 255, 0.96);
   border-bottom: 1px solid var(--border);
   backdrop-filter: blur(12px);
@@ -68,9 +68,10 @@ button {
 
 .brand-block p,
 .data-meta {
-  margin: 4px 0 0;
+  margin: 3px 0 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 11px;
+  line-height: 1.3;
 }
 
 .data-meta-grid {
@@ -778,11 +779,13 @@ tbody tr:hover td {
   font-size: 12px;
   font-weight: 800;
 }
-.center-hero h2 { margin: 6px 0; font-size: 26px; }
+.center-hero h2 { margin: 4px 0; font-size: 21px; }
 .center-hero p { margin: 0; color: var(--muted); }
 .center-count { text-align: right; }
 .center-count strong { display: block; font-size: 34px; color: var(--accent); }
-.center-filters { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.center-filters { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.center-hero, .center-filters > section { margin-bottom: 6px; padding: 9px 12px; }
+.center-filters > section > h3 { margin: 0 0 6px; font-size: 14px; }
 .center-inline, .sort-level { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .center-inline label, .sort-level label { display: grid; gap: 5px; color: var(--muted); font-size: 12px; font-weight: 700; }
 .center-inline select, .sort-level select, .sort-level textarea { border: 1px solid var(--border); border-radius: 6px; padding: 8px; background: var(--surface); color: var(--text); }
