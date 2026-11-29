@@ -16,6 +16,7 @@ on:
     paths:
       - 'docs/**'
       - 'config/filter_conditions.json'
+      - '.github/workflows/deploy-frontend.yml'
   workflow_dispatch:
 
 permissions:

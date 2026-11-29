@@ -59,6 +59,17 @@ def test_manual_dispatch_selects_independent_sites(target, github_allowed, cloud
     assert jobs['deploy']['concurrency']['group'] != jobs['deploy_cloudflare']['concurrency']['group']
 
 
+def test_main_push_runs_cloudflare_independently_of_github_pages():
+    spec = importlib.util.spec_from_file_location('ref_guard', ROOT / 'tests/test_workflow_pages_env_ref_guard.py')
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    ctx = guard._Ctx({'github': {'ref': 'refs/heads/main', 'event_name': 'push'}}, fill='')
+    jobs = workflow()['jobs']
+    for job, allowed in [('resolve_release', True), ('deploy', False), ('deploy_cloudflare', True)]:
+        expression = jobs[job]['if'].strip()[3:-2].strip()
+        assert guard.truthy(guard.evaluate(expression, ctx)) is allowed
+
+
 def test_split_keeps_the_existing_deployment_environment_and_target_permissions():
     doc = workflow()
     jobs = doc['jobs']
