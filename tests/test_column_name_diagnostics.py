@@ -152,3 +152,22 @@ def test_diagnoses_self_echo_underscore_and_colon_subvalue_headers() -> None:
     assert kinds.get("硅油风扇_1") == "numeric_suffix_header"
     assert kinds.get("可拓展生态设备：平板电脑") == "value_only_header"
     assert "供电接口：功率" not in kinds
+
+def test_diagnoses_combined_presence_values_even_across_brands() -> None:
+    report = diagnose_columns([
+        {
+            "品牌": brand,
+            "220V后备箱电源+热泵空调": presence,
+            "VTOV对外放电功率6.6kW": "●",
+            "对外放电功率(kW)": measurement,
+            "主、副驾座椅防夹": "●",
+        }
+        for brand, presence, measurement in [
+            ("甲", "支持", "6.6"), ("乙", "选装", "3.3"), ("丙", "是", "6.0")
+        ]
+    ])
+    _suspect(report, "value_only_header", "220V后备箱电源+热泵空调")
+    _suspect(report, "value_only_header", "VTOV对外放电功率6.6kW")
+    assert not {
+        "对外放电功率(kW)", "主、副驾座椅防夹"
+    }.intersection(item["column"] for item in report["suspects"] if item["kind"] == "value_only_header")

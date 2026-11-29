@@ -676,6 +676,36 @@ def diagnose_columns(rows: list[dict[str, Any]], *, limit: int = 120) -> dict[st
             )
             suspect_columns.add(column)
             continue
+        parts = [part.strip() for part in re.split(r"[+＋、]", column)]
+        is_combined_value = len(parts) > 1 and all(
+            len(re.findall(r"[\u3400-\u9fff]", part)) >= 3 for part in parts
+        )
+        is_measurement_value = bool(re.search(
+            r"(?:功率|容量|尺寸|电量|电压|扭矩|对外放电)\s*[:：]?\s*\d+(?:\.\d+)?\s*(?:kWh?|W|V|N[·.]?m|英寸|mm)$",
+            column, flags=re.IGNORECASE,
+        ))
+        if is_combined_value or is_measurement_value:
+            segments = [
+                re.sub(r"^(?:汽车之家|懂车帝|易车)[:：]\s*", "", part).strip()
+                for value in values for part in re.split(r"\|| · ", value)
+            ]
+            significant = [
+                part for part in segments
+                if part not in {"", "-", "—", "待查", "未知", "不支持", "无", "否"}
+            ]
+            if significant and all(
+                re.fullmatch(r"(?:[●○](?:\s*(?:\d+(?:\.\d+)?万?元|暂无价格|选配|选装))?|支持|标配|选配|选装|有|是)", part)
+                for part in significant
+            ):
+                suspects.append(_record(
+                    kind="value_only_header",
+                    column=column,
+                    occurrences=occurrences,
+                    confidence=0.94,
+                    sample_values=_sample_values(value_counts, column),
+                ))
+                suspect_columns.add(column)
+                continue
         brands_n = len(brand_sets.get(column, set()))
         if 1 <= brands_n <= 2 and "：" in column:
             left_part, right_part = column.split("：", 1)
