@@ -1610,8 +1610,12 @@
       return true;
     }
     if (["懂车帝车型ID", "车款ID_汽车之家", "车款ID_懂车帝", "车款ID_易车",
-         "易车车型链接", "选装包列表"].indexOf(column) !== -1) {
+         "易车车型链接", "选装包列表", "跨源归并ID", "跨源归并证据",
+         "上市状态_汽车之家", "上市状态_懂车帝", "上市状态_易车", "易车上市状态"].indexOf(column) !== -1) {
       // 来源车款主键用于归并和跳转。
+      return true;
+    }
+    if (Object.prototype.hasOwnProperty.call(VERIFIED_LABEL_VALUES, column)) {
       return true;
     }
     if (defaultVisible.indexOf(column) !== -1) {
@@ -1778,7 +1782,11 @@
     "540°智能影像(透明底盘)": "底盘透视",
     "MBUX 智能人机交互系统实景穿越导航": "MBUX智能人机交互系统实景穿越导航",
     "MBUX 智能人机交互系统实景穿越导航_2": "MBUX智能人机交互系统实景穿越导航_2",
-    "AMG 扰流板": "AMG扰流板"
+    "AMG 扰流板": "AMG扰流板",
+    "无钥匙启动系统": "无钥匙启动",
+    "V2X通讯": "V2X通信",
+    "官方100-0km_h制动(m)": "官方100-0km/h制动(m)",
+    "实测100-0km_h制动(m)": "实测100-0km/h制动(m)"
   };
 
   function mergeSpellingAliasValues(values) {
@@ -1799,14 +1807,16 @@
 
   // These names denote measurements of distinct equipment, verified against
   // manufacturer specs. A priced option or conflicting marker is not a reading.
-  var VERIFIED_COCKPIT_MEASUREMENTS = {
+  var VERIFIED_HEADER_MEASUREMENTS = {
     "35.4英寸4K一体远端屏": ["远端屏尺寸(in)", "35.4"],
     "48 英寸 Skyline 数字天际线": ["远端屏尺寸(in)", "48"],
-    "40W外置扬声器": ["外置扬声器功率(W)", "40"]
+    "40W外置扬声器": ["外置扬声器功率(W)", "40"],
+    "移动电站3.3kw对外放电": ["对外放电功率(kW)", "3.3"],
+    "2个涉水雷达": ["涉水雷达数量(个)", "2"]
   };
 
-  function normalizeCockpitMeasurements(row) {
-    Object.entries(VERIFIED_COCKPIT_MEASUREMENTS).forEach(function (entry) {
+  function normalizeHeaderMeasurements(row) {
+    Object.entries(VERIFIED_HEADER_MEASUREMENTS).forEach(function (entry) {
       var column = entry[0], field = entry[1][0], number = entry[1][1];
       var readings = splitDisplaySegments(row[column]).map(function (part) {
         var text = stripSourceSegmentPrefix(part);
@@ -1857,6 +1867,44 @@
       });
       delete row[column];
     });
+  }
+
+  var VERIFIED_LABEL_VALUES = {
+    "10%-70%闪充时间5分钟": ["特定条件闪充记录", "10%–70%，5分钟"],
+    "-30℃ 20%-97%闪充时间12分钟": ["特定条件闪充记录", "-30℃，20%–97%，12分钟"],
+    "28点马尔代夫电动按摩椅模式": ["座椅按摩模式", "28点马尔代夫电动按摩"]
+  };
+
+  function normalizeLabelValues(row) {
+    Object.entries(VERIFIED_LABEL_VALUES).forEach(function (entry) {
+      var column = entry[0], field = entry[1][0], label = entry[1][1];
+      var observations = splitDisplaySegments(row[column]);
+      if (!observations.length || !observations.every(function (part) {
+        return /^(?:●|标配|支持)$/.test(stripSourceSegmentPrefix(part));
+      })) { return; }
+      var values = observations.map(function (part) {
+        var prefix = /^(汽车之家|懂车帝|易车)\s*[:：]/.exec(part);
+        return (prefix ? prefix[1] + ":" : "") + label;
+      });
+      row[field] = mergeSpellingAliasValues([row[field]].concat(values));
+      delete row[column];
+    });
+  }
+
+  var KEYLESS_ENTRY_LOCATIONS = new Set([
+    "驾驶位", "主驾驶位", "主驾", "副驾驶位", "副驾", "前排", "第一排",
+    "后排", "第二排", "全车", "四门"
+  ]);
+
+  function normalizeKeylessEntryScope(row) {
+    var observations = splitDisplaySegments(row["无钥匙进入功能"]);
+    if (!observations.length || !observations.every(function (part) {
+      return stripSourceSegmentPrefix(part).split(/\s*[/／]\s*/).every(function (location) {
+        return KEYLESS_ENTRY_LOCATIONS.has(location.trim());
+      });
+    })) { return; }
+    row["无钥匙进入范围"] = mergeSpellingAliasValues([row["无钥匙进入范围"], row["无钥匙进入功能"]]);
+    delete row["无钥匙进入功能"];
   }
 
   function normalizeRowColumns(rows) {
@@ -1916,7 +1964,9 @@
         next[standard] = mergeSpellingAliasValues(values);
       });
       normalizeInstrumentSize(row, next);
-      normalizeCockpitMeasurements(next);
+      normalizeHeaderMeasurements(next);
+      normalizeLabelValues(next);
+      normalizeKeylessEntryScope(next);
       normalizeSensorCounts(next);
       normalizeParenthesizedValueColumns(next);
       return next;
@@ -2678,6 +2728,22 @@
   }
 
   var columnPaths = new Map();
+  var AUDITED_COLUMN_GROUPS = [
+    {category: "power", id: "charge-evidence", label: "补能 · 特定条件与对外放电",
+     columns: ["特定条件闪充记录", "对外放电功率(kW)"]},
+    {category: "assist", id: "braking-distance", label: "制动距离 · 官方与实测",
+     columns: ["官方100-0km/h制动(m)", "实测100-0km/h制动(m)"]},
+    {category: "seats", id: "massage-mode", label: "座椅按摩 · 模式",
+     columns: ["座椅按摩模式"]},
+    {category: "external", id: "remote-app", label: "App 与远程操作",
+     columns: ["手机远程控制", "手机App远程控制", "手机APP远程功能", "远程控制", "远程控制功能", "远程操控"]},
+    {category: "external", id: "keyless-scope", label: "无钥匙进入 · 覆盖范围",
+     columns: ["无钥匙进入范围"]},
+    {category: "hardware", id: "exterior-audio", label: "音响 · 车外扬声器",
+     columns: ["车外扬声器数量", "外置扬声器功率(W)"]},
+    {category: "chassis", id: "air-suspension", label: "空气悬架 · 形式与配置",
+     columns: ["空气悬架", "空气悬架类型"]}
+  ];
 
   function columnPath(column) {
     if (columnPaths.has(column)) { return columnPaths.get(column); }
@@ -2696,7 +2762,18 @@
     var accept = function (category, section, major, minor) {
       found = {major: category.label, minor: section.label, rank: [major, minor], id: category.id + "/" + section.id};
     };
-    getFilterTaxonomy().some(function (category, major) {
+    var configuredTaxonomy = getFilterTaxonomy();
+    var auditedGroup = AUDITED_COLUMN_GROUPS.find(function (group) { return group.columns.indexOf(column) !== -1; });
+    if (auditedGroup) {
+      var categoryIndex = configuredTaxonomy.findIndex(function (category) { return category.id === auditedGroup.category; });
+      if (categoryIndex !== -1) {
+        var category = configuredTaxonomy[categoryIndex];
+        accept(category, auditedGroup, categoryIndex, (category.sections || []).length + AUDITED_COLUMN_GROUPS.indexOf(auditedGroup));
+        columnPaths.set(column, found);
+        return found;
+      }
+    }
+    configuredTaxonomy.some(function (category, major) {
       return (category.sections || []).some(function (section, minor) {
         if (declaredFields(section).indexOf(column) === -1) { return false; }
         accept(category, section, major, minor);
