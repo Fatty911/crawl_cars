@@ -98,6 +98,7 @@ def collect(output: Path, targets: list[dict[str, str]], max_trims: int) -> None
         manifest = {}
         total = 0
         for target in targets:
+            remaining = max_trims - total if max_trims else None
             key = target["car_id"] + ("_spec_" + target["spec_id"] if "spec_id" in target else "")
             checkpoint = responses / (key + ".json")
             if checkpoint.is_symlink():
@@ -107,19 +108,34 @@ def collect(output: Path, targets: list[dict[str, str]], max_trims: int) -> None
                 if response.get("target") != target:
                     raise ValueError("Autohome checkpoint target mismatch")
             else:
-                if max_trims and total >= max_trims:
-                    raise ValueError("Autohome collection budget exhausted")
-                if "spec_id" in target:
-                    html = crawler.fetch_autohome_history_spec_api_html(target)
-                    terminal = False
+                if remaining == 0:
+                    break
+                try:
+                    if "spec_id" in target:
+                        html = crawler.fetch_autohome_history_spec_api_html(target)
+                        terminal = False
+                    else:
+                        html, terminal = crawler.fetch_autohome_api_html(target["car_id"], max_specs=remaining)
+                except crawler.AutohomeTrimBudgetExceeded as error:
+                    if remaining is None or "spec_id" in target or error.trim_count <= remaining:
+                        raise
+                    response = {"target": target, "deferred_trim_count": error.trim_count,
+                                "remaining_trim_budget": remaining}
                 else:
-                    html, terminal = crawler.fetch_autohome_api_html(
-                        target["car_id"], max_specs=max_trims-total if max_trims else None
-                    )
-                if not html and not terminal:
-                    raise ValueError("Autohome API did not return usable configuration data")
-                response = {"target": target, "html": html, "terminal_empty": terminal}
+                    if not html and not terminal:
+                        raise ValueError("Autohome API did not return usable configuration data")
+                    response = {"target": target, "html": html, "terminal_empty": terminal}
                 write_json(checkpoint, response)
+            if "deferred_trim_count" in response:
+                required = response["deferred_trim_count"]
+                if (set(response) != {"target", "deferred_trim_count", "remaining_trim_budget"}
+                        or "spec_id" in target or remaining is None or remaining <= 0
+                        or type(response["remaining_trim_budget"]) is not int
+                        or response["remaining_trim_budget"] != remaining
+                        or type(required) is not int or required <= remaining):
+                    raise ValueError("Autohome deferred checkpoint differs from the remaining trim budget")
+                print(f"AWS Autohome deferred series {target['car_id']}: {required} trims exceed {remaining} remaining")
+                continue
             html = response.get("html")
             if not html:
                 if response.get("terminal_empty") is not True:

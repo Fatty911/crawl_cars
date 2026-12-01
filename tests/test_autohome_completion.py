@@ -771,9 +771,60 @@ class AutohomeCompletionTests(unittest.TestCase):
             mock.patch.object(self.autohome.session, "get", return_value=response),
             mock.patch.object(self.autohome, "build_autohome_api_html") as build,
         ):
-            with self.assertRaisesRegex(ValueError, "trim request budget"):
+            with self.assertRaisesRegex(self.autohome.AutohomeTrimBudgetExceeded, "trim request budget") as error:
                 self.autohome.fetch_autohome_api_html("7694", max_specs=1)
+            self.assertEqual(2, error.exception.trim_count)
             build.assert_not_called()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "AWS collection uses Linux file locks")
+    def test_aws_trim_budget_deferral_survives_retry_without_repeating_the_request(self) -> None:
+        from scripts import collect_aws_autohome as collector
+
+        def api_response(count):
+            response = mock.Mock(status_code=200, headers={"content-type": "application/json"})
+            response.json.return_value = {"returncode": 0, "result": {"datalist": [{}] * count}}
+            return response
+
+        targets = [{"car_id": str(number), "series": f"Series {number}", "brand": "Test"}
+                   for number in (1001, 1002, 1003, 1004)]
+        ids_by_html = {"1002": ["1", "2", "3", "4"], "1003": ["5", "6", "7", "8", "9", "10"]}
+        rows = [{"trim_id": number} for number in range(1, 11)]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "output"
+            parsed_cache = root / "newjson"
+            parsed_cache.mkdir()
+            old_umask = os.umask(0o077)
+            try:
+                with (
+                    mock.patch.dict(os.environ),
+                    mock.patch.dict(sys.modules, {"scripts.test_autohome": self.autohome}),
+                    mock.patch.object(sys.modules["scripts"], "test_autohome", self.autohome, create=True),
+                    mock.patch.object(self.autohome, "newjson_dir", str(parsed_cache)),
+                    mock.patch.object(self.autohome, "build_autohome_api_html", side_effect=lambda car_id, _: car_id),
+                    mock.patch.object(self.autohome, "save_target_manifest") as save_manifest,
+                    mock.patch.object(self.autohome, "generate_csv", return_value=rows),
+                    mock.patch.object(collector, "api_spec_ids", side_effect=lambda _, html: ids_by_html[html]),
+                    mock.patch.object(collector, "inspect_asset", return_value={"rows": 10}),
+                ):
+                    with mock.patch.object(
+                        self.autohome.session, "get",
+                        side_effect=[api_response(17), api_response(4), OSError("temporary fixture failure")],
+                    ):
+                        with self.assertRaisesRegex(OSError, "temporary fixture failure"):
+                            collector.collect(output, targets, 10)
+                    self.assertFalse((output / collector.SOURCE).exists())
+                    deferred = json.loads((output / "responses/1001.json").read_bytes())
+                    self.assertEqual({"target": targets[0], "deferred_trim_count": 17,
+                                      "remaining_trim_budget": 10}, deferred)
+                    with mock.patch.object(self.autohome.session, "get", return_value=api_response(6)) as get:
+                        collector.collect(output, targets, 10)
+                    self.assertEqual(1, get.call_count)
+                    self.assertIn("seriesid=1003", get.call_args.args[0])
+                    self.assertEqual({"1002", "1003"}, set(save_manifest.call_args.args[0]))
+                    self.assertEqual(rows, json.loads((output / collector.SOURCE).read_bytes()))
+            finally:
+                os.umask(old_umask)
 
     def test_current_api_empty_data_records_current_terminal(self) -> None:
         response = mock.Mock(

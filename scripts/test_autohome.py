@@ -454,6 +454,12 @@ def filter_autohome_api_payload_by_spec(api_payload, spec_id):
     return filtered_payload
 
 
+class AutohomeTrimBudgetExceeded(ValueError):
+    def __init__(self, trim_count):
+        super().__init__("Autohome series exceeds the trim request budget")
+        self.trim_count = trim_count
+
+
 def fetch_autohome_api_html(car_id, *, max_specs=None):
     api_url = f"https://car-web-api.autohome.com.cn/car/param/getParamConf?mode=1&site=1&seriesid={car_id}"
     resp = session.get(api_url, timeout=15, headers={"Referer": "https://car.autohome.com.cn/"})
@@ -473,8 +479,9 @@ def fetch_autohome_api_html(car_id, *, max_specs=None):
     if not (result.get("titlelist") or []) and not (result.get("datalist") or []):
         print(f"车型{car_id} API确认无当前在售配置数据")
         return None, True
-    if max_specs is not None and len(result.get("datalist") or []) > max_specs:
-        raise ValueError("Autohome series exceeds the trim request budget")
+    trim_count = len(result.get("datalist") or [])
+    if max_specs is not None and trim_count > max_specs:
+        raise AutohomeTrimBudgetExceeded(trim_count)
     html = build_autohome_api_html(car_id, payload)
     if not html:
         print(f"车型{car_id} API缺少有效titlelist/datalist，回退HTML")
