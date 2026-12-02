@@ -1,84 +1,39 @@
-import os
+"""Codeberg CI authenticates the configured SSH origin without ambient trust."""
+
 from pathlib import Path
-import subprocess
-import tempfile
+
 import yaml
 
 
-def codeberg_scripts():
-    data = yaml.safe_load((Path(__file__).parents[1] / '.cnb.yml').read_text(encoding='utf-8'))
-    for jobs in data['main'].values():
-        if isinstance(jobs, list):
-            for job in jobs:
-                if isinstance(job, dict):
-                    for stage in job.get('stages', []):
-                        if stage.get('name') == '发布到Codeberg Pages':
-                            yield stage['script']
+ROOT = Path(__file__).resolve().parents[1]
 
 
-def run_stage(script, *, enabled='true', bootstrap_rc='0', health_rc='0', token='test-token'):
-    with tempfile.TemporaryDirectory() as temp:
-        root = Path(temp)
-        for folder in ('site', 'docs'):
-            (root / folder).mkdir()
-            (root / folder / 'index.html').write_text('verified')
-        marker = root / 'pushed.txt'
-        env = dict(os.environ, CODEBERG_TOKEN=token, PROXY_TEST_ENABLED=enabled,
-                   BOOTSTRAP_RC=bootstrap_rc, CODEBERG_HEALTH_RC=health_rc, PUSH_MARKER=marker.as_posix())
-        script = script.replace('/tmp/codeberg-proxy.env', (root / 'proxy.env').as_posix())
-        script = script.replace('/tmp/codeberg-proxy.sh', (root / 'proxy.sh').as_posix())
-        script = script.replace('/tmp/cb-askpass.sh', (root / 'askpass.sh').as_posix())
-        mocks = '''
-        python() {
-          [ "$BOOTSTRAP_RC" = 0 ] || return "$BOOTSTRAP_RC"
-          target=""
-          while [ "$#" -gt 0 ]; do
-            if [ "$1" = --github-env ]; then shift; target="$1"; fi
-            shift
-          done
-          printf 'PROXY_ENABLED=%s\nHTTPS_PROXY=http://127.0.0.1:7890\nHTTP_PROXY=http://127.0.0.1:7890\n' "$PROXY_TEST_ENABLED" > "$target"
-        }
-        git() {
-          if [ "$1" = push ]; then printf '%s' "${HTTPS_PROXY:-none}" > "$PUSH_MARKER"; fi
-          return 0
-        }
-        pkill() { return 0; }
-        curl() {
-          proxy=""
-          while [ "$#" -gt 0 ]; do
-            if [ "$1" = --proxy ]; then shift; proxy="$1"; fi
-            shift
-          done
-          [ "$proxy" = http://127.0.0.1:7890 ] || return 99
-          return "$CODEBERG_HEALTH_RC"
-        }
-        sleep() { return 0; }
-        '''
-        result = subprocess.run(['sh', '-c', mocks + script], cwd=temp, env=env,
-                                capture_output=True, text=True, encoding='utf-8', timeout=20)
-        return result, marker.read_text() if marker.exists() else None
+def codeberg_steps():
+    data = yaml.safe_load((ROOT / ".github/workflows/codeberg-pages.yml").read_bytes())
+    return {step.get("name"): step for step in data["jobs"]["publish"]["steps"]}
 
 
-def test_codeberg_push_uses_validated_proxy():
-    scripts = list(codeberg_scripts())
-    assert scripts
-    for script in scripts:
-        assert '--test-url https://codeberg.org' in script
-        result, proxy = run_stage(script)
-        assert result.returncode == 0, result.stderr
-        assert proxy == 'http://127.0.0.1:7890'
+def test_codeberg_push_uses_pinned_host_and_scoped_key():
+    script = codeberg_steps()["Update the existing Codeberg Pages branch"]["run"]
+    ssh = next(line for line in script.splitlines() if line.startswith("export GIT_SSH_COMMAND="))
+    assert "ssh -F /dev/null" in ssh
+    assert "StrictHostKeyChecking=yes" in ssh and "IdentitiesOnly=yes" in ssh and "BatchMode=yes" in ssh
+    assert "GlobalKnownHostsFile=/dev/null" in ssh and ".github/codeberg-pages-known-hosts" in ssh
+    assert "HostKeyAlgorithms=ssh-ed25519" in ssh
+    assert "ProxyCommand" not in ssh and "ProxyJump" not in ssh
+    entries = (ROOT / ".github/codeberg-pages-known-hosts").read_text().splitlines()
+    assert any(line.startswith("codeberg.org ssh-ed25519 ") for line in entries)
+    assert script.index('chmod 600 "$ssh_key"') < script.index('ssh-keygen -y') < script.index("git clone")
+    assert script.index("unset CODEBERG_PAGES_DEPLOY_KEY") < script.index("git clone")
+    assert 'rm -f -- "$ssh_key"' in script
 
 
-def test_codeberg_proxy_failure_never_pushes():
-    for script in codeberg_scripts():
-        for args in ({'enabled': 'false'}, {'bootstrap_rc': '7'}, {'health_rc': '22'}):
-            result, proxy = run_stage(script, **args)
-            assert result.returncode != 0
-            assert proxy is None
-
-
-def test_codeberg_missing_token_remains_hard_failure():
-    for script in codeberg_scripts():
-        result, proxy = run_stage(script, token='')
-        assert result.returncode != 0
-        assert proxy is None
+def test_codeberg_requires_both_credentials_and_has_no_alternate_push_host():
+    steps = codeberg_steps()
+    check = steps["Check Codeberg publishing credentials"]
+    assert check["run"].strip().endswith('test -n "$CODEBERG_PAGES_DEPLOY_KEY" && test -n "$CODEBERG_COMMIT_EMAIL"')
+    publish = steps["Update the existing Codeberg Pages branch"]
+    assert "if" not in publish and publish.get("continue-on-error") is not True
+    assert "ssh://git@codeberg.org/xuerui911/crawl-cars.git" in publish["run"]
+    assert "push origin HEAD:refs/heads/pages" in publish["run"]
+    assert "--force" not in publish["run"]

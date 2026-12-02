@@ -1,7 +1,10 @@
 import json
+import os
+from pathlib import Path
 import subprocess
 
 import pytest
+import yaml
 
 from scripts.stage_codeberg_pages import DOMAIN, stage_site
 
@@ -45,6 +48,31 @@ def site_and_checkout(tmp_path):
     release_manifest = tmp_path / "release-manifest.json"
     json_file(release_manifest, manifest)
     return site, target, release_manifest
+
+
+@pytest.mark.parametrize("failed_site", ["", "custom", "native"])
+def test_workflow_attempts_both_host_readbacks_and_keeps_failure_visible(tmp_path, failed_site):
+    workflow = Path(__file__).resolve().parents[1] / ".github/workflows/codeberg-pages.yml"
+    jobs = yaml.safe_load(workflow.read_bytes())["jobs"]
+    step = next(step for step in jobs["publish"]["steps"] if step.get("name") == "Verify both deployed Pages sites")
+    fixture = """
+python() {
+  test "$1" = scripts/prepare_cnb_pages.py && test "$6" = --verify-data || return 2
+  printf '%s\\n' "$5" >> "$TRACE"
+  case "$5" in
+    https://cars3.jiucai.eu.org/) test "$FAILED_SITE" != custom ;;
+    https://xuerui911.codeberg.page/crawl-cars/) test "$FAILED_SITE" != native ;;
+    *) return 2 ;;
+  esac
+}
+"""
+    trace = tmp_path / "sites.txt"
+    env = dict(os.environ, RUNNER_TEMP=str(tmp_path), TRACE=str(trace), FAILED_SITE=failed_site)
+    result = subprocess.run(["bash", "-c", fixture + step["run"]], env=env, cwd=tmp_path, capture_output=True)
+    assert result.returncode == int(bool(failed_site))
+    assert trace.read_text().splitlines() == [
+        "https://cars3.jiucai.eu.org/", "https://xuerui911.codeberg.page/crawl-cars/",
+    ]
 
 
 def test_pages_branch_update_is_fast_forward_and_repeatable(tmp_path, site_and_checkout):

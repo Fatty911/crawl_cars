@@ -97,15 +97,52 @@ jobs:
           set -euo pipefail
           RELEASE_TAG=$(cat release/selected-release.txt)
           target="$RUNNER_TEMP/codeberg-pages"
+          if [[ -e "$target" || -L "$target" ]]; then
+            echo '::error::Codeberg Pages checkout path is already occupied'
+            exit 1
+          fi
+          test -n "$CODEBERG_PAGES_DEPLOY_KEY" && test -n "$CODEBERG_COMMIT_EMAIL" || exit 1
           ssh_key="$(mktemp "$RUNNER_TEMP/codeberg-deploy-key.XXXXXX")"
-          trap 'rm -f "$ssh_key"' EXIT
+          clone_root=
+          cleanup() {
+            rm -f -- "$ssh_key"
+            if [[ -n "$clone_root" ]]; then rm -rf -- "$clone_root"; fi
+          }
+          trap cleanup EXIT
           chmod 600 "$ssh_key"
           printf '%s\n' "$CODEBERG_PAGES_DEPLOY_KEY" > "$ssh_key"
           unset CODEBERG_PAGES_DEPLOY_KEY
           ssh-keygen -y -P '' -f "$ssh_key" >/dev/null
-          export GIT_SSH_COMMAND="ssh -F /dev/null -i \"$ssh_key\" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 -o UserKnownHostsFile=\"$GITHUB_WORKSPACE/.github/codeberg-pages-known-hosts\""
-          git clone --depth 1 --single-branch --branch pages \
-            ssh://git@codeberg.org/xuerui911/crawl-cars.git "$target"
+          export GIT_SSH_COMMAND="ssh -F /dev/null -i \"$ssh_key\" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=2 -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 -o UserKnownHostsFile=\"$GITHUB_WORKSPACE/.github/codeberg-pages-known-hosts\""
+          clone_root="$(mktemp -d "$RUNNER_TEMP/codeberg-pages-clone.XXXXXX")"
+          for delay in 0 2 5; do
+            if (( delay > 0 )); then sleep "$delay"; fi
+            if git clone --depth 1 --single-branch --branch pages \
+                ssh://git@codeberg.org/xuerui911/crawl-cars.git "$clone_root/attempt-$delay"; then
+              test ! -e "$target"
+              mv -- "$clone_root/attempt-$delay" "$target"
+              break
+            fi
+          done
+          if [[ ! -d "$target/.git" ]]; then
+            echo '::error::Codeberg Pages clone retries exhausted'
+            exit 1
+          fi
+          base="$(git -C "$target" rev-parse HEAD)"
+          read_pages_tip() {
+            local delay ref
+            for delay in 0 2 5; do
+              if (( delay > 0 )); then sleep "$delay"; fi
+              if ref="$(git -C "$target" ls-remote --exit-code origin refs/heads/pages)"; then
+                if [[ "$ref" =~ ^([0-9a-f]{40})$'\t'refs/heads/pages$ ]]; then
+                  printf '%s\n' "${BASH_REMATCH[1]}"
+                  return 0
+                fi
+              fi
+            done
+            echo '::error::Codeberg Pages ref readback unavailable' >&2
+            return 1
+          }
           python -m scripts.stage_codeberg_pages --site codeberg-site --checkout "$target" \
             --release "$RELEASE_TAG" --release-manifest release/manifest.json
           git -C "$target" add -A
@@ -113,16 +150,39 @@ jobs:
             GIT_AUTHOR_NAME='github-actions[bot]' GIT_COMMITTER_NAME='github-actions[bot]' \
               GIT_AUTHOR_EMAIL="$CODEBERG_COMMIT_EMAIL" GIT_COMMITTER_EMAIL="$CODEBERG_COMMIT_EMAIL" \
               git -C "$target" commit -m "Publish verified Pages data $RELEASE_TAG"
-            git -C "$target" -c pack.window=0 -c pack.threads=1 -c pack.compression=1 \
-              push origin HEAD:refs/heads/pages
+            expected="$(git -C "$target" rev-parse HEAD)"
+            for delay in 0 2 5; do
+              if (( delay > 0 )); then sleep "$delay"; fi
+              if git -C "$target" -c pack.window=0 -c pack.threads=1 -c pack.compression=1 \
+                  push origin HEAD:refs/heads/pages; then
+                break
+              fi
+              actual="$(read_pages_tip)"
+              if [[ "$actual" = "$expected" ]]; then break; fi
+              if [[ "$actual" != "$base" ]]; then
+                echo '::error::Codeberg Pages branch changed; retain the remote history'
+                exit 1
+              fi
+            done
           fi
           expected="$(git -C "$target" rev-parse HEAD)"
-          actual="$(git -C "$target" ls-remote --exit-code origin refs/heads/pages | cut -f1)"
-          test "$actual" = "$expected"
+          actual="$(read_pages_tip)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo '::error::Codeberg Pages branch does not match the verified checkout'
+            exit 1
+          fi
 
       - name: Verify both deployed Pages sites
         run: |
           set -euo pipefail
           target="$RUNNER_TEMP/codeberg-pages"
-          python scripts/prepare_cnb_pages.py --site "$target" --verify-url https://cars3.jiucai.eu.org/ --verify-data
-          python scripts/prepare_cnb_pages.py --site "$target" --verify-url https://xuerui911.codeberg.page/crawl-cars/ --verify-data
+          status=0
+          for url in https://cars3.jiucai.eu.org/ https://xuerui911.codeberg.page/crawl-cars/; do
+            if python scripts/prepare_cnb_pages.py --site "$target" --verify-url "$url" --verify-data; then
+              printf 'Verified Codeberg Pages: %s\n' "$url"
+            else
+              printf '::error::Codeberg Pages verification failed: %s\n' "$url"
+              status=1
+            fi
+          done
+          exit "$status"
