@@ -1,115 +1,120 @@
-"""Codeberg 发布：**每一条会抖动的网络命令**都要在重试结构里（v2，逐循环体校验）。
+"""Rehearse Codeberg retries through the current GitHub Actions step."""
 
-为什么有 v2（PR #51 的 GLM 只读交叉评审实测抓出来的，不是推断）：
-  证据链里的失败原文是
-      curl: (35) TLS connect error: error:0A000126:SSL routines::unexpected eof while reading
-      Finished, code: 35, duration: 15.6s
-  即**抖动命中的是 `curl --fail ... --connect-timeout 20` 那条连通性预检**，它在 `git push` 之前、
-  且 stage 顶上有 `set -e`（非零直接终止整个阶段）。v1 判据只要求"stage 文本里存在循环 + sleep"，
-  NPC 于是只把 `git push` 包进重试 —— **判据全绿，但复现路径原封不动**。
-  v1 还被实测出弱断言：把重试块里的 `exit 1` 删掉后判据仍绿（检测不到「响亮失败」被拿掉）。
+import os
+from pathlib import Path
+import subprocess
 
-v2 的口径（按循环体逐个查，不是全文搜关键字）：
-  A. `curl --fail`（连通性预检）必须落在某个循环体内，且该循环体内有退避（sleep）与耗尽后的 exit 1；
-  B. `git push`（发布动作）同样必须落在某个循环体内，且该循环体内有退避与 exit 1；
-  C. 任何一处都不许用 `|| true` / `|| exit 0` 把失败吃成成功。
-"""
-
-from __future__ import annotations
-
-import pathlib
-import re
-
+import pytest
 import yaml
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-CFG = yaml.safe_load((ROOT / ".cnb.yml").read_text(encoding="utf-8"))
-STAGE_WORDS = ("发布到Codeberg", "Codeberg")
-MIN_LOOPS = 2  # 预检一条 + 发布一条，各一个循环；少于它就是"只改了一份"
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = "a" * 40
+EXPECTED = "b" * 40
+MOVED = "c" * 40
+FIXTURE = r"""
+sleep() { printf 'sleep:%s\n' "$1" >> "$TRACE"; }
+ssh-keygen() {
+  test "$1" = -y && test "$4" = -f
+  test "$(stat -c %a "$5")" = 600
+  test -s "$5"
+}
+python() {
+  test "$1 $2" = '-m scripts.stage_codeberg_pages'
+  printf '%s\n' stage >> "$TRACE"
+}
+git() {
+  if [[ "$1" = clone ]]; then
+    test "$7" = ssh://git@codeberg.org/xuerui911/crawl-cars.git
+    test -z "${CODEBERG_PAGES_DEPLOY_KEY:-}"
+    [[ "$GIT_SSH_COMMAND" == *StrictHostKeyChecking=yes* ]]
+    printf '%s\n' clone >> "$TRACE"
+    local n
+    n="$(grep -c '^clone$' "$TRACE")"
+    if [[ "$SCENARIO" = clone-fails ]] || [[ "$SCENARIO" = clone-retries && "$n" -lt 3 ]]; then return 1; fi
+    mkdir -p "$8/.git"
+    return 0
+  fi
+  test "$1" = -C
+  shift 2
+  case "$1" in
+    add) return 0 ;;
+    diff) return 1 ;;
+    commit) printf '%s\n' commit >> "$TRACE" ;;
+    rev-parse)
+      if grep -q '^commit$' "$TRACE"; then echo "$EXPECTED"; else echo "$BASE"; fi ;;
+    ls-remote)
+      test "$*" = 'ls-remote --exit-code origin refs/heads/pages'
+      printf '%s\n' readback >> "$TRACE"
+      if [[ "$SCENARIO" = missing-readback ]]; then return 1; fi
+      if [[ "$SCENARIO" = readback-retries ]] && [[ "$(grep -c '^readback$' "$TRACE")" -lt 3 ]]; then return 1; fi
+      printf '%s\trefs/heads/pages\n' "$(cat "$REMOTE")" ;;
+    -c)
+      test "$*" = '-c pack.window=0 -c pack.threads=1 -c pack.compression=1 push origin HEAD:refs/heads/pages'
+      printf '%s\n' "push:$(git -C unused rev-parse HEAD)" >> "$TRACE"
+      case "$SCENARIO" in
+        lost-ack) printf %s "$EXPECTED" > "$REMOTE"; return 1 ;;
+        changed-branch) printf %s "$MOVED" > "$REMOTE"; return 1 ;;
+        missing-readback|push-exhausted) return 1 ;;
+        unchanged-after-failure)
+          if [[ "$(grep -c '^push:' "$TRACE")" = 1 ]]; then return 1; fi ;;
+      esac
+      printf %s "$EXPECTED" > "$REMOTE" ;;
+    *) return 98 ;;
+  esac
+}
+"""
 
 
-def _jobs():
-    for key, val in ((CFG.get("main") or {}).items()):
-        for j in (val if isinstance(val, list) else [val]):
-            if isinstance(j, dict):
-                yield key, j
-
-
-def _stage_text(job) -> str:
-    out = []
-    for section in ("stages", "failStages"):
-        for s in (job.get(section) or []):
-            if not isinstance(s, dict) or not any(w in str(s.get("name") or "") for w in STAGE_WORDS):
-                continue
-            b = s.get("script")
-            if isinstance(b, dict):
-                b = b.get("run") or ""
-            elif isinstance(b, list):
-                b = "\n".join(str(x) for x in b)
-            out.append(str(b or ""))
-    return "\n".join(out)
-
-
-def _loop_bodies(lines: list) -> list:
-    """返回每个 while/for 循环体的行区间 [(start, end)]（end 为 done 所在行）。"""
-    ranges, stack = [], []
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        if re.match(r"(while|for)\b", stripped) and stripped.endswith("do"):
-            stack.append(i)
-        elif stripped == "done" and stack:
-            ranges.append((stack.pop(), i))
-    return ranges
-
-
-def _body(lines: list, start: int, end: int) -> str:
-    return "\n".join(lines[start + 1:end])
-
-
-def test_codeberg_stage_exists_and_is_readable() -> None:
-    found = [(k, _stage_text(j)) for k, j in _jobs() if _stage_text(j)]
-    assert found, "在 .cnb.yml 里认不到任何含 %r 的阶段脚本（结构解析退化？）" % STAGE_WORDS[0]
-    for key, text in found:
-        assert len(text) > 80, "链 %r 的 Codeberg 阶段脚本只读到 %d 字 ⇒ 判『读不到』" % (key, len(text))
-
-
-def test_every_flaky_network_command_is_inside_a_retry_loop() -> None:
-    """A+B：curl 预检与 git push 必须各自在某个循环体内，且体内有 sleep 与 exit 1。"""
-    offenders = []
-    for key, job in _jobs():
-        text = _stage_text(job)
-        if not text:
-            continue
-        lines = text.splitlines()
-        loops = _loop_bodies(lines)
-        if len(loops) < MIN_LOOPS:
-            offenders.append("%s：循环体只有 %d 个（<%d）⇒ 预检/发布里至少有一条没进重试"
-                             % (key, len(loops), MIN_LOOPS))
-        for token, label in ((r"curl[^\n]*--fail", "连通性预检 curl --fail"),
-                             (r"git push", "发布 git push")):
-            inside = [rg for rg in loops if re.search(token, _body(lines, *rg))]
-            if not inside:
-                offenders.append("%s：%s 不在任何循环体内（抖动命中它就直接终止阶段）" % (key, label))
-                continue
-            for start, end in inside:
-                body = _body(lines, start, end)
-                if not re.search(r"sleep\s+[\"']?[\d$(]", body):
-                    offenders.append("%s：%s 所在的循环体内没有退避 sleep" % (key, label))
-                if not re.search(r"exit\s+1", body):
-                    offenders.append("%s：%s 所在的循环体内没有耗尽后的 exit 1（静默吞失败的同款形状）" % (key, label))
-    assert not offenders, (
-        "Codeberg 经代理时 TLS 握手会偶发被打断（实测 code 35），每条会抖动的网络命令都要各自进重试"
-        "（退避 + 耗尽仍 exit 1）；只在 git push 上加重试、把 curl 预检留在循环外 = 半修。%s" % offenders)
-
-
-def test_retry_exhaustion_still_fails_loudly() -> None:
-    """C：不许把失败吃成成功（v1 的这条被实测可绕过，v2 由上面的逐循环检查覆盖，这里再兜底全文）。"""
-    bad = []
-    for key, job in _jobs():
-        text = _stage_text(job)
-        if not text:
-            continue
-        live = "\n".join(l for l in text.splitlines() if not l.strip().startswith("#"))
-        if re.search(r"(curl|git push)[^\n]*\|\|\s*(true|exit 0)", live):
-            bad.append("%s：失败被 || true/|| exit 0 吃掉" % key)
-    assert not bad, "重试不许拿掉原有防护（放宽保护前必须证明兜底还在）：%s" % bad
+@pytest.mark.parametrize(("scenario", "clone_attempts", "push_attempts", "result"), [
+    ("clone-retries", 3, 1, 0),
+    ("clone-fails", 3, 0, 1),
+    ("no-key", 0, 0, 1),
+    ("occupied", 0, 0, 1),
+    ("lost-ack", 1, 1, 0),
+    ("unchanged-after-failure", 1, 2, 0),
+    ("changed-branch", 1, 1, 1),
+    ("missing-readback", 1, 1, 1),
+    ("push-exhausted", 1, 3, 1),
+    ("readback-retries", 1, 1, 0),
+])
+def test_codeberg_retries_only_exact_updates_and_checks_authoritative_readback(
+        tmp_path, scenario, clone_attempts, push_attempts, result):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/codeberg-pages.yml").read_bytes())
+    step = next(s for s in workflow["jobs"]["publish"]["steps"]
+                if s.get("name") == "Update the existing Codeberg Pages branch")
+    trace = tmp_path / "trace.txt"
+    trace.touch()
+    runner = tmp_path / "runner"
+    runner.mkdir()
+    if scenario == "occupied":
+        (runner / "codeberg-pages/.git").mkdir(parents=True)
+    (tmp_path / "release").mkdir()
+    (tmp_path / "release/selected-release.txt").write_text(
+        "cnb-data-20261201-remerged-verified-r123a1\n", encoding="utf-8")
+    remote = tmp_path / "remote.txt"
+    remote.write_text(BASE, encoding="ascii")
+    env = dict(os.environ, SCENARIO=scenario, TRACE=str(trace), REMOTE=str(remote),
+               RUNNER_TEMP=str(runner), GITHUB_WORKSPACE=str(ROOT),
+               CODEBERG_PAGES_DEPLOY_KEY="fixture-only" if scenario != "no-key" else "",
+               CODEBERG_COMMIT_EMAIL="fixture@example.invalid",
+               BASE=BASE, EXPECTED=EXPECTED, MOVED=MOVED)
+    run = subprocess.run(["bash", "-c", FIXTURE + step["run"]], cwd=tmp_path,
+                         env=env, capture_output=True, text=True, timeout=15)
+    events = trace.read_text().splitlines()
+    assert run.returncode == result, (events, run.stderr)
+    assert events.count("clone") == clone_attempts
+    assert [entry for entry in events if entry.startswith("push:")] == [f"push:{EXPECTED}"] * push_attempts
+    if scenario == "unchanged-after-failure":
+        first = events.index(f"push:{EXPECTED}")
+        second = events.index(f"push:{EXPECTED}", first + 1)
+        assert "readback" in events[first + 1:second]
+    if scenario in {"readback-retries", "missing-readback"}:
+        assert events.count("readback") == 3
+    if scenario == "push-exhausted":
+        assert remote.read_text() == BASE
+        assert "does not match the verified checkout" in run.stdout
+    if scenario == "changed-branch":
+        assert remote.read_text() == MOVED and "branch changed" in run.stdout
+    assert not list(runner.glob("codeberg-deploy-key.*"))
+    assert not list(runner.glob("codeberg-pages-clone.*"))
