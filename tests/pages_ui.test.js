@@ -1101,23 +1101,26 @@ test("Pages only uses the deduplicated 2022+ display set for source coverage and
   const verified = hooks.state.rows.find((item) => item["车型名称"] === "双源款");
   assert.equal(verified["交叉核验"], "多源记录");
   assert.deepEqual(
-    verified["核验来源"].split(" + ").sort(),
+    verified["数据来源"].split(" + ").sort(),
     ["懂车帝", "汽车之家", "易车"].sort()
   );
+  assert.equal(verified["核验来源"], "-");
 
   const unknown = hooks.state.rows.find((item) => item["车型名称"] === "未知来源合并款");
   assert.equal(unknown["交叉核验"], "多源记录");
   assert.deepEqual(
-    unknown["核验来源"].split(" + ").sort(),
+    unknown["数据来源"].split(" + ").sort(),
     ["合作数据源", "懂车帝", "易车"].sort()
   );
+  assert.equal(unknown["核验来源"], "-");
 
   const splitSource = hooks.state.rows.find((item) => item["车型名称"] === "分行双源款");
   assert.equal(splitSource["交叉核验"], "多源记录");
   assert.deepEqual(
-    splitSource["核验来源"].split(" + ").sort(),
+    splitSource["数据来源"].split(" + ").sort(),
     ["懂车帝", "汽车之家", "易车"].sort()
   );
+  assert.equal(splitSource["核验来源"], "-");
 
   assert.equal(elements.get("visibleCount").textContent, "4", "unknown sale status is excluded only from the default scope");
   hooks.state.saleScope = "all";

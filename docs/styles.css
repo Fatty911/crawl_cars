@@ -533,6 +533,15 @@ tbody tr:hover td {
   border-color: var(--accent);
 }
 
+.field-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.field-actions button {
+  flex: 1 1 auto;
+}
+
 .active-filters {
   display: flex;
   flex-wrap: wrap;
