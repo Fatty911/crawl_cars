@@ -46,8 +46,8 @@
             <strong id="totalCount">0</strong>
           </div>
           <div>
-            <span class="summary-label">双源核验</span>
-            <strong id="verifiedCount">0</strong>
+            <span class="summary-label">双源 / 三源核验</span>
+            <strong><span id="verifiedCount">0</span> / <span id="tripleVerifiedCount">0</span></strong>
           </div>
           <div>
             <span class="summary-label">懂车帝覆盖</span>
@@ -190,7 +190,10 @@
                 <input id="fieldValue" type="search" placeholder="包含关键字">
                 <input id="fieldMin" type="number" step="any" inputmode="decimal" aria-label="最小值" placeholder="最小值" hidden>
                 <input id="fieldMax" type="number" step="any" inputmode="decimal" aria-label="最大值" placeholder="最大值" hidden>
-                <button id="applyFieldFilter" type="button">应用</button>
+                <div class="field-actions">
+                  <button id="applyFieldFilter" type="button">应用</button>
+                  <button id="applyObservedFieldFilter" type="button">有有效值</button>
+                </div>
               </div>
               <div class="active-filters" id="activeFilters"></div>
             </div>
