@@ -198,3 +198,31 @@ def test_diagnoses_count_mult_and_boolean_ghost_unit_headers() -> None:
     assert by_col["中控屏幕色彩[万色]"]["kind"] == "value_only_header"
     assert "屏幕刷新率[Hz]" not in by_col
     assert "充电峰值电压(V)" not in by_col
+
+
+def test_diagnoses_nit_ghost_unit_and_single_brand_presence_leak() -> None:
+    rows = [
+        {
+            "品牌": "品牌0",
+            "副驾屏幕亮度[nit]": "●",
+            "单品牌营销噱头列": "●",
+            "气罐容积(L)": "90",
+            "多品牌通用配置": "●",
+            "经销商参考价": "●",
+        },
+        *[
+            {
+                "品牌": f"品牌{i}",
+                "副驾屏幕亮度[nit]": "●",
+                "多品牌通用配置": "●",
+            }
+            for i in range(1, 11)
+        ],
+    ]
+    report = diagnose_columns(rows)
+    by_col = {item["column"]: item for item in report["suspects"]}
+    assert by_col["副驾屏幕亮度[nit]"]["kind"] == "value_only_header"
+    assert by_col["单品牌营销噱头列"]["kind"] == "single_brand_presence_leak"
+    assert "气罐容积(L)" not in by_col
+    assert "多品牌通用配置" not in by_col
+    assert "经销商参考价" not in by_col
