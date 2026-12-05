@@ -171,3 +171,30 @@ def test_diagnoses_combined_presence_values_even_across_brands() -> None:
     assert not {
         "对外放电功率(kW)", "主、副驾座椅防夹"
     }.intersection(item["column"] for item in report["suspects"] if item["kind"] == "value_only_header")
+
+
+def test_diagnoses_count_mult_and_boolean_ghost_unit_headers() -> None:
+    report = diagnose_columns([
+        {
+            "品牌": "品牌甲",
+            "激光雷达数量(1)": "●",
+            "涉水雷达×3": "●",
+            "仪表屏幕刷新率[Hz]": "●",
+            "中控屏幕色彩[万色]": "标配",
+            "屏幕刷新率[Hz]": "60",
+            "充电峰值电压(V)": "800",
+        },
+        {
+            "品牌": "品牌乙",
+            "屏幕刷新率[Hz]": "90",
+        },
+    ])
+    by_col = {item["column"]: item for item in report["suspects"]}
+    assert by_col["激光雷达数量(1)"]["kind"] == "attribute_value_header"
+    assert by_col["激光雷达数量(1)"]["value_suffix"] == "1"
+    assert by_col["涉水雷达×3"]["kind"] == "attribute_value_header"
+    assert by_col["涉水雷达×3"]["value_suffix"] == "×3"
+    assert by_col["仪表屏幕刷新率[Hz]"]["kind"] == "value_only_header"
+    assert by_col["中控屏幕色彩[万色]"]["kind"] == "value_only_header"
+    assert "屏幕刷新率[Hz]" not in by_col
+    assert "充电峰值电压(V)" not in by_col

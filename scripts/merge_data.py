@@ -5661,6 +5661,26 @@ def model_variant_conflict_reason(left_row, right_row):
 
 
 
+def _row_msrp_values(row):
+    """Extract positive MSRP values in 万元 from a row's 官方指导价 field."""
+    raw = str(row.get("官方指导价", "") or "").strip()
+    if not raw or raw in {"-", "—", "--", "暂无", "暂无价格", "待查", "未公布"}:
+        return frozenset()
+    prices = set()
+    for part in re.split(r"[|｜·/,]+", raw):
+        seg = re.sub(r"^(?:汽车之家|懂车帝|易车)\s*[:：]\s*", "", part).strip()
+        m = re.match(r"^(\d+(?:\.\d+)?)\s*(万元|万|元)?$", seg)
+        if not m:
+            continue
+        val = float(m.group(1))
+        unit = m.group(2) or ""
+        if unit == "元" and val >= 1000:
+            val /= 10000.0
+        if 0.5 < val < 5000:
+            prices.add(round(val, 2))
+    return frozenset(prices)
+
+
 def match_score(ah_row, dcd_row, require_year, _cache=None):
 
 
@@ -5971,10 +5991,15 @@ def match_score(ah_row, dcd_row, require_year, _cache=None):
 
             reasons.append("same_" + field)
 
-
-
-
-
+    ah_prices = _cache["left"].get("prices") if _cache is not None and "prices" in _cache["left"] else _row_msrp_values(ah_row)
+    dcd_prices = _cache["right"].get("prices") if _cache is not None and "prices" in _cache["right"] else _row_msrp_values(dcd_row)
+    if ah_prices and dcd_prices:
+        if any(abs(lp - rp) <= 0.02 for lp in ah_prices for rp in dcd_prices):
+            score += 0.12
+            reasons.append("same_price")
+        elif all(abs(lp - rp) > 0.05 for lp in ah_prices for rp in dcd_prices):
+            score = max(0.0, score - 0.25)
+            reasons.append("price_mismatch")
 
     return score, reasons
 
@@ -6158,7 +6183,7 @@ def pair_rows_by_features(ah_rows, dcd_rows, stats, level, threshold=0.58, max_c
 
 
 
-                {"tokens": tokenize_model(r), "signature": model_variant_signature(r), "evidence": model_positive_evidence(r)}
+                {"tokens": tokenize_model(r), "signature": model_variant_signature(r), "evidence": model_positive_evidence(r), "prices": _row_msrp_values(r)}
 
 
 
@@ -6186,7 +6211,7 @@ def pair_rows_by_features(ah_rows, dcd_rows, stats, level, threshold=0.58, max_c
 
 
 
-                {"tokens": tokenize_model(r), "signature": model_variant_signature(r), "evidence": model_positive_evidence(r)}
+                {"tokens": tokenize_model(r), "signature": model_variant_signature(r), "evidence": model_positive_evidence(r), "prices": _row_msrp_values(r)}
 
 
 
@@ -6221,7 +6246,7 @@ def pair_rows_by_features(ah_rows, dcd_rows, stats, level, threshold=0.58, max_c
 
 
 
-                {"tokens": tokenize_yiche_model(r)}
+                {"tokens": tokenize_yiche_model(r), "prices": _row_msrp_values(r)}
 
 
 
@@ -6249,7 +6274,7 @@ def pair_rows_by_features(ah_rows, dcd_rows, stats, level, threshold=0.58, max_c
 
 
 
-                {"tokens": tokenize_yiche_model(r)}
+                {"tokens": tokenize_yiche_model(r), "prices": _row_msrp_values(r)}
 
 
 
@@ -7240,12 +7265,13 @@ BRAND_NORMALIZE = {
 
 
     '腾势汽车': '腾势', '腾势': '腾势',
-
-
-
-
-
-
+    "aito问界": "问界",
+    "岚图汽车": "岚图",
+    "广汽昊铂": "昊铂",
+    "icar汽车": "icar",
+    "曹操汽车": "曹操",
+    "lorinser罗伦士": "lorinser",
+    "英力士掷弹兵": "英力士",
 }
 
 
@@ -7479,10 +7505,10 @@ def _apply_series_brand_alias(brand: str, series: str) -> str:
 
             return item.get("target_brand") or brand
 
-
-
-
-
+    if brand == "鸿蒙智行":
+        for prefix in ("问界", "智界", "享界", "尚界", "尊界"):
+            if series.startswith(prefix):
+                return prefix
 
     return brand
 
@@ -12910,7 +12936,9 @@ def tokenize_yiche_model(row):
 
 
 
-    text = re.sub(r"\d+(?:\.\d+)?\s*(?:km|公里)", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"(\d+(?:\.\d+)?)\s*(?:km|公里)", r" \1 ", text, flags=re.IGNORECASE)
+    for zh_seat, num_seat in (("四座", "4座"), ("五座", "5座"), ("六座", "6座"), ("七座", "7座"), ("八座", "8座")):
+        text = text.replace(zh_seat, f" {num_seat} ")
 
 
 
@@ -12974,13 +13002,20 @@ def tokenize_yiche_model(row):
 
 
     stop = {"款", "版", "型", "汽车", "自动", "手动", "km", "公里"}
-
-
-
-
-
-
-    return {token for token in tokens if token and token not in stop}
+    expanded = []
+    for token in tokens:
+        if not token or token in stop:
+            continue
+        if re.fullmatch(r"[\u4e00-\u9fff]+", token):
+            parts = [p for p in re.split(r"(前驱|后驱|四驱|两驱)", token) if p]
+            for part in parts:
+                if len(part) >= 3 and part[-1] in ("版", "型") and part not in {"大型", "中型", "小型", "微型", "两厢", "三厢"}:
+                    part = part[:-1]
+                if part and part not in stop:
+                    expanded.append(part)
+        else:
+            expanded.append(token)
+    return set(expanded)
 
 
 
@@ -13248,10 +13283,15 @@ def _base_yiche_match_score(current_row, yiche_row, require_year, _cache=None):
 
         reasons.append("same_级别")
 
-
-
-
-
+    current_prices = _cache["left"].get("prices") if _cache is not None and "prices" in _cache["left"] else _row_msrp_values(current_row)
+    yiche_prices = _cache["right"].get("prices") if _cache is not None and "prices" in _cache["right"] else _row_msrp_values(yiche_row)
+    if current_prices and yiche_prices:
+        if any(abs(lp - rp) <= 0.02 for lp in current_prices for rp in yiche_prices):
+            score += 0.12
+            reasons.append("same_price")
+        elif all(abs(lp - rp) > 0.05 for lp in current_prices for rp in yiche_prices):
+            score = max(0.0, score - 0.25)
+            reasons.append("price_mismatch")
 
     return score, reasons
 
@@ -13386,6 +13426,20 @@ def _canonical_yiche_energy_atom(value):
 
 
 
+    if "轻混" in text:
+
+
+
+
+
+
+        return "汽油"
+
+
+
+
+
+
     return text
 
 
@@ -13436,6 +13490,7 @@ def _explicit_yiche_energy_values(value):
 
 
         values.add("增程")
+        text = re.sub(r"增程式?纯电动?", "", text)
 
 
 

@@ -932,3 +932,91 @@ def test_yiche_chinese_hybrid_abbreviations_are_hard_energy_evidence():
     for rows in (exact_rows, fuzzy_rows):
         assert len(rows) == 2
         assert all("+易车" not in row["数据来源"] for row in rows)
+
+
+def test_yiche_erev_pure_electric_label_and_mild_hybrid_match_without_hiding_conflicts():
+    ah = make(
+        "汽车之家", "阿维塔07 2024款 改款 Pro+ 后驱增程版",
+        year="2024", energy="增程式", level="中型SUV", brand="阿维塔", series="阿维塔07",
+    ) | {"官方指导价": "21.99万"}
+    yi = make(
+        "易车", "24款 改款 增程版 245km 后驱Pro+",
+        year="2024", energy="增程式纯电动", level="中型SUV", brand="阿维塔", series="阿维塔07",
+    ) | {"官方指导价": "21.99万", "易车上市状态": "approved", "车款ID": "y-avatr-erev"}
+    conflict_yi = make(
+        "易车", "24款 改款 增程版 245km 后驱Pro+",
+        year="2024", energy="纯电动", level="中型SUV", brand="阿维塔", series="阿维塔07",
+    ) | {"官方指导价": "21.99万", "易车上市状态": "approved", "车款ID": "y-avatr-conflict"}
+
+    merged_erev = merge_rows([ah], [], [yi])
+    assert len(merged_erev) == 1
+    assert "+易车" in merged_erev[0]["数据来源"]
+
+    rejected_conflict = merge_rows([ah], [], [conflict_yi])
+    assert len(rejected_conflict) == 2
+    assert all("+易车" not in row["数据来源"] for row in rejected_conflict)
+
+    dcd_mild = make(
+        "懂车帝", "3.0T 5座版", year="2026", energy="48V轻混系统", level="中大型SUV", brand="坦克", series="坦克500",
+    ) | {"官方指导价": "35.50万"}
+    yi_mild = make(
+        "易车", "26款 3.0T 5座", year="2026", energy="汽油+48V轻混系统", level="中大型SUV", brand="坦克", series="坦克500",
+    ) | {"官方指导价": "35.50万", "易车上市状态": "approved", "车款ID": "y-tank-mild"}
+    merged_mild = merge_rows([], [dcd_mild], [yi_mild])
+    assert len(merged_mild) == 1
+    assert merged_mild[0]["数据来源"] == "懂车帝+易车"
+
+
+def test_brand_aliases_and_harmonyos_series_brand_unify_across_sources():
+    ah = make(
+        "汽车之家", "问界M7 2026款 Ultra 四驱", year="2026", energy="增程式",
+        level="中大型SUV", brand="AITO 问界", series="问界M7",
+    ) | {"官方指导价": "35.98万"}
+    dcd = make(
+        "懂车帝", "Ultra 四驱", year="2026", energy="增程式",
+        level="中大型SUV", brand="AITO", series="问界M7",
+    ) | {"官方指导价": "35.98万"}
+    yi = make(
+        "易车", "26款 增程版 四驱Ultra", year="2026", energy="增程式纯电动",
+        level="中大型SUV", brand="鸿蒙智行", series="问界M7",
+    ) | {"官方指导价": "35.98万", "易车上市状态": "approved", "车款ID": "y-m7-ultra"}
+
+    rows = merge_rows([ah], [dcd], [yi])
+    assert len(rows) == 1
+    assert rows[0]["数据来源"].startswith("汽车之家+懂车帝")
+    assert "+易车" in rows[0]["数据来源"]
+
+    assert merge_data.series_year_key({"品牌": "岚图汽车", "车系": "岚图知音", "年款": "2025"}) == \
+           merge_data.series_year_key({"品牌": "岚图", "车系": "岚图知音", "年款": "2025"})
+    assert merge_data.series_year_key({"品牌": "广汽昊铂", "车系": "昊铂HL", "年款": "2025"}) == \
+           merge_data.series_year_key({"品牌": "昊铂", "车系": "昊铂HL", "年款": "2025"})
+    assert merge_data.series_year_key({"品牌": "鸿蒙智行", "车系": "智界R7", "年款": "2026"}) == \
+           merge_data.series_year_key({"品牌": "智界", "车系": "智界R7", "年款": "2026"})
+
+
+def test_msrp_disambiguates_sibling_trims_without_weakening_same_price_ambiguity():
+    ah_a = make("汽车之家", "旅行者 2025款 2.0T 四驱发现", year="2025", energy="汽油", brand="测试", series="旅行者") | {"官方指导价": "15.99万"}
+    ah_b = make("汽车之家", "旅行者 2025款 2.0T 四驱发现Pro", year="2025", energy="汽油", brand="测试", series="旅行者") | {"官方指导价": "16.99万"}
+    dcd_a = make("懂车帝", "2.0T 四驱 发现", year="2025", energy="汽油", brand="测试", series="旅行者") | {"官方指导价": "15.99万"}
+    dcd_b = make("懂车帝", "2.0T 四驱 发现Pro", year="2025", energy="汽油", brand="测试", series="旅行者") | {"官方指导价": "16.99万"}
+    yi_a = make("易车", "25款 2.0T 四驱发现版", year="2025", energy="汽油", brand="测试", series="旅行者") | {"官方指导价": "15.99万", "易车上市状态": "approved", "车款ID": "y-lx-a"}
+    yi_b = make("易车", "25款 2.0T 四驱发现Pro", year="2025", energy="汽油", brand="测试", series="旅行者") | {"官方指导价": "16.99万", "易车上市状态": "approved", "车款ID": "y-lx-b"}
+
+    rows = merge_rows([ah_a, ah_b], [dcd_a, dcd_b], [yi_a, yi_b])
+    assert len(rows) == 2
+    assert all("+" in r["数据来源"] and "易车" in r["数据来源"] for r in rows)
+
+    same_price_ah = make("汽车之家", "测试S 2026款 Pro 长续航", year="2026", energy="纯电", brand="测试", series="测试S") | {"官方指导价": "20.00万"}
+    same_price_dcd_1 = make("懂车帝", "测试S 2026款 Pro 长续航 A", year="2026", energy="纯电", brand="测试", series="测试S") | {"官方指导价": "20.00万"}
+    same_price_dcd_2 = make("懂车帝", "测试S 2026款 Pro 长续航 B", year="2026", energy="纯电", brand="测试", series="测试S") | {"官方指导价": "20.00万"}
+    ambiguous_rows = merge_rows([same_price_ah], [same_price_dcd_1, same_price_dcd_2])
+    assert len(ambiguous_rows) == 3
+    assert all("+" not in r["数据来源"] for r in ambiguous_rows)
+
+
+def test_yiche_preserves_range_number_and_splits_drive_suffix():
+    dcd = make("懂车帝", "450 荣耀", year="2024", energy="纯电动", level="紧凑型SUV", brand="睿蓝汽车", series="睿蓝7") | {"官方指导价": "11.77万"}
+    yi = make("易车", "24款 450km 前驱荣耀版", year="2024", energy="纯电", level="紧凑型SUV", brand="睿蓝汽车", series="睿蓝7") | {"官方指导价": "11.77万", "易车上市状态": "approved", "车款ID": "y-rl-450"}
+    rows = merge_rows([], [dcd], [yi])
+    assert len(rows) == 1
+    assert rows[0]["数据来源"] == "懂车帝+易车"
