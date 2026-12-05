@@ -1599,6 +1599,13 @@
     (config.conditions || []).forEach(function (condition) {
       (condition.fields || []).concat(condition.field || []).forEach(function (name) { names.add(name); });
     });
+    Object.keys(config.columnHierarchy || {}).forEach(function (parent) {
+      names.add(parent);
+      var children = config.columnHierarchy[parent];
+      if (Array.isArray(children)) {
+        children.forEach(function (child) { names.add(child); });
+      }
+    });
     getFilterTaxonomy().forEach(function (group) {
       (group.sections || []).forEach(function (section) {
         (section.columns || []).forEach(function (name) { names.add(name); });
@@ -1867,7 +1874,7 @@
         columns.add(column);
         return;
       }
-      if (!columnHasNonPresence.has(column) && /[(（\[](?:Hz|万色|PPI|px)[)）\]]$/i.test(column)) {
+      if (!columnHasNonPresence.has(column) && /[(（\[](?:Hz|万色|PPI|px|nit)[)）\]]$/i.test(column)) {
         columns.add(column);
         return;
       }
@@ -1900,6 +1907,7 @@
         return;
       }
       if (onlyPresence && (
+        (hasCatalogMultiBrandDataset && brandCount === 1) ||
         /^.+?：.+$/.test(column) ||
         /^.+_v[23]_.+$/i.test(column) ||
         /_\d+$/.test(column) ||
@@ -3766,8 +3774,65 @@
     return result;
   }
 
-  function columnToggle(column) {
+  function columnHierarchyIndex() {
+    var raw = (state.config && state.config.columnHierarchy) || {};
+    var parentOf = new Map();
+    var childrenOf = new Map();
+    Object.keys(raw).forEach(function (parent) {
+      var children = Array.isArray(raw[parent]) ? raw[parent] : [];
+      if (!childrenOf.has(parent)) { childrenOf.set(parent, []); }
+      children.forEach(function (child) {
+        if (!child || child === parent) { return; }
+        if (!parentOf.has(child)) { parentOf.set(child, parent); }
+        childrenOf.get(parent).push(child);
+      });
+    });
+    return { parentOf: parentOf, childrenOf: childrenOf };
+  }
+
+  function hierarchyGroupEntries(columns) {
+    var index = columnHierarchyIndex();
+    var inGroup = new Set(columns);
+    var groupParentOf = new Map();
+    var groupChildrenOf = new Map();
+    columns.forEach(function (column) {
+      var cursor = index.parentOf.get(column);
+      var visited = new Set([column]);
+      while (cursor && !visited.has(cursor)) {
+        if (inGroup.has(cursor)) {
+          groupParentOf.set(column, cursor);
+          if (!groupChildrenOf.has(cursor)) { groupChildrenOf.set(cursor, []); }
+          groupChildrenOf.get(cursor).push(column);
+          break;
+        }
+        visited.add(cursor);
+        cursor = index.parentOf.get(cursor);
+      }
+    });
+    var ordered = [];
+    var emitted = new Set();
+    function visit(column, depth) {
+      if (emitted.has(column)) { return; }
+      emitted.add(column);
+      ordered.push({ name: column, depth: depth });
+      (groupChildrenOf.get(column) || []).forEach(function (child) {
+        visit(child, depth + 1);
+      });
+    }
+    columns.forEach(function (column) {
+      if (!groupParentOf.has(column)) {
+        visit(column, 0);
+      }
+    });
+    return ordered;
+  }
+
+  function columnToggle(column, depth) {
     var label = document.createElement("label");
+    if (depth && depth > 0) {
+      label.className = depth >= 2 ? "column-sub-item column-sub-item-deep" : "column-sub-item";
+      label.dataset.hierarchyDepth = String(depth);
+    }
     var checkbox = document.createElement("input");
     checkbox.type = "checkbox";
     checkbox.checked = state.visibleColumns.has(column);
@@ -3801,8 +3866,8 @@
       var summary = document.createElement("summary");
       summary.textContent = group.path.minor + "（" + group.columns.length + "）";
       minor.appendChild(summary);
-      group.columns.forEach(function (column) {
-        minor.appendChild(columnToggle(column));
+      hierarchyGroupEntries(group.columns).forEach(function (entry) {
+        minor.appendChild(columnToggle(entry.name, entry.depth));
       });
       major.appendChild(minor);
     });
