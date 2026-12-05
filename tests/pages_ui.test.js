@@ -3679,3 +3679,72 @@ test("table mode uses compact classes for brand, series, and short numeric range
   assert.equal(elements.get("sidePanel").hidden, false);
   assert.equal(elements.get("toggleSidePanel").textContent, "隐藏侧栏");
 });
+
+test("single-brand option leaks, bundle packages, boolean ghost units, and synonym aliases resolve cleanly", () => {
+  const { hooks } = loadAppForTest();
+  const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../docs/filter_conditions.json"), "utf8"));
+  hooks.state.config = config;
+  const rows = [
+    {
+      ...row("汽车之家", 2026, "样车甲"),
+      "品牌": "品牌甲",
+      "车系": "车系甲",
+      "家用充电桩": "●",
+      "电池能量(kWh)": "80",
+      "系统综合功率(kW)": "265",
+      "仪表屏幕刷新率[Hz]": "●",
+      "中控下屏幕分辨率[px]": "●",
+      "屏幕刷新率[Hz]": "60",
+      "智能触控钥匙": "○",
+      "激光雷达数量(2)": "○",
+      "涉水雷达×3": "●",
+      "尊贵内饰组件增强版": "上下两部分由 nappa 皮革包覆的仪表板",
+      "360°全景透明影像系统_2": "●",
+      "充电峰值电压(V)": "800"
+    },
+    {
+      ...row("懂车帝", 2026, "样车乙"),
+      "品牌": "品牌乙",
+      "车系": "车系乙",
+      "charging_pile": "● 标配",
+      "battery_capacity": "95",
+      "system_power": "300",
+      "仪表屏幕刷新率[Hz]": "●"
+    },
+    {
+      ...row("易车", 2026, "样车丙"),
+      "品牌": "品牌丙",
+      "车系": "车系丙",
+      "屏幕刷新率[Hz]": "90",
+      "气罐容积(L)": "90"
+    },
+    ...["丁", "戊", "己", "庚", "辛", "壬", "癸"].map((b) => ({
+      ...row("汽车之家", 2026, `样车${b}`),
+      "品牌": `品牌${b}`,
+      "车系": `车系${b}`
+    }))
+  ];
+  hooks.initializeRows(rows);
+  const cols = hooks.state.columns;
+  assert.equal(hooks.state.rows[1]["家用充电桩"], "● 标配");
+  assert.equal(hooks.state.rows[1]["电池能量(kWh)"], "95");
+  assert.equal(hooks.state.rows[1]["系统综合功率(kW)"], "300");
+  for (const hiddenCol of [
+    "charging_pile",
+    "battery_capacity",
+    "system_power",
+    "仪表屏幕刷新率[Hz]",
+    "仪表屏幕刷新率(Hz)",
+    "中控下屏幕分辨率[px]",
+    "智能触控钥匙",
+    "激光雷达数量(2)",
+    "涉水雷达×3",
+    "尊贵内饰组件增强版",
+    "360°全景透明影像系统_2"
+  ]) {
+    assert.equal(cols.includes(hiddenCol), false, hiddenCol);
+  }
+  for (const keptCol of ["家用充电桩", "电池能量(kWh)", "系统综合功率(kW)", "屏幕刷新率(Hz)", "充电峰值电压(V)", "气罐容积(L)"]) {
+    assert.equal(cols.includes(keptCol), true, keptCol);
+  }
+});
