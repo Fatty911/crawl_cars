@@ -137,6 +137,10 @@ _UNKNOWN_V4 = re.compile(r"^(.+_v4)(?:_|$)")
 _BARE_VALUE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._\-+/]*$")
 _IDENTIFIER_LIKE = re.compile(r"^[a-z0-9_]+$")
 _PAREN_VALUE = re.compile(r"^(.+?)[(（]([^()（）]+)[)）]$")
+_PAREN_COUNT_VALUE = re.compile(r"^([\u3400-\u9fff]+数量|副驾驶屏幕尺寸)(?:[（(]个[）)])?[（(]([1-9]\d*(?:\.\d+)?)[）)]$")
+_MULT_VALUE = re.compile(r"^(.+?)×\s*([1-9]\d*)$")
+_GHOST_UNIT_BRACKET = re.compile(r"[(（\[](?:Hz|万色|PPI|px)[)）\]]$", re.IGNORECASE)
+_PRESENCE_VALUE_TOKEN = re.compile(r"^(?:[●○](?:\s*(?:\d+(?:\.\d+)?万?元|暂无价格|选配|选装))?|支持|标配|选配|选装|有|是)$")
 _PAREN_UNIT_OR_ABBR = re.compile(r"^[A-Za-z0-9/·.°℃%\s-]+等?$")
 _UNDERSCORE_TOKEN = re.compile(r"_[^_]{1,6}_")
 _VALUE_WORD = re.compile(
@@ -416,6 +420,36 @@ def diagnose_columns(rows: list[dict[str, Any]], *, limit: int = 120) -> dict[st
     for column in list(counts.keys()):
         if column in suspect_columns or column in mapped_columns:
             continue
+        match = _PAREN_COUNT_VALUE.match(column)
+        if match:
+            suspects.append(
+                _record(
+                    kind="attribute_value_header",
+                    column=column,
+                    occurrences=counts[column],
+                    confidence=0.95,
+                    suggested_attribute=match.group(1).strip(),
+                    value_suffix=match.group(2).strip(),
+                    sample_values=_sample_values(value_counts, column),
+                )
+            )
+            suspect_columns.add(column)
+            continue
+        match = _MULT_VALUE.match(column)
+        if match:
+            suspects.append(
+                _record(
+                    kind="attribute_value_header",
+                    column=column,
+                    occurrences=counts[column],
+                    confidence=0.94,
+                    suggested_attribute=match.group(1).strip(),
+                    value_suffix=f"×{match.group(2).strip()}",
+                    sample_values=_sample_values(value_counts, column),
+                )
+            )
+            suspect_columns.add(column)
+            continue
         match = _PAREN_VALUE.match(column)
         if match:
             name_part = match.group(1).strip()
@@ -684,7 +718,8 @@ def diagnose_columns(rows: list[dict[str, Any]], *, limit: int = 120) -> dict[st
             r"(?:功率|容量|尺寸|电量|电压|扭矩|对外放电)\s*[:：]?\s*\d+(?:\.\d+)?\s*(?:kWh?|W|V|N[·.]?m|英寸|mm)$",
             column, flags=re.IGNORECASE,
         ))
-        if is_combined_value or is_measurement_value:
+        is_ghost_unit_bracket = bool(_GHOST_UNIT_BRACKET.search(column))
+        if is_combined_value or is_measurement_value or is_ghost_unit_bracket:
             segments = [
                 re.sub(r"^(?:汽车之家|懂车帝|易车)[:：]\s*", "", part).strip()
                 for value in values for part in re.split(r"\|| · ", value)
@@ -694,7 +729,7 @@ def diagnose_columns(rows: list[dict[str, Any]], *, limit: int = 120) -> dict[st
                 if part not in {"", "-", "—", "待查", "未知", "不支持", "无", "否"}
             ]
             if significant and all(
-                re.fullmatch(r"(?:[●○](?:\s*(?:\d+(?:\.\d+)?万?元|暂无价格|选配|选装))?|支持|标配|选配|选装|有|是)", part)
+                _PRESENCE_VALUE_TOKEN.fullmatch(part)
                 for part in significant
             ):
                 suspects.append(_record(
