@@ -1357,6 +1357,8 @@ tbody tr:hover td {
 .column-major-group > h3 { font-size: 14px; color: #243d4a; margin: 12px 0 6px; }
 .column-minor-group > summary { color: #526875; font-size: 12px; cursor: pointer; padding: 6px 0; }
 .column-minor-group label { padding-left: 10px; }
+.column-minor-group label.column-sub-item { padding-left: 24px; color: #415966; }
+.column-minor-group label.column-sub-item-deep { padding-left: 38px; color: #526875; }
 thead .table-major-row th, thead .table-minor-row th { height: 28px; padding: 4px 10px; white-space: nowrap; left: auto; }
 thead .table-major-row th { background: #dce9ef; }
 thead .table-minor-row th { background: #e8f0f4; }
