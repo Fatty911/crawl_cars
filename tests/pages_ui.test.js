@@ -3748,3 +3748,68 @@ test("single-brand option leaks, bundle packages, boolean ghost units, and synon
     assert.equal(cols.includes(keptCol), true, keptCol);
   }
 });
+
+test("catalog single-brand presence leaks and nit ghost units hide while columnHierarchy nests children and grandchildren", () => {
+  const { hooks, elements } = loadAppForTest();
+  const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../docs/filter_conditions.json"), "utf8"));
+  // Ensure 3-level nesting works via columnHierarchy within same taxonomy section
+  const baseBatteryChildren = (config.columnHierarchy && config.columnHierarchy["电池能量(kWh)"]) || [];
+  config.columnHierarchy = {
+    ...config.columnHierarchy,
+    "电池能量(kWh)": baseBatteryChildren.filter((col) => col !== "高压快充"),
+    "高压平台(V)": ["高压快充"]
+  };
+  hooks.state.config = config;
+  const rows = [
+    {
+      ...row("汽车之家", 2026, "样车1"),
+      "品牌": "品牌1",
+      "车系": "车系1",
+      "电池能量(kWh)": "80",
+      "高压平台(V)": "800",
+      "高压快充": "支持",
+      "副驾屏幕亮度[nit]": "800",
+      "氛围灯亮度[nit]": "●",
+      "屏幕亮度[nit]": "800",
+      "原地掉头": "●",
+      "单一品牌营销套件X": "●",
+      "前轮胎规格尺寸": "245/45 R20"
+    },
+    ...["2", "3", "4", "5", "6", "7", "8", "9", "10"].map((idx) => ({
+      ...row("懂车帝", 2026, `样车${idx}`),
+      "品牌": `品牌${idx}`,
+      "车系": `车系${idx}`,
+      "屏幕亮度[nit]": "1000"
+    }))
+  ];
+  hooks.initializeRows(rows);
+  const cols = hooks.state.columns;
+  assert.equal(cols.includes("氛围灯亮度[nit]"), false);
+  assert.equal(cols.includes("单一品牌营销套件X"), false);
+  assert.equal(cols.includes("副驾屏幕亮度[nit]"), true);
+  assert.equal(cols.includes("屏幕亮度[nit]"), true);
+  assert.equal(cols.includes("原地掉头"), true);
+  assert.equal(cols.includes("前轮胎规格"), true);
+  assert.equal(cols.includes("前轮胎规格尺寸"), false);
+
+  hooks.renderColumnList();
+  const columnList = elements.get("columnList");
+  const allLabels = [];
+  function collectLabels(node) {
+    if (!node) { return; }
+    if (node.tagName === "LABEL") { allLabels.push(node); }
+    (node.children || []).forEach(collectLabels);
+  }
+  collectLabels(columnList);
+  const labelMap = new Map(allLabels.map((lbl) => [lbl.children[1].textContent, lbl]));
+  assert.equal(labelMap.get("高压平台(V)").classList.contains("column-sub-item"), true);
+  assert.equal(labelMap.get("高压平台(V)").dataset.hierarchyDepth, "1");
+  assert.equal(labelMap.get("高压快充").classList.contains("column-sub-item"), true);
+  assert.equal(labelMap.get("高压快充").classList.contains("column-sub-item-deep"), true);
+  assert.equal(labelMap.get("高压快充").dataset.hierarchyDepth, "2");
+  const names = allLabels.map((lbl) => lbl.children[1].textContent);
+  const parentIdx = names.indexOf("电池能量(kWh)");
+  const childIdx = names.indexOf("高压平台(V)");
+  const grandIdx = names.indexOf("高压快充");
+  assert.equal(parentIdx !== -1 && childIdx === parentIdx + 1 && grandIdx === childIdx + 1, true);
+});
