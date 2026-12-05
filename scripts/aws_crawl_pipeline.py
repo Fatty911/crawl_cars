@@ -11,13 +11,14 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
 import urllib.request
 import urllib.error
 from urllib.parse import quote, urlencode, urlsplit
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from scripts import aws_raw_bundle as raw
@@ -218,22 +219,31 @@ def validate_plan(path, repo=ROOT):
         raise PipelineError("CNB repository differs from the approved storage repository")
     for platform in remotes.keys() - {"github"}:
         storage = remotes[platform].get("storage", {})
-        if storage.get("ref") != "main" or not re.fullmatch(r"[0-9a-f]{40}", storage.get("commit", "")):
+        if not isinstance(storage, dict) or storage.get("ref") != "main":
+            raise PipelineError("native storage ref must target main")
+        if storage.get("follow_ref") is True:
+            if not storage.keys() <= {"ref", "commit", "follow_ref"} or (
+                    "commit" in storage and not re.fullmatch(r"[0-9a-f]{40}", storage.get("commit", ""))):
+                raise PipelineError("native follow_ref storage configuration is invalid")
+        elif not re.fullmatch(r"[0-9a-f]{40}", storage.get("commit", "")):
             raise PipelineError("native storage ref must have its own pinned commit")
     if remotes["gitlab"].get("project") != "xuerui911/crawl_cars":
         raise PipelineError("GitLab project differs from the approved storage repository")
     cnb_acceptance = remotes["cnb"].get("acceptance")
+    follow_cnb = remotes["cnb"].get("storage", {}).get("follow_ref") is True
     if cnb_acceptance is not None and (
             not isinstance(cnb_acceptance, dict)
-            or not {"ci_sha256"} <= cnb_acceptance.keys() <= {"ci_sha256", "credential"}
+            or not (set() if follow_cnb else {"ci_sha256"}) <= cnb_acceptance.keys() <= {"ci_sha256", "credential"}
             or ("credential" in cnb_acceptance and cnb_acceptance["credential"] != "dedicated")
-            or not re.fullmatch(r"[0-9a-f]{64}", cnb_acceptance.get("ci_sha256", ""))):
+            or ("ci_sha256" in cnb_acceptance and not re.fullmatch(r"[0-9a-f]{64}", cnb_acceptance.get("ci_sha256", "")))):
         raise PipelineError("CNB acceptance requires a pinned data-only CI file and a supported credential source")
     native_pages = remotes["gitlab"].get("pages")
+    follow_gitlab = remotes["gitlab"].get("storage", {}).get("follow_ref") is True
     if native_pages is not None and (
-            not isinstance(native_pages, dict) or set(native_pages) != {"url", "ci_sha256"}
+            not isinstance(native_pages, dict)
+            or not ({"url"} if follow_gitlab else {"url", "ci_sha256"}) <= native_pages.keys() <= {"url", "ci_sha256"}
             or native_pages.get("url") != GITLAB_PAGES_BASE
-            or not re.fullmatch(r"[0-9a-f]{64}", native_pages.get("ci_sha256", ""))):
+            or ("ci_sha256" in native_pages and not re.fullmatch(r"[0-9a-f]{64}", native_pages.get("ci_sha256", "")))):
         raise PipelineError("GitLab Pages requires the verified project origin and a pinned data-only CI file")
     process = plan.get("processing", {})
     mirrors = process.get("page_mirrors", [])
@@ -241,10 +251,21 @@ def validate_plan(path, repo=ROOT):
             or len(mirrors) != len(set(mirrors))
             or any(".github/workflows/" + PAGE_MIRRORS[name][0] not in files for name in mirrors)):
         raise PipelineError("Pages mirror workflows must be explicitly selected and pinned")
-    if (process.get("commit") != producer or process.get("ref") != "main"
-            or process.get("workflow") != WORKFLOW or process.get("pages_base") != "https://cars.jiucai.eu.org/"
+    follow_proc = process.get("follow_ref") is True
+    if (process.get("ref") != "main" or process.get("workflow") != WORKFLOW
+            or process.get("pages_base") != "https://cars.jiucai.eu.org/"):
+        raise PipelineError("processing consumer/ref/Pages identity differs from approved source")
+    if follow_proc:
+        if (("commit" in process and not re.fullmatch(r"[0-9a-f]{40}", process.get("commit", "")))
+                or ("workflow_sha256" in process
+                    and not re.fullmatch(r"[0-9a-f]{64}", process.get("workflow_sha256", "")))):
+            raise PipelineError("processing consumer/ref/Pages identity differs from approved source")
+    elif (process.get("commit") != producer
             or process.get("workflow_sha256") != files[".github/workflows/" + WORKFLOW]):
         raise PipelineError("processing consumer/ref/Pages identity differs from approved source")
+    schedule = plan.get("schedule")
+    if schedule is not None:
+        validate_schedule(schedule)
     fingerprint = {"plan_sha256": digest(Path(path)), "sources": files,
                    "source_manifest_sha256": reference["sha256"],
                    "targets": {key: (value["priority"]["catalog_sha256"] if value.get("priority") is not None else value["sha256"])
@@ -398,17 +419,107 @@ def verified_archive(actions, manifest, payload):
     return tag, live_sha
 
 
+def _parse_hhmm(value):
+    if not isinstance(value, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+        raise PipelineError("invalid schedule time format")
+    hour, minute = value.split(":", 1)
+    return int(hour), int(minute)
+
+
+def validate_schedule(schedule):
+    allowed = {
+        "cadence", "timezone_offset_hours", "window_start", "window_end",
+        "start_days", "jitter_day_max", "start_time", "start_jitter_minutes",
+    }
+    if not isinstance(schedule, dict) or not schedule.keys() <= allowed or schedule.get("cadence") != "semi_monthly":
+        raise PipelineError("invalid crawl schedule configuration")
+    offset = schedule.get("timezone_offset_hours", 8)
+    if type(offset) is not int or not -12 <= offset <= 14:
+        raise PipelineError("invalid schedule timezone offset")
+    ws = _parse_hhmm(schedule.get("window_start", "08:00"))
+    we = _parse_hhmm(schedule.get("window_end", "23:00"))
+    st = _parse_hhmm(schedule.get("start_time", "08:30"))
+    if not ws <= st < we:
+        raise PipelineError("schedule start time must fall within the human-hours window")
+    start_days = schedule.get("start_days", [1, 16])
+    if (not isinstance(start_days, list) or len(start_days) != 2
+            or any(type(day) is not int or not 1 <= day <= 28 for day in start_days)
+            or start_days[0] >= start_days[1]):
+        raise PipelineError("schedule start_days must contain two strictly increasing days 1..28")
+    day_jitter = schedule.get("jitter_day_max", 1)
+    if (type(day_jitter) is not int or not 0 <= day_jitter <= 3
+            or start_days[0] + day_jitter >= start_days[1] or start_days[1] + day_jitter > 28):
+        raise PipelineError("invalid schedule day jitter")
+    minute_jitter = schedule.get("start_jitter_minutes", 45)
+    if type(minute_jitter) is not int or not 0 <= minute_jitter <= 180:
+        raise PipelineError("invalid schedule minute jitter")
+
+
+def _schedule_context(schedule, now_utc):
+    tz = timezone(timedelta(hours=schedule.get("timezone_offset_hours", 8)))
+    now_local = now_utc.astimezone(tz)
+    d0, d1 = schedule.get("start_days", [1, 16])
+    if now_local.day < d1:
+        cycle = f"{now_local.year:04d}{now_local.month:02d}-H1"
+        base_day = d0
+    else:
+        cycle = f"{now_local.year:04d}{now_local.month:02d}-H2"
+        base_day = d1
+    ws = _parse_hhmm(schedule.get("window_start", "08:00"))
+    we = _parse_hhmm(schedule.get("window_end", "23:00"))
+    return {
+        "now_local": now_local,
+        "cycle": cycle,
+        "period": now_local.strftime("%Y%m%d"),
+        "base_day": base_day,
+        "in_window": ws <= (now_local.hour, now_local.minute) < we,
+    }
+
+
+def _ensure_cycle_start(directory, schedule, ctx):
+    schedule_path = directory / "schedule.json"
+    record = private_json(schedule_path) if schedule_path.exists() else {}
+    if not isinstance(record, dict):
+        raise PipelineError("schedule state file is invalid")
+    existing = record.get(ctx["cycle"])
+    if isinstance(existing, str):
+        try:
+            parsed = datetime.fromisoformat(existing)
+        except ValueError as error:
+            raise PipelineError("schedule state timestamp is invalid") from error
+        if parsed.tzinfo is not None and parsed.utcoffset() == ctx["now_local"].utcoffset():
+            return parsed
+    day_offset = secrets.randbelow(schedule.get("jitter_day_max", 1) + 1)
+    minute_offset = secrets.randbelow(schedule.get("start_jitter_minutes", 45) + 1)
+    sh, sm = _parse_hhmm(schedule.get("start_time", "08:30"))
+    start_dt = datetime(
+        ctx["now_local"].year, ctx["now_local"].month, ctx["base_day"] + day_offset,
+        sh, sm, tzinfo=ctx["now_local"].tzinfo,
+    ) + timedelta(minutes=minute_offset)
+    record[ctx["cycle"]] = start_dt.isoformat()
+    atomic_json(schedule_path, record)
+    return start_dt
+
+
 def advance_processing(state, plan, actions, save, get_page=page_get):
     process = plan["processing"]
+    follow_proc = process.get("follow_ref") is True
     tag, producer = state["tag"], plan["producer_commit"]
     dispatch = state.setdefault("dispatch", {})
     remotes = plan.get("platforms", {})
-    native_followup = (remotes.get("gitlab", {}).get("pages") or remotes.get("cnb", {}).get("acceptance")
-                       or process.get("page_mirrors"))
+    native_followup = (
+        remotes.get("gitlab", {}).get("pages") is not None
+        or remotes.get("cnb", {}).get("acceptance") is not None
+        or bool(process.get("page_mirrors"))
+    )
     if native_followup and dispatch.get("status") == "accepted":
         return
     if not dispatch:
-        if actions.api("GET", "/git/ref/heads/main")["object"]["sha"] != process["commit"]:
+        main_sha = actions.api("GET", "/git/ref/heads/main")["object"]["sha"]
+        if follow_proc:
+            if not isinstance(main_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", main_sha):
+                raise PipelineError("processing main ref has an invalid commit")
+        elif main_sha != process["commit"]:
             raise PipelineError("processing main advanced; the frozen plan cannot dispatch")
         if actions.api("GET", "/git/ref/tags/" + tag)["object"]["sha"] != producer:
             raise PipelineError("raw tag moved away from the producer")
@@ -422,7 +533,7 @@ def advance_processing(state, plan, actions, save, get_page=page_get):
         if get_page(manifest_url, 1024 * 1024) != baseline_payload:
             raise Pending("live Pages advanced during dispatch preflight")
         dispatch.update(status="pending", before_ids=[x["id"] for x in runs["workflow_runs"]],
-                        ref="main", head_sha=process["commit"], raw_tag=tag,
+                        ref="main", head_sha=main_sha if follow_proc else process["commit"], raw_tag=tag,
                         baseline_tag=baseline_tag, baseline_manifest_sha256=baseline_sha)
         save()  # Commit intent before POST; retries never blindly send it again.
         response = actions.api("POST", "/actions/workflows/" + WORKFLOW + "/dispatches",
@@ -434,24 +545,33 @@ def advance_processing(state, plan, actions, save, get_page=page_get):
     if "run_id" not in dispatch:
         runs = actions.api("GET", "/actions/workflows/" + WORKFLOW + "/runs?event=workflow_dispatch&per_page=100")
         dispatch["after_ids"] = [x["id"] for x in runs["workflow_runs"]]
-        candidates = [x for x in runs["workflow_runs"] if x["id"] not in dispatch["before_ids"]
-                      and x.get("head_sha") == process["commit"] and x.get("head_branch") == "main"]
+        if follow_proc:
+            candidates = [x for x in runs["workflow_runs"] if x["id"] not in dispatch["before_ids"]
+                          and re.fullmatch(r"[0-9a-f]{40}", str(x.get("head_sha") or ""))
+                          and x.get("head_branch") == "main"]
+        else:
+            candidates = [x for x in runs["workflow_runs"] if x["id"] not in dispatch["before_ids"]
+                          and x.get("head_sha") == process["commit"] and x.get("head_branch") == "main"]
         dispatch["candidate_ids"] = [x["id"] for x in candidates]
         save()
         evidence = json.loads(get_page(process["pages_base"] + "data/manifest.json", 1024 * 1024)).get("provenance", {})
         proven = [x for x in candidates if str(x["id"]) == str(evidence.get("workflowRunId", ""))
                   and x.get("status") == "completed" and x.get("conclusion") == "success"
-                  and str(x.get("run_attempt")) == str(evidence.get("workflowRunAttempt", ""))]
+                  and str(x.get("run_attempt")) == str(evidence.get("workflowRunAttempt", ""))
+                  and (not follow_proc or evidence.get("codeCommit") == x.get("head_sha"))]
         if (len(proven) != 1 or evidence.get("awsRawRelease") != tag
                 or evidence.get("awsRawManifestSha256") != state["raw_manifest_sha256"]
-                or evidence.get("awsRawProducerCommit") != producer or evidence.get("codeCommit") != process["commit"]):
+                or evidence.get("awsRawProducerCommit") != producer
+                or (not follow_proc and evidence.get("codeCommit") != process["commit"])):
             raise Pending("dispatch identity uncertain; candidate IDs recorded, automatic redispatch forbidden")
         dispatch["run_id"] = proven[0]["id"]
         dispatch["reconciled_from_pages_provenance"] = True
         save()
     run = actions.api("GET", "/actions/runs/" + str(dispatch["run_id"]))
+    run_head_ok = (re.fullmatch(r"[0-9a-f]{40}", str(run.get("head_sha") or "")) is not None
+                   if follow_proc else run.get("head_sha") == process["commit"])
     if (run.get("id") != dispatch["run_id"] or run.get("event") != "workflow_dispatch"
-            or run.get("head_sha") != process["commit"] or run.get("head_branch") != "main"
+            or not run_head_ok or run.get("head_branch") != "main"
             or str(run.get("path", "")).split("@", 1)[0] != ".github/workflows/" + WORKFLOW):
         raise PipelineError("processing run identity differs from the exact dispatch")
     if run.get("status") != "completed":
@@ -461,8 +581,9 @@ def advance_processing(state, plan, actions, save, get_page=page_get):
     payload = get_page(process["pages_base"] + "data/manifest.json", 1024 * 1024)
     manifest = json.loads(payload)
     provenance = manifest.get("provenance", {})
+    expected_code_commit = run.get("head_sha") if follow_proc else process["commit"]
     if (provenance.get("awsRawRelease") != tag or provenance.get("awsRawManifestSha256") != state["raw_manifest_sha256"]
-            or provenance.get("codeCommit") != process["commit"]
+            or provenance.get("codeCommit") != expected_code_commit
             or provenance.get("awsRawProducerCommit") != producer
             or str(provenance.get("workflowRunId", "")) != str(dispatch["run_id"])
             or str(provenance.get("workflowRunAttempt", "")) != str(run.get("run_attempt"))
@@ -555,7 +676,7 @@ def advance_gitlab_pages(state, config, producer_commit, api, save, get_page):
             or not re.fullmatch(r"[0-9a-f]{64}", primary.get("pages_manifest_sha256", ""))):
         raise PipelineError("GitLab Pages requires the immutable verified primary archive")
     base = "/api/v4/projects/" + quote(config["project"], safe="")
-    commit = config["storage"]["commit"]
+    follow = config.get("storage", {}).get("follow_ref") is True
     pages = config["pages"]
     variables = {
         "CARS_PROCESSED_RELEASE": primary["processed_release"],
@@ -566,19 +687,35 @@ def advance_gitlab_pages(state, config, producer_commit, api, save, get_page):
     settings = api.request("GET", base + "/pages")
     if settings.get("url", "").rstrip("/") + "/" != pages["url"]:
         raise PipelineError("GitLab Pages settings differ from the pinned project origin")
-    runs_path = base + "/pipelines?ref=main&sha=" + commit + "&source=api&per_page=100"
     journal = state.setdefault("gitlab_pages", {})
+    ref = None
+    if follow:
+        pinned = journal.get("commit", "")
+        if isinstance(pinned, str) and re.fullmatch(r"[0-9a-f]{40}", pinned):
+            commit = pinned
+        else:
+            ref = api.request("GET", base + "/repository/branches/main")
+            commit = ref.get("commit", {}).get("id", "")
+            if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+                raise PipelineError("GitLab native branch commit is invalid")
+    else:
+        commit = config["storage"]["commit"]
+    runs_path = base + "/pipelines?ref=main&sha=" + commit + "&source=api&per_page=100"
     if not journal:
-        ref = api.request("GET", base + "/repository/branches/main")
+        if ref is None:
+            ref = api.request("GET", base + "/repository/branches/main")
         ci = api.request("GET", base + "/repository/files/.gitlab-ci.yml?ref=main")
-        if (ref["commit"]["id"] != commit or ci.get("commit_id") != commit
-                or ci.get("content_sha256") != pages["ci_sha256"]):
+        ci_ok = (ref["commit"]["id"] == commit and ci.get("commit_id") == commit
+                 and ("ci_sha256" not in pages or ci.get("content_sha256") == pages["ci_sha256"]))
+        if not ci_ok:
             raise PipelineError("GitLab CI and main must match the approved data-only deployment")
         runs = api.request("GET", runs_path)
         if (not isinstance(runs, list) or any(not isinstance(run, dict)
                 or type(run.get("id")) is not int or run["id"] <= 0 for run in runs)):
             raise PipelineError("GitLab pipeline list has an invalid response shape")
         journal.update(status="pending", before_ids=[run["id"] for run in runs], variables=variables)
+        if follow:
+            journal["commit"] = commit
         save()
         try:
             response = api.request("POST", base + "/pipeline?ref=main",
@@ -649,16 +786,28 @@ def advance_cnb_acceptance(state, config, producer, api, save):
     if primary.get("status") != "accepted" or not re.fullmatch(PROCESSED_RELEASE, processed):
         raise PipelineError("CNB acceptance requires the immutable verified primary archive")
     repo = config["repo"]
-    commit = config["storage"]["commit"]
+    follow = config.get("storage", {}).get("follow_ref") is True
     base = "/" + repo + "/-/"
     event = "api_trigger"
     title = "aws-accept " + state["tag"] + " " + state["raw_manifest_sha256"]
+    journal = state.setdefault("cnb_acceptance", {})
+    branch = None
+    if follow:
+        pinned = journal.get("request", {}).get("sha", "") if journal else ""
+        if isinstance(pinned, str) and re.fullmatch(r"[0-9a-f]{40}", pinned):
+            commit = pinned
+        else:
+            branch = api.request("GET", base + "git/branches/main")
+            commit = branch.get("commit", {}).get("sha", "")
+            if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+                raise PipelineError("CNB native branch commit is invalid")
+    else:
+        commit = config["storage"]["commit"]
     request = {"branch": "main", "sha": commit, "event": event, "title": title,
                "sync": "false", "env": {"AWS_RAW_RELEASE": state["tag"], "AWS_RAW_PRODUCER_COMMIT": producer,
                                         "AWS_PROCESSED_RELEASE": processed,
                                         "AWS_RAW_MANIFEST_SHA256": state["raw_manifest_sha256"]}}
     history = base + "build/logs?" + urlencode({"sha": commit, "event": event, "title": title, "page_size": 20})
-    journal = state.setdefault("cnb_acceptance", {})
     if journal and journal.get("request") != request:
         raise PipelineError("CNB acceptance journal differs from the verified archive inputs")
     if journal.get("status") == "accepted":
@@ -677,14 +826,16 @@ def advance_cnb_acceptance(state, config, producer, api, save):
                 and isinstance(row.get("sn"), str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", row["sn"])}
 
     if not journal:
-        branch = api.request("GET", base + "git/branches/main")
+        if branch is None:
+            branch = api.request("GET", base + "git/branches/main")
         ci = api.request("GET", base + "git/contents/.cnb.yml?ref=" + commit)
         try:
             content = base64.b64decode(ci["content"], validate=True)
         except (KeyError, TypeError, ValueError):
             raise PipelineError("CNB returned invalid pipeline configuration bytes") from None
-        if (branch["commit"]["sha"] != commit or ci.get("encoding") != "base64"
-                or hashlib.sha256(content).hexdigest() != config["acceptance"]["ci_sha256"]):
+        ci_sha_ok = ("ci_sha256" not in config["acceptance"]
+                     or hashlib.sha256(content).hexdigest() == config["acceptance"]["ci_sha256"])
+        if branch["commit"]["sha"] != commit or ci.get("encoding") != "base64" or not ci_sha_ok:
             raise PipelineError("CNB CI and main must match the approved data-only acceptance")
         prior = matching_builds()
         if prior:
@@ -903,17 +1054,30 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
         state = private_json(path) if path.exists() else {"fingerprint": fingerprint}
         if state.get("fingerprint") != fingerprint:
             raise PipelineError("durable state belongs to a different plan/source; preserve it")
-        today = datetime.now(timezone.utc).strftime("%Y%m%d")
+        schedule = plan.get("schedule")
+        ctx = _schedule_context(schedule, datetime.now(timezone.utc)) if schedule is not None else None
+        today = ctx["period"] if ctx is not None else datetime.now(timezone.utc).strftime("%Y%m%d")
+        cycle = ctx["cycle"] if ctx is not None else None
         history_path = directory / "priority-history.json"
         history = private_json(history_path) if history_path.exists() else {}
         if state.get("complete"):
             history = finalize_priority_history(state, directory, history_path, history)
-        if state.get("complete") and state.get("period") == today:
+        already_done = (state.get("complete") and (state.get("cycle") == cycle if cycle is not None else state.get("period") == today))
+        if already_done:
             atomic_json(directory / "cursor.json", {"tag": state["tag"], "run_id": state["dispatch"]["run_id"],
                         "producer_commit": plan["producer_commit"], "raw_manifest_sha256": state["raw_manifest_sha256"]})
-            return {"status": "ALREADY_ACCEPTED", "tag": state["tag"], "run_id": state["dispatch"]["run_id"]}
+            result = {"status": "ALREADY_ACCEPTED", "tag": state["tag"], "run_id": state["dispatch"]["run_id"]}
+            if cycle is not None:
+                result["cycle"] = cycle
+            return result
         tokens = native_release_credentials(plan["platforms"])
         if "tag" not in state or state.get("complete"):
+            if schedule is not None:
+                if not ctx["in_window"]:
+                    return {"status": "OUTSIDE_CRAWL_WINDOW", "cycle": cycle, "local_time": ctx["now_local"].isoformat()}
+                scheduled_start = _ensure_cycle_start(directory, schedule, ctx)
+                if ctx["now_local"] < scheduled_start:
+                    return {"status": "WAITING_FOR_CYCLE_START", "cycle": cycle, "scheduled_start": scheduled_start.isoformat()}
             if state.get("complete"):
                 atomic_json(directory / (state["tag"] + ".receipt.json"), state)
             refresh_priority_rankings(plan, directory, today, repo)
@@ -922,6 +1086,8 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
                 return {"status": "NO_DUE_TARGETS", "period": today}
             state = {"fingerprint": fingerprint, "period": today, "targets": targets,
                      "tag": "aws-raw-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"), "sources": {}, "mirrors": {}}
+            if cycle is not None:
+                state["cycle"] = cycle
         raw.validate_identity(state["tag"], plan["producer_commit"])
         save = lambda: atomic_json(path, state)
         save()
@@ -942,6 +1108,8 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
             output = run_dir / source
             result = output / SOURCES[source][1]
             if source not in state["sources"]:
+                if schedule is not None and not _schedule_context(schedule, datetime.now(timezone.utc))["in_window"]:
+                    return {"status": "OUTSIDE_CRAWL_WINDOW", "cycle": cycle, "tag": state["tag"]}
                 target = run_dir / (source + "-targets.json")
                 if "payload" in selection:
                     target_bytes = frozen_target_payload(selection)
@@ -1001,13 +1169,13 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
             raise PipelineError("source drift before processing dispatch")
         advance_processing(state, plan, Actions(plan["platforms"]["github"]["repo"]), save)
         gitlab = plan["platforms"]["gitlab"]
-        if gitlab.get("pages"):
+        if gitlab.get("pages") is not None:
             token = tokens["gitlab"]
             api = platforms.Api(platforms.GITLAB, token, gitlab=True)
             reader = private_gitlab_page_reader(gitlab["pages"]["url"], token)
             advance_gitlab_pages(state, gitlab, plan["producer_commit"], api, save, reader)
         cnb = plan["platforms"]["cnb"]
-        if cnb.get("acceptance"):
+        if cnb.get("acceptance") is not None:
             api = platforms.Api(platforms.CNB, tokens.get("cnb_build", tokens["cnb"]))
             advance_cnb_acceptance(state, cnb, plan["producer_commit"], api, save)
         advance_public_page_mirrors(state, plan["processing"].get("page_mirrors", []), plan["producer_commit"], save)
