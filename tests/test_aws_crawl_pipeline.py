@@ -1294,5 +1294,384 @@ class MirrorTests(unittest.TestCase):
         self.assertEqual(request.get_header("Content-type"), "application/octet-stream")
 
 
+class FollowRefAndSemiMonthlyTests(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.root = Path(self.scratch.name)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        self.sources = pipeline.REQUIRED_SOURCES | {"scripts/transitive_dependency.py", "crawl_state/transitive_dependency.py"}
+        for name in self.sources:
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# fixture source\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit", "-qm", "fixture"], cwd=self.repo, check=True)
+        self.producer = pipeline.git(self.repo, "rev-parse", "HEAD").decode().strip()
+        files = {name: pipeline.digest(self.repo / name) for name in self.sources}
+        manifest = self.root / "sources.json"
+        source_sha = write_private(manifest, {"producer_commit": self.producer, "files": files})
+        target = self.root / "targets.json"
+        target_sha = write_private(target, [{"id": "1", "name": "样本", "brand": "样本"}])
+        self.plan = {
+            "schema": 1, "plan_id": "follow-fixture", "producer_commit": self.producer, "mode": "debug",
+            "python": {"path": str(Path(sys.executable).resolve()), "sha256": pipeline.digest(Path(sys.executable).resolve())},
+            "source_manifest": {"path": str(manifest), "sha256": source_sha},
+            "targets": {"dongchedi": {"path": str(target), "sha256": target_sha, "row_limit": 10}},
+            "network": {"probe_ip": "192.0.2.1", "probe_port": 22},
+            "platforms": {
+                "github": {"repo": "Fatty911/crawl_cars"},
+                "cnb": {"repo": "xuerui911-mirror/crawl_cars", "storage": {"ref": "main", "follow_ref": True}, "acceptance": {}},
+                "gitlab": {"project": "xuerui911/crawl_cars", "storage": {"ref": "main", "follow_ref": True},
+                           "pages": {"url": pipeline.GITLAB_PAGES_BASE}},
+            },
+            "processing": {"ref": "main", "follow_ref": True, "workflow": pipeline.WORKFLOW,
+                           "pages_base": "https://cars.jiucai.eu.org/"},
+            "schedule": {
+                "cadence": "semi_monthly",
+                "timezone_offset_hours": 8,
+                "window_start": "08:00",
+                "window_end": "23:00",
+                "start_days": [1, 16],
+                "jitter_day_max": 1,
+                "start_time": "08:30",
+                "start_jitter_minutes": 45,
+            },
+        }
+        self.plan_path = self.root / "plan.json"
+        self.save_plan()
+
+        src_file = self.root / "source.json"
+        src_file.write_text('[{"车系":"样本车系","车型名称":"样本车款"}]', encoding="utf-8")
+        self.bundle = self.root / "bundle"
+        raw.pack(self.bundle, TAG, PRODUCER, {"dongchedi": src_file})
+
+    def save_plan(self):
+        write_private(self.plan_path, self.plan)
+
+    def test_validate_plan_accepts_follow_ref_and_semi_monthly_schedule_and_rejects_bad_variants(self):
+        validated, _ = pipeline.validate_plan(self.plan_path, self.repo)
+        self.assertTrue(validated["processing"]["follow_ref"])
+
+        bad_ref = copy.deepcopy(self.plan)
+        bad_ref["platforms"]["gitlab"]["storage"] = {"ref": "dev", "follow_ref": True}
+        write_private(self.plan_path, bad_ref)
+        with self.assertRaisesRegex(pipeline.PipelineError, "main"):
+            pipeline.validate_plan(self.plan_path, self.repo)
+
+        for bad_sched in (
+            {"cadence": "daily"},
+            {"cadence": "semi_monthly", "window_start": "23:00", "window_end": "08:00"},
+            {"cadence": "semi_monthly", "start_days": [15, 16], "jitter_day_max": 1},
+            {"cadence": "semi_monthly", "start_days": [1, 29]},
+        ):
+            with self.subTest(bad_sched=bad_sched):
+                broken = copy.deepcopy(self.plan)
+                broken["schedule"] = bad_sched
+                write_private(self.plan_path, broken)
+                with self.assertRaises(pipeline.PipelineError):
+                    pipeline.validate_plan(self.plan_path, self.repo)
+
+    def test_follow_ref_mirrors_adapt_to_moved_main_and_pin_transaction_commit(self):
+        moved_1 = "e" * 40
+        moved_2 = "f" * 40
+        follow_storage = {"ref": "main", "follow_ref": True}
+        for kind in ("cnb", "gitlab"):
+            with self.subTest(kind=kind):
+                api = FakePlatform(self.bundle, kind)
+                original = api.request
+                branch_sha = moved_1
+                tag_sha = moved_1
+                fail_post = [True]
+
+                def req(method, path, body=None, **kwargs):
+                    if "/branches/main" in path:
+                        return {"commit": {"sha" if kind == "cnb" else "id": branch_sha}}
+                    if ("/git/tags/" in path or "/repository/tags/" in path) and api.release:
+                        return {"commit": {"sha" if kind == "cnb" else "id": tag_sha}}
+                    res = original(method, path, body, **kwargs)
+                    if method == "POST" and path.endswith("/releases") and fail_post[0]:
+                        fail_post[0] = False
+                        raise mirrors.PlatformError("lost create response")
+                    return res
+
+                api.request = req
+                journal = {}
+                fn = mirrors.mirror_cnb if kind == "cnb" else mirrors.mirror_gitlab
+                with self.assertRaisesRegex(mirrors.PlatformError, "lost create"):
+                    fn(api, "owner/cars", self.bundle, TAG, PRODUCER, follow_storage, journal, lambda: None)
+                branch_sha = moved_2  # main moved before retry
+                receipt = fn(api, "owner/cars", self.bundle, TAG, PRODUCER, follow_storage, journal, lambda: None)
+                self.assertTrue(receipt["verified"])
+                self.assertEqual(receipt["binding"]["storage_commit"], moved_1)
+                self.assertTrue(fn(api, "owner/cars", self.bundle, TAG, PRODUCER, follow_storage, {}, lambda: None, check_only=True)["verified"])
+
+                tag_sha = moved_2
+                with self.assertRaises(mirrors.PlatformError):
+                    fn(api, "owner/cars", self.bundle, TAG, PRODUCER, follow_storage, {}, lambda: None, check_only=True)
+
+        gitee = FakeGitee()
+        original_gitee = gitee.request
+        gitee_branch = [moved_1]
+
+        def greq(method, path, body=None, **kwargs):
+            if method == "GET" and path.endswith("/branches/main"):
+                return {"commit": {"sha": gitee_branch[0]}}
+            return original_gitee(method, path, body, **kwargs)
+
+        gitee.request = greq
+        gitee_branch[0] = moved_2
+        receipt = mirrors.mirror_gitee(gitee, mirrors.GITEE_PROJECT, self.bundle, TAG, PRODUCER,
+                                       follow_storage, {}, lambda: None)
+        self.assertTrue(receipt["verified"])
+        self.assertEqual(receipt["binding"]["storage_commit"], moved_2)
+        self.assertTrue(mirrors.mirror_gitee(gitee, mirrors.GITEE_PROJECT, self.bundle, TAG, PRODUCER,
+                                             follow_storage, {}, lambda: None, check_only=True)["verified"])
+
+    def test_follow_ref_processing_gitlab_pages_and_cnb_acceptance_follow_moved_main(self):
+        moved_1 = "e" * 40
+        moved_2 = "f" * 40
+        state = {"tag": TAG, "raw_manifest_sha256": "c" * 64}
+        plan = {"producer_commit": PRODUCER, "processing": {
+            "ref": "main", "follow_ref": True, "workflow": pipeline.WORKFLOW,
+            "pages_base": "https://cars.jiucai.eu.org/",
+        }}
+        saved = []
+
+        def save():
+            saved.append(copy.deepcopy(state))
+
+        payload = json.dumps([{"fixture_id": 1}]).encode()
+        asset = {"size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
+        baseline_manifest = json.dumps({
+            "date": "20261105", "rowCount": 1, "filteredRowCount": 1,
+            "files": {"latestJsonChunks": [dict(asset, path="data/latest.0.json", rowCount=1)],
+                      "filteredJson": "data/filtered.json", "additionalDataAssets": [dict(asset, path="data/filtered.json")]},
+            "provenance": {"awsRawRelease": "aws-raw-20261105T000000Z", "awsRawManifestSha256": "a" * 64,
+                           "codeCommit": PRODUCER, "awsRawProducerCommit": PRODUCER,
+                           "workflowRunId": "41", "workflowRunAttempt": "1"},
+        }).encode()
+        new_manifest_obj = {
+            "date": "20261205", "rowCount": 1, "filteredRowCount": 1,
+            "files": {"latestJsonChunks": [dict(asset, path="data/latest.0.json", rowCount=1)],
+                      "filteredJson": "data/filtered.json", "additionalDataAssets": [dict(asset, path="data/filtered.json")]},
+            "provenance": {"awsRawRelease": TAG, "awsRawManifestSha256": "c" * 64,
+                           "codeCommit": moved_2, "awsRawProducerCommit": PRODUCER,
+                           "workflowRunId": "42", "workflowRunAttempt": "1",
+                           "inputRelease": "cnb-data-20261105-remerged-verified-r41a1"},
+        }
+        new_manifest = json.dumps(new_manifest_obj).encode()
+
+        def release_obj(tag_name, mf_bytes):
+            return {"tag_name": tag_name, "draft": False, "prerelease": False, "immutable": True, "assets": [
+                {"name": "manifest.json", "state": "uploaded", "size": len(mf_bytes),
+                 "digest": "sha256:" + hashlib.sha256(mf_bytes).hexdigest()},
+                {"name": "verified-site.zip", "state": "uploaded", "size": 10, "digest": "sha256:" + "d" * 64},
+            ]}
+
+        actions = FakeActions(post_error=True, head=moved_2)
+        original_api = actions.api
+        posted = [False]
+
+        def proc_api(method, path, body=None):
+            if path == "/git/ref/heads/main":
+                return {"object": {"sha": moved_1}}
+            if path == "/git/ref/tags/" + TAG:
+                return {"object": {"sha": PRODUCER}}
+            if method == "GET" and "/actions/workflows/" in path:
+                return {"workflow_runs": [actions.run] if posted[0] else []}
+            if path == "/releases/tags/cnb-data-20261105-remerged-verified-r41a1":
+                return release_obj("cnb-data-20261105-remerged-verified-r41a1", baseline_manifest)
+            if path == "/releases/tags/cnb-data-20261205-remerged-verified-r42a1":
+                return release_obj("cnb-data-20261205-remerged-verified-r42a1", new_manifest)
+            return original_api(method, path, body)
+
+        actions.api = proc_api
+
+        def page(url, bound):
+            if url.endswith("data/manifest.json"):
+                return new_manifest if posted[0] else baseline_manifest
+            if url.endswith("index.html"):
+                return b"<html>ok</html>"
+            return payload
+
+        with self.assertRaisesRegex(pipeline.Pending, "response lost"):
+            pipeline.advance_processing(state, plan, actions, save, page)
+        posted[0] = True
+        pipeline.advance_processing(state, plan, actions, save, page)
+        self.assertTrue(state["complete"])
+        self.assertEqual(state["dispatch"]["processed_release"], "cnb-data-20261205-remerged-verified-r42a1")
+
+        # Tampering codeCommit != run["head_sha"] must still be rejected
+        bad_manifest = copy.deepcopy(new_manifest_obj)
+        bad_manifest["provenance"]["codeCommit"] = "1" * 40
+        bad_bytes = json.dumps(bad_manifest).encode()
+        state["complete"] = False
+        state["dispatch"] = {"status": "pending", "run_id": 42, "raw_tag": TAG}
+        with self.assertRaisesRegex(pipeline.Pending, "provenance"):
+            pipeline.advance_processing(state, plan, actions, save,
+                                        lambda u, b: bad_bytes if u.endswith("data/manifest.json") else b"ok")
+
+        # GitLab Pages & CNB acceptance with follow_ref
+        gl_state = {"tag": TAG, "raw_manifest_sha256": "c" * 64, "dispatch": {
+            "status": "accepted", "processed_release": "cnb-data-20261205-remerged-verified-r42a1",
+            "pages_manifest_sha256": hashlib.sha256(new_manifest).hexdigest(),
+        }}
+        gl_cfg = {"project": "xuerui911/crawl_cars", "storage": {"ref": "main", "follow_ref": True},
+                  "pages": {"url": pipeline.GITLAB_PAGES_BASE}}
+        gl_branch = [moved_1]
+        gl_posts = []
+
+        def gl_req(method, path, body=None):
+            if method == "POST":
+                gl_posts.append(body)
+                return {"id": 61}
+            if "/repository/branches/main" in path:
+                return {"commit": {"id": gl_branch[0]}}
+            if "/repository/files/" in path:
+                return {"content_sha256": "e" * 64, "commit_id": gl_branch[0]}
+            if path.endswith("/pages"):
+                return {"url": pipeline.GITLAB_PAGES_BASE.rstrip("/")}
+            if "/pipelines?" in path:
+                return [{"id": 61}] if gl_posts else []
+            if path.endswith("/pipelines/61"):
+                return {"id": 61, "ref": "main", "sha": moved_1, "source": "api", "status": "success"}
+            raise AssertionError(path)
+
+        pipeline.advance_gitlab_pages(gl_state, gl_cfg, PRODUCER, MagicMock(request=gl_req), lambda: None, page)
+        self.assertEqual(gl_state["gitlab_pages"]["status"], "accepted")
+        self.assertEqual(gl_state["gitlab_pages"]["commit"], moved_1)
+
+        cnb_state = copy.deepcopy(gl_state)
+        cnb_cfg = {"repo": "xuerui911-mirror/crawl_cars", "storage": {"ref": "main", "follow_ref": True},
+                   "acceptance": {}}
+        cnb_posts = []
+
+        def cnb_req(method, path, body=None):
+            if method == "POST":
+                cnb_posts.append(body)
+                return {"success": True, "sn": "cnb-follow-1"}
+            if path.endswith("/git/branches/main"):
+                return {"commit": {"sha": moved_1}}
+            if "/git/contents/.cnb.yml" in path:
+                return {"encoding": "base64", "content": base64.b64encode(b"stages").decode()}
+            if "/build/logs?" in path:
+                return {"data": [{"title": cnb_posts[0]["title"], "sha": moved_1, "slug": cnb_cfg["repo"],
+                                  "event": "api_trigger", "sourceRef": "refs/heads/main", "sn": "cnb-follow-1"}] if cnb_posts else [],
+                        "total": 1 if cnb_posts else 0}
+            if path.endswith("/build/status/cnb-follow-1"):
+                return {"status": "success", "pipelinesStatus": {"only": {
+                    "status": "success",
+                    "stages": [{"name": n, "status": "success"} for n in pipeline.CNB_ACCEPTANCE_STAGES],
+                }}}
+            raise AssertionError(path)
+
+        pipeline.advance_cnb_acceptance(cnb_state, cnb_cfg, PRODUCER, MagicMock(request=cnb_req), lambda: None)
+        self.assertEqual(cnb_state["cnb_acceptance"]["status"], "accepted")
+        self.assertEqual(cnb_posts[0]["sha"], moved_1)
+
+        # Empty acceptance={} with follow_ref must still act as an enabled native followup gate
+        gate_state = {"tag": TAG, "raw_manifest_sha256": "c" * 64}
+        gate_plan = copy.deepcopy(plan)
+        gate_plan["platforms"] = {"cnb": {"repo": "xuerui911-mirror/crawl_cars", "storage": {"ref": "main", "follow_ref": True}, "acceptance": {}}}
+        posted[0] = False
+
+        def gate_page(url, bound):
+            return new_manifest if (posted[0] and url.endswith("data/manifest.json")) else page(url, bound)
+
+        actions_gate = FakeActions(post_error=False, head=moved_2)
+        orig_gate = actions_gate.api
+        actions_gate.api = lambda m, p, b=None: (posted.__setitem__(0, True) or orig_gate(m, p, b)) if m == "POST" else proc_api(m, p, b)
+        pipeline.advance_processing(gate_state, gate_plan, actions_gate, lambda: None, gate_page)
+        self.assertEqual(gate_state["dispatch"]["status"], "accepted")
+        self.assertFalse(gate_state.get("complete", False))
+
+    def test_semi_monthly_beijing_schedule_enforces_human_hours_and_jitter_start(self):
+        state_root = self.root / "state"
+        collected = []
+        original_run = subprocess.run
+        cst = pipeline.timezone(pipeline.timedelta(hours=8))
+        current_utc = [pipeline.datetime(2026, 11, 30, 19, 30, tzinfo=pipeline.timezone.utc)]  # 2026-12-01 03:30 CST
+
+        class FrozenDatetime(pipeline.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                value = current_utc[0]
+                return value.astimezone(tz) if tz is not None else value.replace(tzinfo=None)
+
+        def run(command, *args, **kwargs):
+            if command[:3] == [sys.executable, "-m", "scripts.refresh_aws_dongchedi"]:
+                output = Path(command[command.index("--output") + 1])
+                output.mkdir(parents=True)
+                (output / "dongchedi-source.json").write_text('[{"车系":"样本","车型名称":"样本车款"}]', encoding="utf-8")
+                collected.append(len(collected) + 1)
+                return subprocess.CompletedProcess(command, 0)
+            return original_run(command, *args, **kwargs)
+
+        def fake_processing(state, plan, actions, save):
+            state["complete"] = True
+            state["dispatch"] = {"run_id": 100 + len(collected)}
+            save()
+
+        def fake_follow(state, *args, **kwargs):
+            return None
+
+        rand_seq = [1, 15, 0, 10]  # H1 -> day+1 (Dec 2) +15m = 08:45 CST; H2 -> day+0 (Dec 16) +10m = 08:40 CST
+        with patch.object(pipeline, "PLAN", self.plan_path), patch.object(pipeline, "assert_aws"), \
+             patch.object(pipeline, "datetime", FrozenDatetime), \
+             patch.object(pipeline.secrets, "randbelow", side_effect=rand_seq), \
+             patch.object(pipeline.subprocess, "run", side_effect=run), \
+             patch.object(raw, "publish_github"), patch.object(mirrors, "credential", return_value="fixture"), \
+             patch.object(mirrors, "Api"), patch.object(mirrors, "mirror_cnb", return_value={"verified": True}), \
+             patch.object(mirrors, "mirror_gitlab", return_value={"verified": True}), \
+             patch.object(pipeline, "advance_processing", side_effect=fake_processing), \
+             patch.object(pipeline, "advance_gitlab_pages", side_effect=fake_follow), \
+             patch.object(pipeline, "advance_cnb_acceptance", side_effect=fake_follow):
+            # 03:30 CST -> OUTSIDE_CRAWL_WINDOW
+            res = pipeline.execute(self.plan_path, apply=True, repo=self.repo, state_root=state_root)
+            self.assertEqual(res["status"], "OUTSIDE_CRAWL_WINDOW")
+            self.assertEqual(collected, [])
+
+            # 2026-12-01 23:05 CST -> OUTSIDE_CRAWL_WINDOW
+            current_utc[0] = pipeline.datetime(2026, 12, 1, 23, 5, tzinfo=cst).astimezone(pipeline.timezone.utc)
+            res = pipeline.execute(self.plan_path, apply=True, repo=self.repo, state_root=state_root)
+            self.assertEqual(res["status"], "OUTSIDE_CRAWL_WINDOW")
+            self.assertEqual(collected, [])
+
+            # 2026-12-01 08:05 CST -> rolls H1 start 2026-12-02 08:45 CST -> WAITING_FOR_CYCLE_START
+            current_utc[0] = pipeline.datetime(2026, 12, 1, 8, 5, tzinfo=cst).astimezone(pipeline.timezone.utc)
+            res = pipeline.execute(self.plan_path, apply=True, repo=self.repo, state_root=state_root)
+            self.assertEqual(res["status"], "WAITING_FOR_CYCLE_START")
+            self.assertEqual(res["scheduled_start"], "2026-12-02T08:45:00+08:00")
+
+            # 2026-12-02 08:35 CST -> still waiting on persisted 08:45 CST (does not re-roll)
+            current_utc[0] = pipeline.datetime(2026, 12, 2, 8, 35, tzinfo=cst).astimezone(pipeline.timezone.utc)
+            res = pipeline.execute(self.plan_path, apply=True, repo=self.repo, state_root=state_root)
+            self.assertEqual(res["status"], "WAITING_FOR_CYCLE_START")
+            self.assertEqual(collected, [])
+
+            # 2026-12-02 08:50 CST -> executes H1 crawl
+            current_utc[0] = pipeline.datetime(2026, 12, 2, 8, 50, tzinfo=cst).astimezone(pipeline.timezone.utc)
+            res = pipeline.execute(self.plan_path, apply=True, repo=self.repo, state_root=state_root)
+            self.assertEqual(res["status"], "ACCEPTED")
+            self.assertEqual(len(collected), 1)
+
+            # 2026-12-05 20:40 CST -> H1 already done, zero crawling
+            current_utc[0] = pipeline.datetime(2026, 12, 5, 20, 40, tzinfo=cst).astimezone(pipeline.timezone.utc)
+            res = pipeline.execute(self.plan_path, apply=True, repo=self.repo, state_root=state_root)
+            self.assertEqual(res["status"], "ALREADY_ACCEPTED")
+            self.assertEqual(res["cycle"], "202612-H1")
+            self.assertEqual(len(collected), 1)
+
+            # 2026-12-16 09:00 CST -> enters H2, rolls Dec 16 08:40 CST -> executes immediately
+            current_utc[0] = pipeline.datetime(2026, 12, 16, 9, 0, tzinfo=cst).astimezone(pipeline.timezone.utc)
+            res = pipeline.execute(self.plan_path, apply=True, repo=self.repo, state_root=state_root)
+            self.assertEqual(res["status"], "ACCEPTED")
+            self.assertEqual(len(collected), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

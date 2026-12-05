@@ -222,18 +222,49 @@ class Api:
         return item
 
 
-def bundle_identity(bundle: Path, tag: str, producer: str, storage: dict) -> tuple[dict, dict]:
+def _bundle_assets(bundle: Path, tag: str, producer: str) -> dict:
     manifest = raw.verify(bundle, tag)
-    if manifest["producer_commit"] != producer or not re.fullmatch(r"[0-9a-f]{40}", storage.get("commit", "")):
+    if manifest["producer_commit"] != producer:
         raise PlatformError("producer or storage commit mismatch")
-    if storage.get("ref") != "main":
-        raise PlatformError("only the approved native main storage ref is supported")
     assets = {}
     for path in sorted(bundle.iterdir()):
         payload = path.read_bytes()
         assets[path.name] = {"size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
-    binding = {"tag": tag, "producer_commit": producer, "storage_ref": storage["ref"],
-               "storage_commit": storage["commit"], "assets": assets}
+    return assets
+
+
+def _storage_binding(tag: str, producer: str, storage: dict, assets: dict) -> dict:
+    if not re.fullmatch(r"[0-9a-f]{40}", storage.get("commit", "")):
+        raise PlatformError("producer or storage commit mismatch")
+    if storage.get("ref") != "main":
+        raise PlatformError("only the approved native main storage ref is supported")
+    return {"tag": tag, "producer_commit": producer, "storage_ref": storage["ref"],
+            "storage_commit": storage["commit"], "assets": assets}
+
+
+def _resolve_storage(storage, journal, fetch_live_commit, fetch_existing_tag_commit, release_exists, label):
+    if storage.get("follow_ref") is not True:
+        return storage
+    if storage.get("ref") != "main":
+        raise PlatformError(f"{label} follow_ref requires ref=main")
+    journal_binding = journal.get("binding") if isinstance(journal, dict) else None
+    pinned = journal_binding.get("storage_commit", "") if isinstance(journal_binding, dict) else ""
+    if isinstance(pinned, str) and re.fullmatch(r"[0-9a-f]{40}", pinned):
+        commit = pinned
+    elif release_exists():
+        commit = fetch_existing_tag_commit()
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise PlatformError(f"{label} existing raw tag has invalid storage commit")
+    else:
+        commit = fetch_live_commit()
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise PlatformError(f"{label} native storage ref commit is invalid")
+    return {"ref": "main", "commit": commit}
+
+
+def bundle_identity(bundle: Path, tag: str, producer: str, storage: dict) -> tuple[dict, dict]:
+    assets = _bundle_assets(bundle, tag, producer)
+    binding = _storage_binding(tag, producer, storage, assets)
     return binding, assets
 
 
@@ -245,10 +276,23 @@ def verify_bytes(payload, expected):
 def mirror_cnb(api, repo, bundle, tag, producer, storage, journal, save, *, check_only=False):
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise PlatformError("invalid approved CNB repository")
-    binding, assets = bundle_identity(bundle, tag, producer, storage)
     base = "/" + repo + "/-/"
+    if storage.get("follow_ref") is True:
+        assets = _bundle_assets(bundle, tag, producer)
+        release = api.request("GET", base + "releases/tags/" + tag, missing=True)
+        storage = _resolve_storage(
+            storage,
+            journal,
+            lambda: api.request("GET", base + "git/branches/main").get("commit", {}).get("sha"),
+            lambda: api.request("GET", base + "git/tags/" + tag).get("commit", {}).get("sha"),
+            lambda: release is not None,
+            "CNB",
+        )
+        binding = _storage_binding(tag, producer, storage, assets)
+    else:
+        binding, assets = bundle_identity(bundle, tag, producer, storage)
+        release = api.request("GET", base + "releases/tags/" + tag, missing=True)
     description = json.dumps({"aws_raw": binding}, sort_keys=True, separators=(",", ":"))
-    release = api.request("GET", base + "releases/tags/" + tag, missing=True)
     if release is None:
         if check_only:
             raise PlatformError("CNB raw release is absent")
@@ -352,10 +396,23 @@ def mirror_cnb(api, repo, bundle, tag, producer, storage, journal, save, *, chec
 
 
 def mirror_gitlab(api, project, bundle, tag, producer, storage, journal, save, *, check_only=False):
-    binding, assets = bundle_identity(bundle, tag, producer, storage)
     base = "/api/v4/projects/" + urllib.parse.quote(str(project), safe="")
     release_path = base + "/releases/" + tag
-    release = api.request("GET", release_path, missing=True)
+    if storage.get("follow_ref") is True:
+        assets = _bundle_assets(bundle, tag, producer)
+        release = api.request("GET", release_path, missing=True)
+        storage = _resolve_storage(
+            storage,
+            journal,
+            lambda: api.request("GET", base + "/repository/branches/main").get("commit", {}).get("id"),
+            lambda: api.request("GET", base + "/repository/tags/" + tag).get("commit", {}).get("id"),
+            lambda: release is not None,
+            "GitLab",
+        )
+        binding = _storage_binding(tag, producer, storage, assets)
+    else:
+        binding, assets = bundle_identity(bundle, tag, producer, storage)
+        release = api.request("GET", release_path, missing=True)
     if journal and journal.get("binding") != binding:
         raise PlatformError("GitLab transaction belongs to another raw plan")
     if release is None:
@@ -423,17 +480,34 @@ def mirror_gitlab(api, project, bundle, tag, producer, storage, journal, save, *
 def mirror_gitee(api, project, bundle, tag, producer, storage, journal, save, *, check_only=False):
     if project != GITEE_PROJECT:
         raise PlatformError("Gitee project differs from the approved storage repository")
-    binding, assets = bundle_identity(bundle, tag, producer, storage)
+    follow_ref = storage.get("follow_ref") is True
+    assets = _bundle_assets(bundle, tag, producer)
     if any(asset["size"] > GITEE_MAX_ATTACHMENT_BYTES for asset in assets.values()):
         raise PlatformError("Gitee raw attachment exceeds the per-file limit")
-    if journal and journal.get("binding") != binding:
-        raise PlatformError("Gitee transaction belongs to another raw plan")
+    if not follow_ref:
+        binding = _storage_binding(tag, producer, storage, assets)
+        if journal and journal.get("binding") != binding:
+            raise PlatformError("Gitee transaction belongs to another raw plan")
     base = "/api/v5/repos/" + project
     if api.request("GET", base).get("full_name") != project:
         raise PlatformError("Gitee repository identity differs")
     releases = base + "/releases"
     release_path = releases + "/tags/" + tag
     tag_path = base + "/commits/" + tag
+    release = None
+    if follow_ref:
+        release = api.request("GET", release_path, missing=True)
+        storage = _resolve_storage(
+            storage,
+            journal,
+            lambda: api.request("GET", base + "/branches/main").get("commit", {}).get("sha"),
+            lambda: api.request("GET", tag_path).get("sha"),
+            lambda: release is not None,
+            "Gitee",
+        )
+        binding = _storage_binding(tag, producer, storage, assets)
+        if journal and journal.get("binding") != binding:
+            raise PlatformError("Gitee transaction belongs to another raw plan")
 
     def release_body(state):
         return json.dumps({"aws_raw": binding, "mirror_state": state}, sort_keys=True, separators=(",", ":"))
@@ -451,7 +525,8 @@ def mirror_gitee(api, project, bundle, tag, producer, storage, journal, save, *,
                 or journal.get("release_id", release["id"]) != release["id"]):
             raise PlatformError("Gitee release identity or provenance differs")
 
-    release = api.request("GET", release_path, missing=True)
+    if not follow_ref:
+        release = api.request("GET", release_path, missing=True)
     if release is None:
         if check_only:
             raise PlatformError("Gitee raw release is absent")
