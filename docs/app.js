@@ -1550,7 +1550,8 @@
       /^360°全场景安全系统\d+$/.test(name) ||
       /^\d+(?:\.\d+)?\s*kW\s*智能家充桩套餐_\d+米_$/i.test(name) ||
       /^\d{4}款\s+AMG动态增强版组件$/i.test(name) ||
-      /^(?:扬声器数量|副驾驶屏幕尺寸|激光雷达数量|毫米波雷达数量)(?:[（(]个[）)])?[（(][1-9]\d*(?:\.\d+)?[）)]$/.test(name);
+      /^(?:扬声器数量|副驾驶屏幕尺寸|激光雷达数量|毫米波雷达数量)(?:[（(]个[）)])?[（(][1-9]\d*(?:\.\d+)?[）)]$/.test(name) ||
+      /×\s*[1-9]\d*$/.test(name);
   }
 
   function readOptionPackages(raw) {
@@ -1798,6 +1799,7 @@
     });
     var declared = declaredOptionIndependentColumns();
     var hasMultiBrandDataset = datasetBrands.size >= 3;
+    var hasCatalogMultiBrandDataset = datasetBrands.size >= 10;
     legacyPresenceColumns.forEach(function (name) {
       var originalEvidence = contentNames.has(name) || isPackageName(name) ||
         /[：:]须与.+一起选$/.test(name) || (specificOptions.has(name) && !specificStandardValues.has(name));
@@ -1856,12 +1858,16 @@
       var isCombinedValue = parts.length > 1 && parts.every(function (part) {
         return (part.match(/[\u3400-\u9fff]/g) || []).length >= 3;
       });
-      var isMeasurementValue = /(?:功率|容量|尺寸|电量|电压|扭矩|对外放电)\s*[:：]?\s*\d+(?:\.\d+)?\s*(?:kWh?|W|V|N[·.]?m|英寸|mm)$/i.test(column);
+      var isMeasurementValue = /(?:功率|容量|尺寸|电量|电压|扭矩|对外放电)\s*[:：]?\s*\d+(?:\.\d+)?\s*(?:kWh?|W|V|N[·.]?m|英寸|mm)$/i.test(column) || /×\s*[1-9]\d*$/.test(column);
       if (!columnHasNonPresence.has(column) && (isCombinedValue || isMeasurementValue)) {
         columns.add(column);
         return;
       }
       if (columnHasSelfEcho.has(column) && !columnHasNonSelfEcho.has(column)) {
+        columns.add(column);
+        return;
+      }
+      if (!columnHasNonPresence.has(column) && /[(（\[](?:Hz|万色|PPI|px)[)）\]]$/i.test(column)) {
         columns.add(column);
         return;
       }
@@ -1873,18 +1879,22 @@
       var onlyMixedOptDesc = columnHasMixedOptDesc.has(column) && columnHasDescInMixed.has(column) && !columnHasNonOptOrDesc.has(column);
       var onlyPresence = !columnHasNonPresence.has(column);
       var obsCount = columnObservedCounts.get(column) || 0;
+      var isBundlePackageHeader = /(?:组件增强版|空气动力学组件|纪念版内饰|内外部标识|NAD服务)$|^(?:一|二|三|\d+)号格栅$/i.test(column);
       var isValueShapedHeader =
-        /(?:包|组件|套装|套件|装备|礼包|套餐|方案)(?:\s*[-+＋（(]|\s*[A-Za-z0-9]+|\s*(?:Pro|Plus|Max|I{1,3}|基础版|高级版|豪华版|尊享版|运动版|哑光版|限量版|已停售))*$/i.test(column) ||
+        /(?:包|组件|套装|套件|装备|礼包|套餐|方案)(?:\s*[-+＋（(]|\s*[A-Za-z0-9]+|\s*(?:Pro|Plus|Max|I{1,3}|基础版|高级版|豪华版|尊享版|运动版|哑光版|限量版|增强版|已停售))*$/i.test(column) ||
+        isBundlePackageHeader ||
+        /^[一二三四五六七八九十\d]+座$/.test(column) ||
         /(?:专享定制|个性化定制|定制专属|专属设计|选装包|限时赠送|须与.+一起选)/.test(column) ||
         /^\d+(?:\.\d+)?\s*(?:(?:厘米|幅|辐|座|扬|段|L|m|㎡|kW|km\/h|°|D)|(?:英寸|寸|吋)\s*.+(?:屏|仪表|车轮|样式))/i.test(column) ||
         /(?:车轮|轮毂|轮圈|轮辋|卡钳|车漆|漆饰|涂装|拉花|饰板|饰条|车标|脚垫|车衣|贴膜|尾翼|前脸|排气管|软车顶)/.test(column) ||
         column.length >= 16 ||
         /[+＋,，]/.test(column);
-      if (onlyPackDesc || (hasMultiBrandDataset && onlyMixedOptDesc)) {
+      if (onlyPackDesc || (hasMultiBrandDataset && onlyMixedOptDesc) || (hasMultiBrandDataset && brandCount === 1 && isBundlePackageHeader)) {
         columns.add(column);
         return;
       }
       if (onlyOption && (columnHasExplicitOption.has(column) || isValueShapedHeader ||
+          (hasCatalogMultiBrandDataset && brandCount === 1) ||
           (hasMultiBrandDataset && (obsCount >= 2 || /[A-Za-z0-9]/.test(column))))) {
         columns.add(column);
         return;
@@ -1892,6 +1902,7 @@
       if (onlyPresence && (
         /^.+?：.+$/.test(column) ||
         /^.+_v[23]_.+$/i.test(column) ||
+        /_\d+$/.test(column) ||
         ((isValueShapedHeader ||
           /^(?:AMG|Audi|MANUFAKTUR|MBUX|BMW|M运动|M碳纤维|M高性能|RS |GTS|MSO|NOMI|Flyme|IQ\.|IM AD|Brembo|Bilstein|DJI)/i.test(column)) &&
           !/^\d+(?:\.\d+)?\s*英寸.+轮毂$/.test(column))
