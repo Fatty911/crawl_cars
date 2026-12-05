@@ -606,13 +606,25 @@ def check_verified_archive_deployment(path: Path, errors: list[str]) -> None:
         f"{path.name} 必须先验证完整 Release 及 manifest 再上传同一目录，部署后回读", errors,
     )
     if frontend:
-        assert_condition(
-            0 <= extract_run.find("prepare_cnb_pages.py") < extract_run.find('Path("docs")')
-            and 'relative.parts[0] == "data" or relative.as_posix() == "manifest.json"' in extract_run
-            and 'cmp release-files/manifest.json site/data/manifest.json' in extract_run
-            and "set -euo pipefail" in extract_run,
-            f"{path.name} 前端覆盖不得修改已验证数据和 manifest", errors,
-        )
+        allowed_helper_steps = [
+            "set -euo pipefail",
+            "rm -rf site release-files",
+            'python scripts/download_verified_release.py --repo "$GITHUB_REPOSITORY" --dir release-files',
+            "python scripts/prepare_cnb_pages.py --archive release-files/verified-site.zip --manifest release-files/manifest.json --site site",
+            "python scripts/overlay_pages_frontend.py --site site --manifest release-files/manifest.json",
+            "cmp release-files/manifest.json site/data/manifest.json",
+        ]
+        if "overlay_pages_frontend.py" in extract_run:
+            helper_steps = [line.strip() for line in publication_run(extract).splitlines() if line.strip()]
+            guarded_overlay = helper_steps == allowed_helper_steps
+        else:
+            guarded_overlay = (
+                0 <= extract_run.find("prepare_cnb_pages.py") < extract_run.find('Path("docs")')
+                and 'relative.parts[0] == "data" or relative.as_posix() == "manifest.json"' in extract_run
+                and 'cmp release-files/manifest.json site/data/manifest.json' in extract_run
+                and "set -euo pipefail" in extract_run
+            )
+        assert_condition(guarded_overlay, f"{path.name} 前端覆盖不得修改已验证数据和 manifest", errors)
     else:
         inputs = data.get(True, {}).get("workflow_dispatch", {}).get("inputs", {})
         deploy_job = data.get("jobs", {}).get(job_id, {})

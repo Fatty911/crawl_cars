@@ -136,7 +136,7 @@ jobs:
       - name: Verify deployed manifest
         env:
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
-        run: python scripts/prepare_cnb_pages.py --site cnb-site --verify-url "$PAGE_URL" --verify-data
+        run: python scripts/prepare_cnb_pages.py --site cnb-site --verify-url "$PAGE_URL" --verify-data --verify-frontend
 
 
   deploy_cloudflare:
@@ -200,7 +200,7 @@ jobs:
       - name: 保留数据原件并无损封装Cloudflare发布面
         run: |
           set -euo pipefail
-          python scripts/prepare_cloudflare_payload.py --input cnb-site --output cf-site
+          python scripts/prepare_cloudflare_payload.py --input cnb-site --output cf-site --max-bytes 26214400
           python - <<'PY'
           import hashlib, json, os, sys
           from pathlib import Path
@@ -246,7 +246,7 @@ jobs:
       - name: 全量回读cars2清单和全部实际资产
         run: |
           set -euo pipefail
-          python scripts/prepare_cnb_pages.py --site cf-site --verify-url https://cars2.jiucai.eu.org/ --verify-data
+          python scripts/prepare_cnb_pages.py --site cf-site --verify-url https://cars2.jiucai.eu.org/ --verify-data --verify-frontend
       - name: 保留本轮完整Cloudflare发布制品
         if: always()
         uses: actions/upload-artifact@v4

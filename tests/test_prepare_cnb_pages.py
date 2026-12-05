@@ -1,5 +1,6 @@
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import stat
@@ -152,3 +153,77 @@ def test_rejects_missing_chunk_file(tmp_path):
     archive, expected, _ = chunk_payload(tmp_path, write_chunk=False)
     with pytest.raises(ValueError, match="missing file"):
         bridge.prepare(archive, expected, tmp_path / "site")
+
+
+def test_verify_checks_frontend_config_when_data_verification_is_disabled(tmp_path, monkeypatch):
+    archive, expected = payload(tmp_path)
+    site = tmp_path / "site"
+    bridge.prepare(archive, expected, site)
+    config = site / bridge.FRONTEND_FILTER_CONFIG
+    config.write_bytes(b'{"conditions":[]}')
+    requests = []
+
+    def fetch(request, timeout):
+        url = request.full_url.split("?", 1)[0]
+        requests.append(url)
+        if url.endswith("/data/manifest.json"):
+            return io.BytesIO(expected.read_bytes())
+        return io.BytesIO(b'{"conditions":["old"]}' if len(requests) == 2 else config.read_bytes())
+
+    monkeypatch.setattr(bridge.urllib.request, "urlopen", fetch)
+    monkeypatch.setattr(bridge.time, "sleep", lambda _: None)
+    bridge.verify(site, "https://pages.example/", attempts=2)
+    assert requests == [
+        "https://pages.example/data/manifest.json",
+        "https://pages.example/frontend-filter-conditions.json",
+    ] * 2
+
+
+@pytest.mark.parametrize("stale_asset", ["index.html", "app.js", "styles.css", "yiche-sku-series-additions.json"])
+def test_frontend_readback_rejects_stale_assets_with_the_same_manifest(tmp_path, monkeypatch, stale_asset):
+    archive, expected = payload(tmp_path)
+    site = tmp_path / "site"
+    bridge.prepare(archive, expected, site)
+    assets = {
+        "index.html": b"<html>new</html>",
+        "app.js": b"window.revision = 2;",
+        "styles.css": b"body { color: red; }",
+        "filter_conditions.json": b'{"conditions":[]}',
+        bridge.FRONTEND_FILTER_CONFIG: b'{"conditions":[]}',
+        "yiche-sku-series-additions.json": b'{"Brand|New":"new"}',
+    }
+    for name, body in assets.items():
+        (site / name).write_bytes(body)
+
+    def fetch(request, timeout):
+        relative = bridge.urllib.parse.urlsplit(request.full_url).path.removeprefix("/")
+        if relative == "data/manifest.json":
+            return io.BytesIO(expected.read_bytes())
+        if relative == stale_asset:
+            return io.BytesIO(b"stale")
+        return io.BytesIO(assets[relative])
+
+    monkeypatch.setattr(bridge.urllib.request, "urlopen", fetch)
+    bridge.verify(site, "https://pages.example/", attempts=1)
+    with pytest.raises(ValueError, match="did not match"):
+        bridge.verify(site, "https://pages.example/", attempts=1, verify_frontend=True)
+
+
+def test_verification_does_not_retry_an_explicit_access_denial(tmp_path, monkeypatch):
+    from urllib.error import HTTPError
+
+    archive, expected = payload(tmp_path)
+    site = tmp_path / "site"
+    bridge.prepare(archive, expected, site)
+    requests = []
+
+    def denied(request, timeout):
+        requests.append(request)
+        raise HTTPError(request.full_url, 403, "Forbidden", None, None)
+
+    monkeypatch.setattr(bridge.urllib.request, "urlopen", denied)
+    monkeypatch.setattr(bridge.time, "sleep", lambda _: None)
+    with pytest.raises(HTTPError) as result:
+        bridge.verify(site, "https://pages.example/", attempts=3)
+    assert result.value.code == 403
+    assert len(requests) == 1

@@ -15,7 +15,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from prepare_cnb_pages import file_references, safe_path  # noqa: E402
+from prepare_cnb_pages import FRONTEND_FILTER_CONFIG, manifest_assets, safe_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_PATHS = ("docs/", "config/filter_conditions.json")
@@ -58,22 +58,27 @@ def _protected_manifest_paths(manifest_bytes: bytes | None) -> set[str]:
     files = manifest.get("files") if isinstance(manifest, dict) else None
     if not files:
         return set()
-    return {safe_path(ref).as_posix() for ref in file_references(files)}
+    return {safe_path(ref).as_posix() for ref, _ in manifest_assets(files)}
 
 
 def overlay_frontend(site: Path, manifest_path: Path | None = None, repo: Path = ROOT, frontend_updated: str = "") -> None:
     """Copy docs/** UI files without mutating data/ or manifest-checksummed assets."""
     docs_dir = repo / "docs"
-    before = manifest_path.read_bytes() if manifest_path and manifest_path.is_file() else None
     site_manifest = site / "data" / "manifest.json"
-    manifest_bytes = before if before is not None else (site_manifest.read_bytes() if site_manifest.is_file() else None)
-    protected = _protected_manifest_paths(manifest_bytes)
+    before = site_manifest.read_bytes() if site_manifest.is_file() else None
+    if manifest_path is not None and manifest_path.read_bytes() != before:
+        raise ValueError("site manifest differs from verified release manifest")
+    protected = _protected_manifest_paths(before)
+    filter_config = repo / "config" / "filter_conditions.json"
+    runtime_config = site / FRONTEND_FILTER_CONFIG
+    if FRONTEND_FILTER_CONFIG in protected and runtime_config.read_bytes() != filter_config.read_bytes():
+        raise ValueError("verified release binds a different frontend filter configuration")
     for source in docs_dir.rglob("*"):
         if source.is_symlink():
             continue
         relative = source.relative_to(docs_dir)
         rel_posix = relative.as_posix()
-        if relative.parts[0] == "data" or rel_posix == "manifest.json" or rel_posix in protected:
+        if relative.parts[0] == "data" or rel_posix in {"manifest.json", FRONTEND_FILTER_CONFIG} or rel_posix in protected:
             continue
         if source.is_file():
             target = site / relative
@@ -82,12 +87,14 @@ def overlay_frontend(site: Path, manifest_path: Path | None = None, repo: Path =
     if "config/filter_conditions.json" not in protected:
         target_config = site / "config" / "filter_conditions.json"
         target_config.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(repo / "config" / "filter_conditions.json", target_config)
-    timestamp = frontend_updated.strip() or resolve_frontend_updated_at(repo)
-    stamp_frontend_updated(site / "index.html", timestamp)
-    if before is not None:
-        if not site_manifest.is_file() or site_manifest.read_bytes() != before:
-            raise RuntimeError("frontend overlay mutated verified data/manifest.json")
+        shutil.copyfile(filter_config, target_config)
+    if FRONTEND_FILTER_CONFIG not in protected:
+        shutil.copyfile(filter_config, runtime_config)
+    if "index.html" not in protected:
+        timestamp = frontend_updated.strip() or resolve_frontend_updated_at(repo)
+        stamp_frontend_updated(site / "index.html", timestamp)
+    if before is not None and site_manifest.read_bytes() != before:
+        raise RuntimeError("frontend overlay mutated verified data/manifest.json")
 
 
 def main() -> int:
