@@ -151,8 +151,13 @@ def test_verified_deploy_rejects_unbound_tags_and_upload_before_validation(tmp_p
 def test_frontend_cannot_replace_verified_manifest_or_data(tmp_path):
     def mutate(workflow):
         prepare = _step(workflow, "python scripts/download_verified_release.py")
-        prepare["run"] = prepare["run"].replace(
-            'relative.parts[0] == "data" or relative.as_posix() == "manifest.json"', "False")
+        if "overlay_pages_frontend.py" in prepare["run"]:
+            prepare["run"] = prepare["run"].replace(
+                "python scripts/overlay_pages_frontend.py --site site --manifest release-files/manifest.json",
+                "python scripts/overlay_pages_frontend.py --site site")
+        else:
+            prepare["run"] = prepare["run"].replace(
+                'relative.parts[0] == "data" or relative.as_posix() == "manifest.json"', "False")
     _reject_mutation(tmp_path, "deploy-frontend.yml", mutate, validator.check_verified_archive_deployment)
 
 

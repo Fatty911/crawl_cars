@@ -59,29 +59,8 @@ jobs:
           rm -rf site release-files
           python scripts/download_verified_release.py --repo "$GITHUB_REPOSITORY" --dir release-files
           python scripts/prepare_cnb_pages.py --archive release-files/verified-site.zip --manifest release-files/manifest.json --site site
-          python - <<'PY'
-          from pathlib import Path
-          import shutil
-          for source in Path("docs").rglob("*"):
-              relative = source.relative_to("docs")
-              if relative.parts[0] == "data" or relative.as_posix() == "manifest.json":
-                  continue
-              if source.is_file():
-                  target = Path("site") / relative
-                  target.parent.mkdir(parents=True, exist_ok=True)
-                  shutil.copyfile(source, target)
-          target_config = Path("site/config/filter_conditions.json")
-          target_config.parent.mkdir(parents=True, exist_ok=True)
-          shutil.copyfile("config/filter_conditions.json", target_config)
-          PY
+          python scripts/overlay_pages_frontend.py --site site --manifest release-files/manifest.json
           cmp release-files/manifest.json site/data/manifest.json
-          python - <<'PY'
-          from pathlib import Path
-          import sys
-          sys.path.insert(0, "scripts")
-          from overlay_pages_frontend import resolve_frontend_updated_at, stamp_frontend_updated
-          stamp_frontend_updated(Path("site/index.html"), resolve_frontend_updated_at())
-          PY
 
       - name: 验证渲染数据（解析前端JS逻辑）
         run: |
@@ -103,4 +82,4 @@ jobs:
       - name: 校验线上数据清单
         env:
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
-        run: python scripts/prepare_cnb_pages.py --site site --verify-url "$PAGE_URL"
+        run: python scripts/prepare_cnb_pages.py --site site --verify-url "$PAGE_URL" --verify-data --verify-frontend

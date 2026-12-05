@@ -57,7 +57,7 @@ def test_workflow_attempts_both_host_readbacks_and_keeps_failure_visible(tmp_pat
     step = next(step for step in jobs["publish"]["steps"] if step.get("name") == "Verify both deployed Pages sites")
     fixture = """
 python() {
-  test "$1" = scripts/prepare_cnb_pages.py && test "$6" = --verify-data || return 2
+  test "$1" = scripts/prepare_cnb_pages.py && test "$6" = --verify-data && test "$7" = --verify-frontend || return 2
   printf '%s\\n' "$5" >> "$TRACE"
   case "$5" in
     https://cars3.jiucai.eu.org/) test "$FAILED_SITE" != custom ;;

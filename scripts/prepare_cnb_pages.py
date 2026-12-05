@@ -6,9 +6,15 @@ from pathlib import Path, PurePosixPath
 import shutil
 import stat
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+
+
+FRONTEND_FILTER_CONFIG = "frontend-filter-conditions.json"
+FRONTEND_REQUIRED_ASSETS = ("index.html", "app.js", "styles.css", "filter_conditions.json")
+FRONTEND_OPTIONAL_ASSETS = ("yiche-sku-series.json", "yiche-sku-series-additions.json")
 
 
 def safe_path(value):
@@ -119,7 +125,9 @@ def checked_publication_manifest(raw):
     return manifest
 
 
-def prepare(archive, expected_manifest, site):
+def prepare(archive, expected_manifest, site, *, minimum_baseline_rows=None):
+    if minimum_baseline_rows is not None and (type(minimum_baseline_rows) is not int or minimum_baseline_rows < 1):
+        raise ValueError("minimum baseline rows must be a positive integer")
     site = Path(site)
     if site.exists():
         raise ValueError(f"destination must not exist: {site}")
@@ -152,13 +160,38 @@ def prepare(archive, expected_manifest, site):
     if not (site / "index.html").is_file():
         raise ValueError("site index.html is missing")
     assets = checked_assets(site, manifest)
+    if minimum_baseline_rows is not None:
+        baseline = "data/latest.json"
+        if baseline not in assets:
+            raise ValueError("verified manifest does not bind the baseline payload")
+        with (site / baseline).open(encoding="utf-8") as stream:
+            rows = json.load(stream)
+        if not isinstance(rows, list):
+            raise ValueError("verified baseline must be an array")
+        if len(rows) < minimum_baseline_rows:
+            raise ValueError(f"verified baseline incomplete: {len(rows)} rows < {minimum_baseline_rows}")
     print(f"verified CNB site: {len(members)} archive members, {len(assets)} references")
 
 
-def verify(site, page_url, attempts=12, interval=10, verify_data=False):
-    expected = (Path(site) / "data" / "manifest.json").read_bytes()
+def verify(site, page_url, attempts=12, interval=10, verify_data=False, *, verify_frontend=False):
+    site = Path(site)
+    expected = (site / "data" / "manifest.json").read_bytes()
     manifest = checked_publication_manifest(expected)
     assets = checked_assets(site, manifest) if verify_data else {}
+    if verify_frontend:
+        for name in FRONTEND_REQUIRED_ASSETS:
+            path = site / name
+            if not path.is_file():
+                raise ValueError(f"staged frontend file missing: {name}")
+            if name not in assets:
+                assets[name] = asset_digest(path)
+        for name in FRONTEND_OPTIONAL_ASSETS:
+            path = site / name
+            if name not in assets and path.is_file():
+                assets[name] = asset_digest(path)
+    runtime_config = site / FRONTEND_FILTER_CONFIG
+    if runtime_config.is_file():
+        assets[FRONTEND_FILTER_CONFIG] = asset_digest(runtime_config)
     url = urllib.parse.urljoin(page_url.rstrip("/") + "/", "data/manifest.json")
     for attempt in range(1, attempts + 1):
         separator = "&" if "?" in url else "?"
@@ -187,15 +220,17 @@ def verify(site, page_url, attempts=12, interval=10, verify_data=False):
                         raise ValueError(f"deployed asset mismatch: {reference}")
                     print(f"verified deployed asset: {reference} sha256={digest} bytes={size}")
                 if assets:
-                    print(f"all {len(assets)} deployed data assets match local SHA-256 and size")
+                    print(f"all {len(assets)} deployed assets match local SHA-256 and size")
                 print("deployed manifest matches verified CNB payload byte-for-byte")
                 return
             print(f"manifest mismatch on attempt {attempt}/{attempts}")
         except Exception as exc:
+            if isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403):
+                raise
             print(f"manifest readback attempt {attempt}/{attempts}: {exc}")
         if attempt < attempts:
             time.sleep(interval)
-    raise ValueError("deployed manifest or data assets did not match verified CNB payload")
+    raise ValueError("deployed manifest or assets did not match verified CNB payload")
 
 
 def main():
@@ -205,11 +240,15 @@ def main():
     parser.add_argument("--manifest")
     parser.add_argument("--verify-url")
     parser.add_argument("--verify-data", action="store_true")
+    parser.add_argument("--verify-frontend", action="store_true")
+    parser.add_argument("--minimum-baseline-rows", type=int, help="minimum parsed wide-table rows for an extracted baseline")
     args = parser.parse_args()
     if args.verify_url:
-        verify(args.site, args.verify_url, verify_data=args.verify_data)
+        if args.minimum_baseline_rows is not None:
+            parser.error("--minimum-baseline-rows applies only to archive preparation")
+        verify(args.site, args.verify_url, verify_data=args.verify_data, verify_frontend=args.verify_frontend)
     elif args.archive and args.manifest:
-        prepare(args.archive, args.manifest, args.site)
+        prepare(args.archive, args.manifest, args.site, minimum_baseline_rows=args.minimum_baseline_rows)
     else:
         parser.error("provide --archive and --manifest, or --verify-url")
 

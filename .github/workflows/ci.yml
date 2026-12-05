@@ -95,7 +95,7 @@ jobs:
         run: node --test tests/pages_ui.test.js
 
       - name: Test publication workflow guards and saved-row retention
-        run: python -m pytest -q tests/test_pages_deploy_paths.py tests/test_pages_filter_defaults_not_hard_drops.py
+        run: python -m pytest -q tests/test_pages_deploy_paths.py tests/test_pages_filter_defaults_not_hard_drops.py tests/test_frontend_verified_release.py
 
       - name: Validate workflow expectations
         run: python scripts/validate_workflow_expectations.py

@@ -85,7 +85,7 @@ jobs:
           PY
           python scripts/prepare_cnb_pages.py --archive release/verified-site.zip --manifest release/manifest.json --site verified-site
           python scripts/overlay_pages_frontend.py --site verified-site --manifest release/manifest.json
-          python scripts/prepare_cloudflare_payload.py --input verified-site --output codeberg-site
+          python scripts/prepare_cloudflare_payload.py --input verified-site --output codeberg-site --max-bytes 26214400
 
       - name: Update the existing Codeberg Pages branch
         env:
@@ -178,7 +178,7 @@ jobs:
           target="$RUNNER_TEMP/codeberg-pages"
           status=0
           for url in https://cars3.jiucai.eu.org/ https://xuerui911.codeberg.page/crawl-cars/; do
-            if python scripts/prepare_cnb_pages.py --site "$target" --verify-url "$url" --verify-data; then
+            if python scripts/prepare_cnb_pages.py --site "$target" --verify-url "$url" --verify-data --verify-frontend; then
               printf 'Verified Codeberg Pages: %s\n' "$url"
             else
               printf '::error::Codeberg Pages verification failed: %s\n' "$url"

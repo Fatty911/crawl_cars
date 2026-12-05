@@ -1,4 +1,6 @@
 from pathlib import Path
+import hashlib
+import json
 import subprocess
 import sys
 
@@ -16,8 +18,14 @@ def workflow_steps():
 def test_frontend_and_verified_cnb_deployments_share_serial_pages_group():
     workflows = [yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))
                  for name in ("deploy-frontend.yml", "cnb-pages.yml")]
-    assert [workflow["concurrency"]["group"] for workflow in workflows] == ["pages", "pages"]
-    assert all(workflow["concurrency"]["cancel-in-progress"] is False for workflow in workflows)
+    frontend, verified = workflows
+    canonical = {"group": "pages", "cancel-in-progress": False}
+    assert frontend["jobs"]["deploy-frontend"].get("concurrency", frontend.get("concurrency")) == canonical
+    assert verified["jobs"]["deploy"]["concurrency"] == canonical
+    assert "concurrency" not in verified
+    mirror = verified["jobs"]["deploy_cloudflare"]
+    assert mirror["concurrency"] == {"group": "cloudflare-pages-crawl-cars-production", "cancel-in-progress": False}
+    assert mirror["needs"] == verified["jobs"]["deploy"]["needs"] == "resolve_release"
 
 
 def test_frontend_requires_verified_release_before_overlay_and_deploy():
@@ -26,7 +34,7 @@ def test_frontend_requires_verified_release_before_overlay_and_deploy():
     assert 'python scripts/download_verified_release.py --repo "$GITHUB_REPOSITORY" --dir release-files' in prepare
     assert "data-latest" not in prepare
     assert "python scripts/prepare_cnb_pages.py --archive release-files/verified-site.zip --manifest release-files/manifest.json --site site" in prepare
-    assert prepare.index("prepare_cnb_pages.py") < prepare.index('Path("docs")')
+    assert prepare.index("prepare_cnb_pages.py") < prepare.index("overlay_pages_frontend.py")
     assert "set -euo pipefail" in prepare
     assert "|| true" not in prepare
     assert "prepare_pages_payload.py" not in prepare
@@ -37,6 +45,7 @@ def test_frontend_requires_verified_release_before_overlay_and_deploy():
     deployment_index = next(i for i, step in enumerate(steps) if step.get("id") == "deployment")
     verify_index = next(i for i, step in enumerate(steps) if "--verify-url" in step.get("run", ""))
     assert deployment_index < verify_index
+    assert '--verify-url "$PAGE_URL" --verify-data --verify-frontend' in steps[verify_index]["run"]
 
 
 def test_failed_verified_download_stops_before_extraction_or_overlay(tmp_path):
@@ -59,11 +68,14 @@ def test_failed_verified_download_stops_before_extraction_or_overlay(tmp_path):
 
 
 def test_frontend_overlay_keeps_verified_data_and_manifest_byte_identical(tmp_path):
-    originals = {
-        "site/data/latest.json": b'[{"evidence":"published"}]',
-        "site/data/manifest.json": b'{"updatedAt":"2026-10-01T00:00:00Z","files":{"latestJson":"data/latest.json"}}',
-        "site/manifest.json": b'{"root":"verified"}',
-    }
+    data = b'[{"evidence":"published"}]'
+    old_filter = b'{"conditions":[],"archived":true}'
+    assets = {"data/latest.json": data, "filter_conditions.json": old_filter,
+              "config/filter_conditions.json": old_filter}
+    manifest = json.dumps({"files": {key: {"sha256": hashlib.sha256(value).hexdigest(), "size": len(value)}
+                                    for key, value in assets.items()}}).encode("utf-8")
+    originals = {f"site/{key}": value for key, value in assets.items()}
+    originals.update({"site/data/manifest.json": manifest, "site/manifest.json": b'{"root":"verified"}'})
     files = dict(originals, **{
         "site/index.html": b"old frontend",
         "docs/index.html": b"new frontend",
@@ -71,18 +83,26 @@ def test_frontend_overlay_keeps_verified_data_and_manifest_byte_identical(tmp_pa
         "docs/data/latest.json": b"unverified replacement",
         "docs/data/manifest.json": b"timestamp replacement",
         "docs/manifest.json": b"root replacement",
+        "docs/filter_conditions.json": b'{"conditions":[]}',
         "config/filter_conditions.json": b'{"conditions":[]}',
     })
     for name, data in files.items():
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    prepare = next(step for step in workflow_steps() if step["name"] == "准备静态站点")["run"]
-    overlay = prepare.split("python - <<'PY'\n", 1)[1].split("\nPY", 1)[0]
-    result = subprocess.run([sys.executable, "-c", overlay], cwd=tmp_path, capture_output=True, text=True)
+    script = ROOT / "scripts" / "overlay_pages_frontend.py"
+    fixture_script = tmp_path / "scripts" / script.name
+    fixture_script.parent.mkdir()
+    fixture_script.write_bytes(script.read_bytes())
+    fixture_prep = fixture_script.with_name("prepare_cnb_pages.py")
+    fixture_prep.write_bytes(script.with_name(fixture_prep.name).read_bytes())
+    reference = tmp_path / "release.json"
+    reference.write_bytes(manifest)
+    result = subprocess.run([sys.executable, str(fixture_script), "--site", "site", "--manifest", str(reference)],
+                            cwd=tmp_path, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     for name, data in originals.items():
         assert (tmp_path / name).read_bytes() == data
     assert (tmp_path / "site/index.html").read_bytes() == b"new frontend"
     assert (tmp_path / "site/assets/style.css").read_bytes() == b"new styles"
-    assert (tmp_path / "site/config/filter_conditions.json").read_bytes() == b'{"conditions":[]}'
+    assert (tmp_path / "site/frontend-filter-conditions.json").read_bytes() == b'{"conditions":[]}'
