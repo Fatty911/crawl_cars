@@ -139,7 +139,7 @@ _IDENTIFIER_LIKE = re.compile(r"^[a-z0-9_]+$")
 _PAREN_VALUE = re.compile(r"^(.+?)[(（]([^()（）]+)[)）]$")
 _PAREN_COUNT_VALUE = re.compile(r"^([\u3400-\u9fff]+数量|副驾驶屏幕尺寸)(?:[（(]个[）)])?[（(]([1-9]\d*(?:\.\d+)?)[）)]$")
 _MULT_VALUE = re.compile(r"^(.+?)×\s*([1-9]\d*)$")
-_GHOST_UNIT_BRACKET = re.compile(r"[(（\[](?:Hz|万色|PPI|px)[)）\]]$", re.IGNORECASE)
+_GHOST_UNIT_BRACKET = re.compile(r"[(（\[](?:Hz|万色|PPI|px|nit)[)）\]]$", re.IGNORECASE)
 _PRESENCE_VALUE_TOKEN = re.compile(r"^(?:[●○](?:\s*(?:\d+(?:\.\d+)?万?元|暂无价格|选配|选装))?|支持|标配|选配|选装|有|是)$")
 _PAREN_UNIT_OR_ABBR = re.compile(r"^[A-Za-z0-9/·.°℃%\s-]+等?$")
 _UNDERSCORE_TOKEN = re.compile(r"_[^_]{1,6}_")
@@ -678,11 +678,13 @@ def diagnose_columns(rows: list[dict[str, Any]], *, limit: int = 120) -> dict[st
 
     # Low-brand (<= 2 brands) option-only, package-description, or self-echoing
     # headers typically represent single-brand option items leaked as columns.
+    all_brands: set[str] = set()
     brand_sets: dict[str, set[str]] = {}
     for row in rows:
         brand = str(row.get("品牌") or "").strip()
         if not brand or brand in ("-", "—"):
             continue
+        all_brands.add(brand)
         for column, value in row.items():
             if str(value if value is not None else "").strip() not in ("", "-", "—", "待查", "未知"):
                 brand_sets.setdefault(str(column), set()).add(brand)
@@ -788,6 +790,44 @@ def diagnose_columns(rows: list[dict[str, Any]], *, limit: int = 120) -> dict[st
                 )
             )
             suspect_columns.add(column)
+
+    if len(all_brands) >= 10:
+        known_attrs = (
+            set(PROTECTED_ATTRIBUTES)
+            | set(KNOWN_ENGLISH_ATTRIBUTES)
+            | set(V4_ATTRIBUTE_MAP)
+            | set(CONFIRMED_V2_ATTRIBUTE_MAP)
+        )
+        for column, occurrences in counts.items():
+            if column in proven_columns or column in suspect_columns or column in known_attrs:
+                continue
+            if len(brand_sets.get(column, set())) != 1:
+                continue
+            values = [
+                v for v, _ in value_counts.get(column, Counter()).items()
+                if v not in ("-", "—", "--", "待查", "未知", "暂无", "未公布", "未提供", "不支持", "无", "否")
+            ]
+            if not values:
+                continue
+            segments = [
+                re.sub(r"^(?:汽车之家|懂车帝|易车)[:：]\s*", "", part).strip()
+                for value in values for part in re.split(r"\|| · ", value)
+            ]
+            significant = [
+                part for part in segments
+                if part not in {"", "-", "—", "待查", "未知", "不支持", "无", "否"}
+            ]
+            if significant and all(_PRESENCE_VALUE_TOKEN.fullmatch(part) for part in significant):
+                suspects.append(
+                    _record(
+                        kind="single_brand_presence_leak",
+                        column=column,
+                        occurrences=occurrences,
+                        confidence=0.88,
+                        sample_values=_sample_values(value_counts, column),
+                    )
+                )
+                suspect_columns.add(column)
 
     suspects.sort(
         key=lambda item: (
