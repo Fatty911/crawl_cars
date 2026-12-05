@@ -902,3 +902,39 @@ def test_structured_option_packages_survive_display_column_hiding():
         assert result["车型名称"] == "2026款 A"
     for value in ("选配", '["滑移智慧屏"]', {}, []):
         assert key not in payload.normalize_publish_row_headers({key: value})
+
+
+def test_bsyp_links_unique_two_and_three_source_pairs_idempotently():
+    a = component_row("仅懂车帝", "45 TFSI 典藏版", 官方指导价="45.49万", 能源类型="")
+    b = component_row("仅易车", "26款 45 TFSI 典藏版", 官方指导价="45.49万", 能源类型="")
+    m2 = component_row("汽车之家+易车", "皓影 2026款 185KM 理想版 5座", model_id="77905", 官方指导价="13.99万")
+    s3 = component_row("仅懂车帝", "185KM 理想版", 官方指导价="13.99万")
+
+    ann, stats = MODULE.annotate_safe_visible_components([a, b, m2, s3])
+    ann2, _ = MODULE.annotate_safe_visible_components(ann)
+    assert [r.get("跨源归并ID") for r in ann] == [r.get("跨源归并ID") for r in ann2]
+    assert ann[0]["跨源归并ID"].startswith("visible-f-v4:")
+    assert ann[0]["跨源归并ID"] == ann[1]["跨源归并ID"]
+    assert ann[2]["跨源归并ID"].startswith("visible-f-v4:")
+    assert ann[2]["跨源归并ID"] == ann[3]["跨源归并ID"]
+    assert ann[0]["跨源归并ID"] != ann[2]["跨源归并ID"]
+    assert stats["visibleFBsypThreeSourceComponents"] == 1
+    assert MODULE.visible_card_stats(ann)["visible_rate"] == 100.0
+
+
+def test_bsyp_multi_trim_same_price_links_mutual_best_and_blocks_conflicts():
+    ah1 = component_row("仅汽车之家", "捷途旅行者 2025款 2.0TD DCT XWD穿越+", 官方指导价="17.99万")
+    dc1 = component_row("仅懂车帝", "2.0TD XWD穿越+", 官方指导价="17.99万")
+    ah2 = component_row("仅汽车之家", "捷途旅行者 2025款 2.0TD XWD 自动征服加长版 7座", model_id="77906", 官方指导价="17.99万", **{"座位数(个)": "7"})
+    dc2 = component_row("仅懂车帝", "加长版 2.0TD XWD 7座征服", 官方指导价="17.99万", **{"座位数(个)": "7"})
+
+    ann, _ = MODULE.annotate_safe_visible_components([ah1, ah2, dc1, dc2])
+    assert ann[0]["跨源归并ID"] == ann[2]["跨源归并ID"]
+    assert ann[1]["跨源归并ID"] == ann[3]["跨源归并ID"]
+    assert ann[0]["跨源归并ID"] != ann[1]["跨源归并ID"]
+
+    # Conflicting seat count blocks linkage
+    c1 = component_row("仅懂车帝", "45 TFSI 典藏版", 官方指导价="45.49万", **{"座位数(个)": "5"})
+    c2 = component_row("仅易车", "26款 45 TFSI 典藏版", 官方指导价="45.49万", **{"座位数(个)": "7"})
+    blocked, _ = MODULE.annotate_safe_visible_components([c1, c2])
+    assert all("跨源归并ID" not in r for r in blocked)
