@@ -62,3 +62,24 @@ def test_yiche_manifest_preserves_source_url_and_refuses_oversized_target():
     assert list(targets) == ["https://car.yiche.com/series-a/peizhi/"]
     assert targets[next(iter(targets))]["serial_id"] == "81"
     assert report["estimated_trims_unused"] == 8
+
+
+def test_production_budget_allows_up_to_120_trims_and_caps_series_at_30():
+    import pytest
+
+    doc = {"source": "autohome", "targets": [target(i, cost=1) for i in range(1, 41)]}
+    with pytest.raises(ValueError, match="debug trim budget must be 1 to 30"):
+        plan(doc, TODAY, 31)
+
+    targets, report = plan(doc, TODAY, 50, max_budget=120)
+    assert len(targets) == 30
+    assert sum(report["selected_estimated_trims"].values()) == 30
+    assert report["budget"] == 50
+
+    big_doc = {"source": "dongchedi", "targets": [
+        {"target": {"id": str(i), "name": f"车系{i}", "brand": "品牌"}, "trim_cost": 15}
+        for i in range(1, 5)
+    ]}
+    t2, r2 = plan(big_doc, TODAY, 50, max_budget=120)
+    assert len(t2) == 3
+    assert sum(r2["selected_estimated_trims"].values()) == 45

@@ -980,7 +980,8 @@ def plan_run_targets(plan, period, history):
             seen = accepted.get(series_id)
             if seen:
                 item["last_success"] = max(seen, item.get("last_success") or "")
-        targets, decision = priority.plan(catalog, observed_on, entry.get("row_limit", 30))
+        max_budget = 30 if plan.get("mode", "debug") == "debug" else 120
+        targets, decision = priority.plan(catalog, observed_on, entry.get("row_limit", 30), max_budget=max_budget)
         if not targets:
             continue
         # The payload string preserves Yiche's queue order when the journal sorts its keys.

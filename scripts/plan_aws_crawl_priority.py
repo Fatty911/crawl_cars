@@ -71,9 +71,15 @@ def eligible_ranks(rankings, today, source):
     return result
 
 
-def plan(document, today, trim_budget):
-    if type(trim_budget) is not int or not 1 <= trim_budget <= 30:
-        raise ValueError("debug trim budget must be 1 to 30")
+def plan(document, today, trim_budget, *, max_budget=30, max_series=30):
+    if type(max_budget) is not int or not 1 <= max_budget <= 120:
+        raise ValueError("max_budget must be 1 to 120")
+    if type(max_series) is not int or not 1 <= max_series <= 30:
+        raise ValueError("max_series must be 1 to 30")
+    if type(trim_budget) is not int or not 1 <= trim_budget <= max_budget:
+        if max_budget == 30:
+            raise ValueError("debug trim budget must be 1 to 30")
+        raise ValueError(f"trim budget must be 1 to {max_budget}")
     source = document["source"]
     if source not in TARGET_FIELDS:
         raise ValueError("unknown source")
@@ -128,6 +134,8 @@ def plan(document, today, trim_budget):
 
     def allocate(lane, limit):
         for row in queues[lane]:
+            if len(chosen) >= max_series:
+                break
             if row["id"] not in chosen and row["cost"] <= limit:
                 chosen.add(row["id"])
                 picked[lane].append({**row, "lane": lane})
