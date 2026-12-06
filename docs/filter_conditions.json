@@ -1092,7 +1092,8 @@
       "unit": "m",
       "defaultMin": "",
       "defaultMax": "5.5",
-      "defaultEnabled": true
+      "defaultEnabled": true,
+      "allowMissing": true
     },
     {
       "id": "drag_coefficient",
