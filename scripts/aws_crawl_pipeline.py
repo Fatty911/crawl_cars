@@ -634,7 +634,48 @@ def advance_processing(state, plan, actions, save, get_page=page_get):
     if run.get("status") != "completed":
         raise Pending("exact processing run is still pending")
     if run.get("conclusion") != "success":
-        raise PipelineError("exact processing run failed; cursor was not advanced")
+        reconciled_run = None
+        if follow_proc:
+            try:
+                rec_payload = get_page(process["pages_base"] + "data/manifest.json", 1024 * 1024)
+                rec_manifest = json.loads(rec_payload)
+            except Exception:
+                rec_manifest = None
+            rec_prov = rec_manifest.get("provenance", {}) if isinstance(rec_manifest, dict) else {}
+            rec_run_id_str = str(rec_prov.get("workflowRunId", "") or "").strip() if isinstance(rec_prov, dict) else ""
+            rec_attempt_str = str(rec_prov.get("workflowRunAttempt", "") or "").strip() if isinstance(rec_prov, dict) else ""
+            if (
+                isinstance(rec_prov, dict)
+                and rec_prov.get("awsRawRelease") == tag
+                and rec_prov.get("awsRawManifestSha256") == state["raw_manifest_sha256"]
+                and rec_prov.get("awsRawProducerCommit") == producer
+                and re.fullmatch(r"[1-9][0-9]*", rec_run_id_str)
+                and int(rec_run_id_str) != dispatch["run_id"]
+                and rec_attempt_str
+            ):
+                rec_run = actions.api("GET", "/actions/runs/" + rec_run_id_str)
+                if (
+                    isinstance(rec_run, dict)
+                    and rec_run.get("id") == int(rec_run_id_str)
+                    and rec_run.get("event") == "workflow_dispatch"
+                    and rec_run.get("head_branch") == "main"
+                    and re.fullmatch(r"[0-9a-f]{40}", str(rec_run.get("head_sha") or "")) is not None
+                    and str(rec_run.get("path", "")).split("@", 1)[0] == ".github/workflows/" + WORKFLOW
+                    and rec_run.get("status") == "completed"
+                    and rec_run.get("conclusion") == "success"
+                    and str(rec_run.get("run_attempt")) == rec_attempt_str
+                    and rec_prov.get("codeCommit") == rec_run.get("head_sha")
+                ):
+                    reconciled_run = rec_run
+        if reconciled_run is None:
+            raise PipelineError("exact processing run failed; cursor was not advanced")
+        dispatch["superseded_failed_run_id"] = dispatch["run_id"]
+        dispatch["run_id"] = reconciled_run["id"]
+        dispatch["head_sha"] = reconciled_run["head_sha"]
+        dispatch["reconciled_from_pages_provenance"] = True
+        dispatch["reconciled_after_failed_run"] = True
+        save()
+        run = reconciled_run
     payload = get_page(process["pages_base"] + "data/manifest.json", 1024 * 1024)
     manifest = json.loads(payload)
     provenance = manifest.get("provenance", {})
@@ -647,7 +688,11 @@ def advance_processing(state, plan, actions, save, get_page=page_get):
             or type(manifest.get("rowCount")) is not int or manifest["rowCount"] <= 0
             or type(manifest.get("filteredRowCount")) is not int or manifest["filteredRowCount"] <= 0):
         raise Pending("Pages provenance does not yet bind this raw tag/manifest/processing commit")
-    if dispatch.get("baseline_tag") and provenance.get("inputRelease") != dispatch["baseline_tag"]:
+    if (
+        dispatch.get("baseline_tag")
+        and not dispatch.get("reconciled_after_failed_run")
+        and provenance.get("inputRelease") != dispatch["baseline_tag"]
+    ):
         raise Pending("Pages input baseline differs from the durable dispatch")
     processed_tag, processed_sha = verified_archive(actions, manifest, payload)
     assets = verify_page_data(manifest, process["pages_base"], get_page)
