@@ -140,6 +140,7 @@
     fieldMax: document.getElementById("fieldMax"),
     applyFieldFilter: document.getElementById("applyFieldFilter"),
     applyObservedFieldFilter: document.getElementById("applyObservedFieldFilter"),
+    clearFieldFilters: document.getElementById("clearFieldFilters"),
     activeFilters: document.getElementById("activeFilters"),
     showCoreColumns: document.getElementById("showCoreColumns"),
     showAllColumns: document.getElementById("showAllColumns"),
@@ -3559,6 +3560,9 @@
         if (filter.operator === "contains") {
           return text.indexOf(value) !== -1;
         }
+        if (filter.operator === "not_contains") {
+          return text.indexOf(value) === -1;
+        }
         if (number == null) {
           return false;
         }
@@ -3698,6 +3702,50 @@
     });
   }
 
+  function excludedFieldFilterColumnSet() {
+    var excluded = new Set();
+    var aliases = columnAliasMap();
+    (state.config.conditions || []).forEach(function (condition) {
+      (condition.fields || []).concat(condition.field || []).forEach(function (field) {
+        if (!field) { return; }
+        excluded.add(field);
+        excluded.add(snapshotColumnName(field));
+        if (aliases[field]) { excluded.add(aliases[field]); }
+      });
+    });
+    Object.keys(state.columnFilters || {}).forEach(function (column) {
+      if (isActiveColumnFilter(state.columnFilters[column])) {
+        excluded.add(column);
+      }
+    });
+    return excluded;
+  }
+
+  function availableFieldFilterColumns() {
+    var excluded = excludedFieldFilterColumnSet();
+    return state.columns.filter(function (column) {
+      return !excluded.has(column);
+    });
+  }
+
+  function renderFieldSelectOptions() {
+    if (!els.fieldSelect) { return; }
+    var previous = els.fieldSelect.value;
+    var available = availableFieldFilterColumns();
+    appendColumnOptions(els.fieldSelect, available);
+    if (previous && available.indexOf(previous) !== -1) {
+      els.fieldSelect.value = previous;
+    } else if (available.length) {
+      els.fieldSelect.value = available[0];
+    } else {
+      els.fieldSelect.value = "";
+    }
+    var disabled = available.length === 0;
+    if (els.applyFieldFilter) { els.applyFieldFilter.disabled = disabled; }
+    if (els.applyObservedFieldFilter) { els.applyObservedFieldFilter.disabled = disabled; }
+    renderFieldFilterInputs();
+  }
+
   function renderFilters() {
     if (els.brandFilter && els.seriesFilter) {
       renderOptions(els.brandFilter, uniqueValues(state.rows, "品牌"), "品牌");
@@ -3708,13 +3756,20 @@
       els.seriesFilter.value = state.series;
     }
 
-    appendColumnOptions(els.fieldSelect, state.columns);
-    renderFieldFilterInputs();
+    renderFieldSelectOptions();
+  }
+
+  function updateFieldValuePlaceholder() {
+    if (!els.fieldValue || !els.fieldOperator) { return; }
+    var op = els.fieldOperator.value;
+    els.fieldValue.placeholder = op === "not_contains" ? "不包含关键字"
+      : (op === "contains" ? "包含关键字" : "输入比较值");
   }
 
   function renderFieldFilterInputs() {
-    var numeric = isNumericColumn(els.fieldSelect.value);
-    var filter = state.columnFilters[els.fieldSelect.value];
+    var column = els.fieldSelect.value;
+    var numeric = isNumericColumn(column);
+    var filter = state.columnFilters[column];
     els.fieldOperator.hidden = els.fieldValue.hidden = numeric;
     els.fieldMin.hidden = els.fieldMax.hidden = !numeric;
     var range = columnRange(filter);
@@ -3723,6 +3778,7 @@
     var textFilter = !numeric && filter && filter.operator !== "present";
     els.fieldValue.value = textFilter ? rangeBoundText(filter.value) : "";
     els.fieldOperator.value = textFilter ? filter.operator : "contains";
+    updateFieldValuePlaceholder();
   }
 
   function renderConditions() {
@@ -4247,17 +4303,22 @@
     if (filter.operator === "contains") {
       return column + ": " + filter.value;
     }
+    if (filter.operator === "not_contains") {
+      return column + " 不包含 " + filter.value;
+    }
     var symbol = filter.operator === "gte" ? "≥" : (filter.operator === "lte" ? "≤" : "=");
     return column + " " + symbol + " " + filter.value;
   }
 
   function renderActiveFilters() {
     els.activeFilters.textContent = "";
+    var activeCount = 0;
     Object.keys(state.columnFilters).forEach(function (column) {
       var filter = state.columnFilters[column];
       if (!isActiveColumnFilter(filter)) {
         return;
       }
+      activeCount += 1;
       var chip = document.createElement("span");
       chip.className = "filter-chip";
       chip.textContent = filterLabel(column, filter);
@@ -4268,6 +4329,9 @@
       chip.appendChild(close);
       els.activeFilters.appendChild(chip);
     });
+    if (els.clearFieldFilters) {
+      els.clearFieldFilters.hidden = activeCount === 0;
+    }
   }
 
   function renderDownloads() {
@@ -5868,7 +5932,7 @@
 
     function finishFieldFilter(column) {
       ensureActiveFilterColumnVisible(column);
-      renderFieldFilterInputs();
+      renderFieldSelectOptions();
       renderColumnList();
       state.page = 1;
       renderTableHead();
@@ -5876,6 +5940,9 @@
     }
 
     els.fieldSelect.addEventListener("change", renderFieldFilterInputs);
+    if (els.fieldOperator) {
+      els.fieldOperator.addEventListener("change", updateFieldValuePlaceholder);
+    }
     if (els.applyObservedFieldFilter) {
       els.applyObservedFieldFilter.addEventListener("click", function () {
         var column = els.fieldSelect.value;
@@ -5898,13 +5965,23 @@
       finishFieldFilter(column);
     });
 
+    if (els.clearFieldFilters) {
+      els.clearFieldFilters.addEventListener("click", function () {
+        state.columnFilters = {};
+        state.page = 1;
+        renderFieldSelectOptions();
+        renderTableHead();
+        renderResultsOnly();
+      });
+    }
+
     els.activeFilters.addEventListener("click", function (event) {
       if (event.target.tagName !== "BUTTON") {
         return;
       }
       delete state.columnFilters[event.target.dataset.column];
       state.page = 1;
-      renderFieldFilterInputs();
+      renderFieldSelectOptions();
       renderTableHead();
       renderResultsOnly();
     });
