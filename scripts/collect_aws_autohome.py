@@ -182,7 +182,7 @@ def main() -> None:
     output = args.output.resolve()
     if (args.output.is_symlink() or output.is_relative_to(ROOT) or args.probe_ip.is_loopback
             or args.probe_ip.is_unspecified or not 1 <= args.probe_port <= 65535
-            or not 0 <= args.max_trims <= 30 or not 30 <= args.runtime_seconds <= 3600):
+            or not 0 <= args.max_trims <= 120 or not 30 <= args.runtime_seconds <= 3600):
         parser.error("invalid run directory, direct probe or collection budget")
     try:
         targets = read_targets(args.targets)
