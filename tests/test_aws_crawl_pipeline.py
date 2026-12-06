@@ -1802,6 +1802,54 @@ class FollowRefAndSemiMonthlyTests(unittest.TestCase):
             written = json.loads((out_dir / refresh_dcd.SOURCE_FILE).read_text(encoding="utf-8"))
             self.assertEqual(written, [{"车系": "系列A", "车型名称": "款1"}])
 
+    def test_yiche_collector_enforces_series_level_row_budget_without_running_extra_series(self):
+        from scripts import collect_aws_yiche as collect_yc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "yc-out"
+            manifest = Path(tmp) / "targets.json"
+            urls = [
+                "https://car.yiche.com/s1/peizhi/",
+                "https://car.yiche.com/s2/peizhi/",
+                "https://car.yiche.com/s3/peizhi/",
+            ]
+            manifest.write_text(json.dumps({
+                urls[0]: {"serial_id": "101", "series": "S1", "brand": "B1"},
+                urls[1]: {"serial_id": "102", "series": "S2", "brand": "B2"},
+                urls[2]: {"serial_id": "103", "series": "S3", "brand": "B3"},
+            }), encoding="utf-8")
+
+            invoked = []
+
+            def fake_run(cmd, cwd=None, env=None, check=False):
+                url = cmd[cmd.index("--url") + 1]
+                out = Path(cmd[cmd.index("--output") + 1])
+                invoked.append(url)
+                if url == urls[0]:
+                    rows = [{"车系": "S1", "车型名称": f"A{i}"} for i in range(3)]
+                elif url == urls[1]:
+                    rows = [{"车系": "S2", "车型名称": f"B{i}"} for i in range(4)]
+                else:
+                    raise AssertionError("should not crawl series #3 after budget overflow")
+                out.write_text(json.dumps(rows), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            args = types.SimpleNamespace(
+                series=urls,
+                target_manifest=manifest,
+                discover=False,
+                resume_from=None,
+                max_series=3,
+                max_rows=5,
+                runtime_seconds=240,
+            )
+            with patch.object(collect_yc.subprocess, "run", side_effect=fake_run):
+                collect_yc.collect(args, out_dir)
+            self.assertEqual(invoked, urls[:2])
+            saved = json.loads((out_dir / collect_yc.SOURCE).read_text(encoding="utf-8"))
+            self.assertEqual(len(saved), 3)
+            self.assertTrue(all(r["车系"] == "S1" for r in saved))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from scripts.aws_crawl_runtime import ROOT, check_blocked, check_proxy, run_unit, write_json
@@ -87,31 +88,64 @@ def collect(args, output: Path) -> None:
 
         attempt = Path(tempfile.mkdtemp(prefix="attempt-", dir=output))
         pending = attempt / "rows.json"
-        argv = [
-            sys.executable, str(CRAWLER), "--url-file", "",
-            "--output", str(pending), "--checkpoint", str(attempt / "checkpoint.json"),
-            "--time-limit", str(args.runtime_seconds - 20),
-        ]
-        if not args.discover:
-            argv.append("--no-discovery")
-        if args.resume_from:
-            argv.extend(resume)
-            if args.max_series:
-                argv.extend(["--resume-smoke-targets", str(args.max_series)])
-        else:
-            argv.extend(["--max-series", str(args.max_series)])
-            for url in args.series:
-                argv.extend(["--url", url])
-            if manifest_bytes is not None:
-                targets = attempt / "targets.json"
-                targets.write_bytes(manifest_bytes)
-                argv.extend(["--target-manifest", str(targets)])
         env = os.environ.copy()
         # These settings are sourced from the explicit AWS plan, not the caller.
         for key in ("YICHE_SERIES_URLS", "YICHE_DISCOVERY_URLS", "GITHUB_REPOSITORY",
                     "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA"):
             env.pop(key, None)
-        subprocess.run(argv, cwd=ROOT, env=env, check=True)
+        if args.max_rows and not args.discover and not args.resume_from and len(args.series) > 1:
+            targets_arg = []
+            if manifest_bytes is not None:
+                targets = attempt / "targets.json"
+                targets.write_bytes(manifest_bytes)
+                targets_arg = ["--target-manifest", str(targets)]
+            deadline = time.monotonic() + max(30, args.runtime_seconds - 20)
+            series_urls = args.series[:args.max_series] if args.max_series else args.series
+            collected_rows = []
+            for idx, url in enumerate(series_urls):
+                remaining_time = int(deadline - time.monotonic())
+                if collected_rows and remaining_time < 20:
+                    break
+                item_pending = attempt / f"rows-{idx}.json"
+                item_argv = [
+                    sys.executable, str(CRAWLER), "--url-file", "",
+                    "--output", str(item_pending),
+                    "--checkpoint", str(attempt / f"checkpoint-{idx}.json"),
+                    "--time-limit", str(max(20, remaining_time)),
+                    "--no-discovery", "--max-series", "1", "--url", url,
+                    *targets_arg,
+                ]
+                subprocess.run(item_argv, cwd=ROOT, env=env, check=True)
+                item_rows = json.loads(item_pending.read_bytes())
+                if not isinstance(item_rows, list):
+                    raise ValueError("Yiche crawler output must be a list of trim rows")
+                if collected_rows and len(collected_rows) + len(item_rows) > args.max_rows:
+                    break
+                collected_rows.extend(item_rows)
+                if len(collected_rows) >= args.max_rows:
+                    break
+            write_json(pending, collected_rows)
+        else:
+            argv = [
+                sys.executable, str(CRAWLER), "--url-file", "",
+                "--output", str(pending), "--checkpoint", str(attempt / "checkpoint.json"),
+                "--time-limit", str(args.runtime_seconds - 20),
+            ]
+            if not args.discover:
+                argv.append("--no-discovery")
+            if args.resume_from:
+                argv.extend(resume)
+                if args.max_series:
+                    argv.extend(["--resume-smoke-targets", str(args.max_series)])
+            else:
+                argv.extend(["--max-series", str(args.max_series)])
+                for url in args.series:
+                    argv.extend(["--url", url])
+                if manifest_bytes is not None:
+                    targets = attempt / "targets.json"
+                    targets.write_bytes(manifest_bytes)
+                    argv.extend(["--target-manifest", str(targets)])
+            subprocess.run(argv, cwd=ROOT, env=env, check=True)
         info = inspect_asset(pending, "yiche")
         if args.max_rows and info["rows"] > args.max_rows:
             raise ValueError("Yiche result exceeds the collection row budget")
