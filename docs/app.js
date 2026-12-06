@@ -5501,7 +5501,7 @@
           } else if (node.dataset.side === "min") { out.minInput = node; }
           else if (node.dataset.side === "max") { out.maxInput = node; }
         }
-        (node.children || []).forEach(walk);
+        Array.from(node.children || []).forEach(walk);
       }(els.centerConditionList));
       return out;
     }
