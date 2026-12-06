@@ -429,6 +429,7 @@ function loadAppForTest() {
       renderDataMeta: renderDataMeta,
       renderTableBody: renderTableBody,
       renderTableHead: renderTableHead,
+      visibleResultColumns: visibleResultColumns,
       tableColumnWidthClass: tableColumnWidthClass,
       syncTableHeaderOffsets: syncTableHeaderOffsets,
       renderColumnList: renderColumnList,
@@ -2367,16 +2368,18 @@ test("all table headers, column chooser and field filters share category/section
   assert.equal(header[0].className,"table-major-row");
   assert.equal(header[1].className,"table-minor-row");
   assert.equal(header[2].className,"table-column-row");
-  assert.equal(header[2].children.length,hooks.state.columns.length);
-  assert.equal(header[0].children.reduce((n,c)=>n+c.colSpan,0),hooks.state.columns.length);
-  assert.equal(header[1].children.reduce((n,c)=>n+c.colSpan,0),hooks.state.columns.length);
-  assert.deepEqual(header[2].children.map(c=>c.children[0].children[0].textContent),Array.from(hooks.state.columns));
+  const tableCols = Array.from(hooks.visibleResultColumns());
+  assert.equal(header[2].children.length, tableCols.length);
+  assert.equal(header[0].children.reduce((n,c)=>n+c.colSpan,0), tableCols.length);
+  assert.equal(header[1].children.reduce((n,c)=>n+c.colSpan,0), tableCols.length);
+  assert.deepEqual(header[2].children.map(c=>c.children[0].children[0].textContent), tableCols);
+  assert.ok(tableCols.indexOf("能源类型") < tableCols.indexOf("6万公里保养总成本预估"));
   const options=descendants(elements.get("fieldSelect")).filter(e=>e.tagName==="OPTION");
   assert.deepEqual(options.map(e=>e.value),Array.from(hooks.state.columns));
   const checkboxes=descendants(elements.get("columnList")).filter(e=>e.tagName==="INPUT");
   assert.deepEqual(checkboxes.map(e=>e.dataset.column),Array.from(hooks.state.columns));
   const cells=elements.get("tableBody").children[0].children;
-  hooks.state.columns.forEach((column, i) => {
+  tableCols.forEach((column, i) => {
     const summary = descendants(cells[i]).find((node) => node.tagName === "SUMMARY");
     assert.equal((summary || cells[i]).textContent, String(hooks.state.rows[0][column] == null ? "-" : hooks.state.rows[0][column]));
   });
@@ -3769,9 +3772,11 @@ test("catalog single-brand presence leaks and nit ghost units hide while columnH
   const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../docs/filter_conditions.json"), "utf8"));
   // Ensure 3-level nesting works via columnHierarchy within same taxonomy section
   const baseBatteryChildren = (config.columnHierarchy && config.columnHierarchy["电池能量(kWh)"]) || [];
+  const baseFastChargeChildren = (config.columnHierarchy && config.columnHierarchy["快充功能"]) || [];
   config.columnHierarchy = {
     ...config.columnHierarchy,
-    "电池能量(kWh)": baseBatteryChildren.filter((col) => col !== "高压快充"),
+    "快充功能": baseFastChargeChildren.filter((col) => col !== "高压平台(V)"),
+    "电池能量(kWh)": baseBatteryChildren.filter((col) => col !== "高压快充" && col !== "高压平台(V)").concat(["高压平台(V)"]),
     "高压平台(V)": ["高压快充"]
   };
   hooks.state.config = config;
@@ -4004,4 +4009,145 @@ test("normalizeDisplayValues deduplicates cross-source suspension, shifter, unit
   assert.equal(disp["家用充电桩"], "● 标配");
   assert.equal(disp["热泵空调"], "懂车帝:标配|易车:选装");
   assert.equal(hooks.state.publishedRawRows[0]["后悬挂形式"], "懂车帝:多连杆式独立悬挂|易车:五连杆式独立悬架");
+});
+
+test("range filters update results on every repeated toggle and applyFilterRefresh syncs DOM controls", () => {
+  const { elements, hooks } = loadAppForTest();
+  hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  hooks.state.config.conditions = hooks.state.config.conditions.map((c) => Object.assign({}, c, {
+    defaultEnabled: c.id === "turning_radius" || c.type === "range" ? c.defaultEnabled : false
+  }));
+  const makeCar = (name, radius) => Object.assign(row("仅懂车帝", 2026, name), {
+    "官方指导价": "15.00万",
+    "百公里加速(s)": "5.5",
+    "纯电续航(km)": "500",
+    "最高车速(km/h)": "200",
+    "长(mm)": "4800",
+    "高(mm)": "1500",
+    "整备质量(kg)": "1800",
+    "最小转弯半径": radius,
+    "风阻系数(Cd)": "0.23",
+    "能源类型": "纯电动",
+    "NOA城市领航": "支持",
+    "远程启动": "支持",
+    "手机App远程控制": "车门控制",
+    "蓝牙/数字钥匙": "蓝牙钥匙",
+    "座椅记忆": "支持",
+    "外后视镜记忆": "支持",
+    "雨量感应式雨刷": "支持",
+    "自动大灯": "支持",
+    "哨兵模式/千里眼": "支持",
+    "胎压监测系统": "胎压显示",
+    "热泵空调": "支持"
+  });
+  hooks.initializeRows([makeCar("小半径", "5.2m"), makeCar("大半径", "5.9m")]);
+  hooks.renderEverything();
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["小半径"]);
+
+  // Walk FakeElement tree of centerConditionList to locate turning_radius checkbox & max input
+  const allNodes = descendants(elements.get("centerConditionList"));
+  const cb = allNodes.find((n) => n.type === "checkbox" && n.dataset && n.dataset.conditionId === "turning_radius");
+  const maxInput = allNodes.find((n) => n.dataset && n.dataset.conditionId === "turning_radius" && n.dataset.side === "max");
+  assert.ok(cb && maxInput);
+  assert.equal(cb.checked, true);
+  assert.equal(maxInput.value, "5.5");
+
+  // Toggle 1 (uncheck): shows both cars
+  cb.checked = false;
+  elements.get("centerConditionList").dispatch("change", { target: cb });
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["小半径", "大半径"]);
+
+  // Toggle 2 (re-check): restores <=5.5 bound and filters down to 小半径 again!
+  cb.checked = true;
+  elements.get("centerConditionList").dispatch("change", { target: cb });
+  assert.equal(hooks.state.rangeFilters.turning_radius.max, "5.5");
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["小半径"]);
+
+  // Toggle 3 (uncheck) & Toggle 4 (re-check via applyFilterRefresh):
+  cb.checked = false;
+  elements.get("centerConditionList").dispatch("change", { target: cb });
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["小半径", "大半径"]);
+  cb.checked = true;
+  elements.get("applyFilterRefresh").dispatch("click");
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["小半径"]);
+
+  // Direct input edit re-checks box and preserves sibling bound
+  cb.checked = false;
+  elements.get("centerConditionList").dispatch("change", { target: cb });
+  maxInput.value = "5.3";
+  elements.get("centerConditionList").dispatch("input", { target: maxInput });
+  assert.equal(cb.checked, true);
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["小半径"]);
+});
+
+test("compact table sizes columns tightly, clusters non-boolean filters upfront, and recovers tire/concrete specs", () => {
+  const { elements, hooks, flushFrames } = loadAppForTest();
+  const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  hooks.state.config = config;
+
+  // Verify defaultVisibleColumns puts non-boolean filters before non-filter columns and excludes booleans
+  const boolFields = new Set(
+    config.conditions.filter((c) => ["feature", "pagesFeature", "pagesEquipment"].includes(c.type))
+      .flatMap((c) => c.fields || [c.field]).filter(Boolean)
+  );
+  for (const col of config.defaultVisibleColumns) {
+    assert.equal(boolFields.has(col), false, `Boolean condition column leaked into defaultVisibleColumns: ${col}`);
+  }
+  const idxEnergy = config.defaultVisibleColumns.indexOf("能源类型");
+  const idxDrag = config.defaultVisibleColumns.indexOf("风阻系数(Cd)");
+  const idxCost = config.defaultVisibleColumns.indexOf("6万公里保养总成本预估");
+  assert.ok(idxEnergy > 0 && idxDrag > idxEnergy && idxCost > idxDrag);
+
+  // Check concrete/tire cleanup, pickup/SEA hiding, 手机远程控制 & 备胎规格 merging, and hierarchy fixes
+  hooks.initializeRows([
+    Object.assign(row("易车", 2026, "样车A"), {
+      "能源类型": "纯电动",
+      "前轮胎规格": "●",
+      "后轮胎规格": "懂车帝:245/50 R20|易车:●",
+      "行李舱电源接口": "●|12V",
+      "行李舱12V电源接口": "标配",
+      "备胎规格": "非全尺寸",
+      "货箱尺寸(mm)": "210-1847",
+      "SEA架构": "●",
+      "手机远程控制": "●（标配）",
+      "感应雨刷功能": "雨量感应式",
+      "雨量感应式雨刷": "支持",
+      "整备质量(kg)": "1800",
+      "满载质量(kg)": "2200",
+      "最大载重质量(kg)": "400",
+      "6万公里保养总成本预估": "4200"
+    })
+  ]);
+  const r0 = hooks.state.rows[0];
+  assert.equal(r0["前轮胎规格"], "-");
+  assert.equal(r0["后轮胎规格"], "245/50 R20");
+  assert.equal(r0["行李舱电源接口"], "12V");
+  assert.equal(r0["备胎"], "非全尺寸");
+  assert.equal(r0["手机App远程控制"], "远程控制");
+  assert.equal(hooks.state.columns.includes("货箱尺寸(mm)"), false);
+  assert.equal(hooks.state.columns.includes("SEA架构"), false);
+  assert.equal(hooks.state.columns.includes("手机远程控制"), false);
+  assert.equal(hooks.state.columns.includes("备胎规格"), false);
+
+  // Verify fixed hierarchy invariants
+  assert.deepEqual(config.columnHierarchy["行李舱电源接口"], ["行李舱12V电源接口"]);
+  assert.equal(config.columnHierarchy["整备质量(kg)"], undefined);
+  assert.equal(config.columnHierarchy["满载质量(kg)"], undefined);
+  assert.deepEqual(config.columnHierarchy["远程控制功能"], ["远程控制", "手机App远程控制"]);
+  assert.deepEqual(config.columnHierarchy["感应雨刷功能"], ["雨量感应式雨刷"]);
+
+  // Render table mode and check tight inline column width styles
+  hooks.state.visibleColumns.add("6万公里保养总成本预估");
+  hooks.state.visibleColumns.add("前轮胎规格");
+  hooks.state.mode = "table";
+  hooks.renderTableHead();
+  hooks.renderTableBody(hooks.state.rows);
+  flushFrames();
+  const titleCells = elements.get("tableHead").children[2].children;
+  const bodyCells = elements.get("tableBody").children[0].children;
+  assert.equal(titleCells.length, bodyCells.length);
+  titleCells.forEach((th, i) => {
+    assert.ok(th.style.width && th.style.width.endsWith("px"));
+    assert.equal(bodyCells[i].style.width, th.style.width);
+  });
 });

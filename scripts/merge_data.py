@@ -6816,83 +6816,28 @@ def _merge_distinct_values(existing, incoming):
 
 
 
+_BARE_POSITIVE_MARKER_RE = re.compile(
+    r"^(?:[●]+|标配|标准配置|支持|具备|配备|有)(?:[（(](?:标配|标准配置)[）)])?$"
+)
+
+
 def normalize_attribute_keys(rows):
-
-
-
-
-
-
     """Collapse each selected ``attribute - value`` key without losing conflicts."""
-
-
-
-
-
-
     for row in rows:
-
-
-
-
-
-
         for key in list(row.keys()):
-
-
-
-
-
-
             split = _split_attr_key(key)
-
-
-
-
-
-
             if not split:
-
-
-
-
-
-
                 continue
-
-
-
-
-
-
             prefix, suffix = split
-
-
-
-
-
-
             raw_value = row.pop(key, None)
-
-
-
-
-
-
             if has_positive_value(raw_value):
-
-
-
-
-
-
-                row[prefix] = _merge_distinct_values(row.get(prefix), suffix)
-
-
-
-
-
-
+                existing = row.get(prefix)
+                if (existing is not None
+                        and _BARE_POSITIVE_MARKER_RE.match(str(existing).strip())
+                        and not _BARE_POSITIVE_MARKER_RE.match(str(suffix).strip())):
+                    row[prefix] = suffix
+                else:
+                    row[prefix] = _merge_distinct_values(existing, suffix)
     return rows
 
 

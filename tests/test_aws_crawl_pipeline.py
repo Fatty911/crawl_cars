@@ -1852,6 +1852,65 @@ class FollowRefAndSemiMonthlyTests(unittest.TestCase):
             self.assertEqual(len(saved), 3)
             self.assertTrue(all(r["车系"] == "S1" for r in saved))
 
+    def test_yiche_collector_skips_single_series_failure_and_raises_only_when_empty(self):
+        from scripts import collect_aws_yiche as collect_yc
+
+        urls = [
+            "https://car.yiche.com/s1/peizhi/",
+            "https://car.yiche.com/s2/peizhi/",
+            "https://car.yiche.com/s3/peizhi/",
+        ]
+        manifest_payload = {
+            urls[0]: {"serial_id": "101", "series": "S1", "brand": "B1"},
+            urls[1]: {"serial_id": "102", "series": "S2", "brand": "B2"},
+            urls[2]: {"serial_id": "103", "series": "S3", "brand": "B3"},
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "yc-partial"
+            manifest = Path(tmp) / "targets.json"
+            manifest.write_text(json.dumps(manifest_payload), encoding="utf-8")
+
+            def partial_run(cmd, cwd=None, env=None, check=False):
+                self.assertFalse(check)
+                url = cmd[cmd.index("--url") + 1]
+                out = Path(cmd[cmd.index("--output") + 1])
+                ckpt = Path(cmd[cmd.index("--checkpoint") + 1])
+                if url == urls[1]:
+                    ckpt.write_text(json.dumps({"stop_reason": "no_real_rows"}), encoding="utf-8")
+                    return subprocess.CompletedProcess(cmd, 1)
+                idx = "S1" if url == urls[0] else "S3"
+                count = 4 if url == urls[0] else 3
+                out.write_text(json.dumps([{"车系": idx, "车型名称": f"M{i}"} for i in range(count)]), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            args = types.SimpleNamespace(
+                series=urls, target_manifest=manifest, discover=False,
+                resume_from=None, max_series=3, max_rows=40, runtime_seconds=240,
+            )
+            with patch.object(collect_yc.subprocess, "run", side_effect=partial_run):
+                collect_yc.collect(args, out_dir)
+            saved = json.loads((out_dir / collect_yc.SOURCE).read_text(encoding="utf-8"))
+            self.assertEqual(len(saved), 7)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "yc-all-fail"
+            manifest = Path(tmp) / "targets.json"
+            manifest.write_text(json.dumps(manifest_payload), encoding="utf-8")
+
+            def fail_all_run(cmd, cwd=None, env=None, check=False):
+                ckpt = Path(cmd[cmd.index("--checkpoint") + 1])
+                ckpt.write_text(json.dumps({"stop_reason": "no_real_rows"}), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 1)
+
+            args = types.SimpleNamespace(
+                series=urls, target_manifest=manifest, discover=False,
+                resume_from=None, max_series=3, max_rows=40, runtime_seconds=240,
+            )
+            with patch.object(collect_yc.subprocess, "run", side_effect=fail_all_run):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    collect_yc.collect(args, out_dir)
+
 
 if __name__ == "__main__":
     unittest.main()

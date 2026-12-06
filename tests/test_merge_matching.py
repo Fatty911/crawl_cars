@@ -1020,3 +1020,8 @@ def test_yiche_preserves_range_number_and_splits_drive_suffix():
     rows = merge_rows([], [dcd], [yi])
     assert len(rows) == 1
     assert rows[0]["数据来源"] == "懂车帝+易车"
+
+
+def test_attribute_normalization_replaces_bare_dot_with_concrete_sublist_value():
+    rows = [{"前轮胎": "●", "前轮胎 - 245/50 R20": "●"}]
+    assert merge_data.normalize_attribute_keys(rows) == [{"前轮胎": "245/50 R20"}]

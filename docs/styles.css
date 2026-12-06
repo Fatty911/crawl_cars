@@ -326,14 +326,15 @@ table {
 
 th,
 td {
-  max-width: 280px;
-  min-width: 132px;
-  padding: 8px 10px;
+  max-width: 240px;
+  min-width: 52px;
+  padding: 5px 6px;
   border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
   text-align: left;
   vertical-align: top;
   font-size: 13px;
+  line-height: 1.3;
 }
 
 th:first-child,
@@ -341,7 +342,7 @@ td:first-child {
   position: sticky;
   left: 0;
   z-index: 5;
-  min-width: 178px;
+  min-width: 68px;
   background: inherit;
 }
 
@@ -349,38 +350,38 @@ th.col-compact-brand,
 td.col-compact-brand,
 th.col-compact-brand:first-child,
 td.col-compact-brand:first-child {
-  min-width: 78px;
-  max-width: 112px;
-  padding: 6px 8px;
+  min-width: 56px;
+  max-width: 96px;
+  padding: 5px 6px;
 }
 
 th.col-compact-series,
 td.col-compact-series,
 th.col-compact-series:first-child,
 td.col-compact-series:first-child {
-  min-width: 96px;
-  max-width: 152px;
-  padding: 6px 8px;
+  min-width: 74px;
+  max-width: 132px;
+  padding: 5px 6px;
 }
 
 th.col-compact-range,
 td.col-compact-range,
 th.col-compact-range:first-child,
 td.col-compact-range:first-child {
-  min-width: 76px;
-  max-width: 108px;
-  padding: 6px 7px;
+  min-width: 58px;
+  max-width: 98px;
+  padding: 5px 6px;
 }
 
 .col-compact-range .sort-button,
 .col-compact-brand .sort-button,
 .col-compact-series .sort-button {
-  gap: 4px;
+  gap: 3px;
 }
 
 .col-compact-brand .filter-input,
 .col-compact-series .filter-input {
-  padding: 0 6px;
+  padding: 0 5px;
 }
 
 .col-compact-range .table-filter-range {
@@ -391,8 +392,8 @@ td.col-compact-range:first-child {
 .col-compact-range .table-filter-range > input {
   width: 100%;
   flex: 0 0 auto;
-  height: 24px;
-  padding: 0 5px;
+  height: 22px;
+  padding: 0 4px;
   font-size: 11px;
 }
 
@@ -406,7 +407,7 @@ thead th {
 }
 
 thead tr.filter-row th {
-  padding: 6px;
+  padding: 4px 5px;
   background: #f8fbfc;
 }
 
@@ -427,13 +428,23 @@ tbody tr:hover td {
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  gap: 8px;
+  gap: 3px;
   padding: 0;
   border: 0;
   background: transparent;
   color: inherit;
   text-align: left;
   font-weight: 750;
+  white-space: normal;
+  line-height: 1.2;
+}
+
+.col-header-text {
+  display: inline-block;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
 }
 
 .table-filter-range { display: flex; gap: 4px; }
@@ -443,13 +454,14 @@ tbody tr:hover td {
 
 .filter-input {
   width: 100%;
-  height: 30px;
-  padding: 0 8px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 5px;
   border: 1px solid var(--border);
   border-radius: 6px;
   outline: 0;
   background: var(--surface);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .empty-state {
@@ -798,8 +810,10 @@ tbody tr:hover td {
 .center-range-label { border: 1px solid var(--border); border-radius: 999px; padding: 7px 10px; background: var(--surface-soft); display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .center-range-inputs { display: inline-flex; gap: 4px; align-items: center; }
 .center-range-inputs input { width: 70px; border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font-size: 13px; background: var(--surface); }
-.selected-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.selected-tags-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.selected-tags { display: flex; flex-wrap: wrap; gap: 8px; flex: 1 1 auto; }
 .selected-tags span { padding: 6px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-strong); font-size: 12px; font-weight: 700; }
+.apply-refresh-btn { flex: 0 0 auto; white-space: nowrap; }
 .card-list { display: grid; grid-template-columns: 1fr; gap: 12px; }
 .card-list article { margin: 0; box-shadow: none; }
 .card-list h3 { margin: 0 0 8px; font-size: 17px; }
