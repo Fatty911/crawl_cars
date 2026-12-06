@@ -1823,6 +1823,8 @@ class FollowRefAndSemiMonthlyTests(unittest.TestCase):
 
             def fake_run(cmd, cwd=None, env=None, check=False):
                 url = cmd[cmd.index("--url") + 1]
+                tm = Path(cmd[cmd.index("--target-manifest") + 1])
+                self.assertEqual(set(json.loads(tm.read_text(encoding="utf-8"))), {url})
                 out = Path(cmd[cmd.index("--output") + 1])
                 invoked.append(url)
                 if url == urls[0]:

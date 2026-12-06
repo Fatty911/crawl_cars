@@ -94,11 +94,11 @@ def collect(args, output: Path) -> None:
                     "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA"):
             env.pop(key, None)
         if args.max_rows and not args.discover and not args.resume_from and len(args.series) > 1:
-            targets_arg = []
+            manifest_entries = json.loads(manifest_bytes) if manifest_bytes is not None else None
+            fallback_targets = None
             if manifest_bytes is not None:
-                targets = attempt / "targets.json"
-                targets.write_bytes(manifest_bytes)
-                targets_arg = ["--target-manifest", str(targets)]
+                fallback_targets = attempt / "targets.json"
+                fallback_targets.write_bytes(manifest_bytes)
             deadline = time.monotonic() + max(30, args.runtime_seconds - 20)
             series_urls = args.series[:args.max_series] if args.max_series else args.series
             collected_rows = []
@@ -106,6 +106,13 @@ def collect(args, output: Path) -> None:
                 remaining_time = int(deadline - time.monotonic())
                 if collected_rows and remaining_time < 20:
                     break
+                targets_arg = []
+                if isinstance(manifest_entries, dict) and url in manifest_entries:
+                    item_targets = attempt / f"targets-{idx}.json"
+                    write_json(item_targets, {url: manifest_entries[url]})
+                    targets_arg = ["--target-manifest", str(item_targets)]
+                elif fallback_targets is not None:
+                    targets_arg = ["--target-manifest", str(fallback_targets)]
                 item_pending = attempt / f"rows-{idx}.json"
                 item_argv = [
                     sys.executable, str(CRAWLER), "--url-file", "",
