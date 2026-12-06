@@ -434,6 +434,7 @@ function loadAppForTest() {
       syncTableHeaderOffsets: syncTableHeaderOffsets,
       renderColumnList: renderColumnList,
       renderFilters: renderFilters,
+      availableFieldFilterColumns: availableFieldFilterColumns,
       renderCenterFilters: renderCenterFilters,
       columnPath: columnPath,
       conditionTagLabel: conditionTagLabel,
@@ -2375,7 +2376,10 @@ test("all table headers, column chooser and field filters share category/section
   assert.deepEqual(header[2].children.map(c=>c.children[0].children[0].textContent), tableCols);
   assert.ok(tableCols.indexOf("能源类型") < tableCols.indexOf("6万公里保养总成本预估"));
   const options=descendants(elements.get("fieldSelect")).filter(e=>e.tagName==="OPTION");
-  assert.deepEqual(options.map(e=>e.value),Array.from(hooks.state.columns));
+  const expectedFieldOptions = Array.from(hooks.availableFieldFilterColumns());
+  assert.deepEqual(options.map(e=>e.value), expectedFieldOptions);
+  assert.equal(expectedFieldOptions.includes("能源类型"), false);
+  assert.equal(expectedFieldOptions.includes("官方指导价"), false);
   const checkboxes=descendants(elements.get("columnList")).filter(e=>e.tagName==="INPUT");
   assert.deepEqual(checkboxes.map(e=>e.dataset.column),Array.from(hooks.state.columns));
   const cells=elements.get("tableBody").children[0].children;
@@ -4178,4 +4182,169 @@ test("compact table sizes columns tightly, clusters non-boolean filters upfront,
     assert.ok(th.style.width && th.style.width.endsWith("px"));
     assert.equal(bodyCells[i].style.width, th.style.width);
   });
+});
+
+test("consolidates fuel, depleted-fuel, and combined-range columns by cycle without losing semantic distinctions", () => {
+  const { hooks } = loadAppForTest();
+  hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  hooks.initializeRows([
+    Object.assign(row("易车", 2026, "插混样本"), {
+      "能源类型": "插电式混合动力",
+      "CLTC综合续航(km)": "1400",
+      "WLTC综合续航(km)": "1300",
+      "综合续航里程(km)工信部": "1350",
+      "NEDC综合续航(km)": "1450",
+      "WLTC综合油耗(L/100km)": "7.9",
+      "NEDC综合油耗(L/100km)": "6.7",
+      "CLTC综合油耗(L/100km)": "0.68",
+      "油耗(L/100km)": "7.9",
+      "官方油耗(L)": "7.90",
+      "油电综合燃料消耗量(L/100km)": "1.55",
+      "实测油耗(L/100km)": "7.1",
+      "官方百公里综合醇耗(L/100km)WLTC": "7.44",
+      "最低荷电状态燃料消耗量(L/100km)WLTC": "5.3",
+      "最低荷电状态燃料消耗量(L/100km)工信部": "5.6",
+      "最低荷电状态燃料消耗量(L/100km)CLTC": "4.9",
+      "最低荷电状态燃料消耗量(L/100km)NEDC": "3.8",
+      "实测最低荷电状态油耗(L/100km)": "4.1",
+      "百公里耗电量(kWh/100km)": "13.5",
+      "电能当量燃料消耗量(L/100km)": "1.57",
+      "实测平均电耗(kWh/100km)": "14.58"
+    })
+  ]);
+  const r = hooks.state.rows[0];
+  assert.equal(r["综合续航(km)"], "CLTC:1400 · WLTC:1300 · 工信部:1350 · NEDC:1450");
+  assert.equal(r["综合油耗(L/100km)"], "WLTC:7.9 · NEDC:6.7 · CLTC:0.68");
+  assert.equal(r["最低荷电状态油耗(L/100km)"], "WLTC:5.3 · 工信部:5.6 · CLTC:4.9 · NEDC:3.8");
+  assert.equal(r["油电综合燃料消耗量(L/100km)"], "1.55");
+  assert.equal(r["电能当量燃料消耗量(L/100km)"], "1.57");
+  assert.equal(hooks.state.columns.includes("官方百公里综合醇耗(L/100km)WLTC"), false);
+  for (const oldCol of ["CLTC综合续航(km)", "WLTC综合续航(km)", "WLTC综合油耗(L/100km)", "最低荷电状态燃料消耗量(L/100km)WLTC", "油耗(L/100km)"]) {
+    assert.equal(hooks.state.columns.includes(oldCol), false);
+  }
+  assert.equal(hooks.columnPath("综合续航(km)").id, "power/range");
+  assert.equal(hooks.columnPath("综合油耗(L/100km)").id, "power/range");
+  assert.equal(hooks.columnPath("最低荷电状态油耗(L/100km)").id, "power/range");
+});
+
+test("merges 辅助驾驶路段 into 导航辅助驾驶 while preserving strict city_navigation evidence", () => {
+  const { hooks } = loadAppForTest();
+  const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  hooks.state.config = cfg;
+  const cityCond = cfg.conditions.find((c) => c.id === "city_navigation");
+
+  hooks.initializeRows([
+    Object.assign(row("懂车帝", 2026, "未标注城市路段"), { "辅助驾驶路段": "城市路段 / 高速路段" }),
+    Object.assign(row("懂车帝", 2026, "实心城市路段"), { "辅助驾驶路段": "●城市路段 / 高速路段" }),
+    Object.assign(row("易车", 2026, "双列已有高快城市"), { "导航辅助驾驶": "高快领航|城市领航", "辅助驾驶路段": "城市路段 / 高速路段" }),
+    Object.assign(row("易车", 2026, "专有与路段冲突"), { "NOA城市领航": "●", "辅助驾驶路段": "易车:○城市路段 / ●高速路段" })
+  ]);
+  const rows = hooks.state.rows;
+  assert.equal(hooks.state.columns.includes("辅助驾驶路段"), false);
+  assert.equal(hooks.conditionMatches(rows[0], cityCond), false);
+  assert.equal(hooks.conditionMatches(rows[1], cityCond), true);
+  assert.equal(rows[2]["导航辅助驾驶"], "高快领航|城市领航");
+  assert.equal(hooks.conditionMatches(rows[2], cityCond), true);
+  assert.equal(hooks.conditionMatches(rows[3], cityCond), false);
+});
+
+test("full hierarchy audit fixes frunk, engine, radar, climate, suspension and preserves front_seat_flat default false", () => {
+  const { hooks } = loadAppForTest();
+  const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  hooks.state.config = config;
+  const h = config.columnHierarchy;
+
+  assert.equal(h["前备厢容积(L)"], undefined);
+  assert.deepEqual(h["电动前备厢"], ["电动前备厢位置记忆", "感应前备厢"]);
+  assert.ok(h["发动机"].includes("发动机型号") && h["发动机"].includes("压缩比"));
+  assert.equal(h["发动机型号"], undefined);
+  assert.deepEqual(h["超声波雷达"], ["超声波雷达数量(个)"]);
+  assert.equal(h["超声波雷达数量(个)"], undefined);
+  assert.deepEqual(h["毫米波雷达"], ["毫米波雷达数量(个)", "前方最大探测距离(m)"]);
+  assert.equal(h["毫米波雷达数量(个)"], undefined);
+  assert.ok(h["空调控制方式"].includes("第三排空调"));
+  assert.equal(h["第二排空调"], undefined);
+  assert.ok(h["可变悬架功能"].includes("800V全主动悬架"));
+  assert.equal(h["魔毯智能悬架"], undefined);
+  assert.equal(h["车内PM2.5过滤装置"], undefined);
+  assert.equal(h["转向类型"], undefined);
+  assert.deepEqual(h["百公里耗电量(kWh/100km)"], ["实测平均电耗(kWh/100km)"]);
+  assert.deepEqual(h["导航辅助驾驶"], ["高速辅助驾驶"]);
+  assert.deepEqual(h["高速辅助驾驶"], ["NOA城市领航"]);
+
+  const flatCond = config.conditions.find((c) => c.id === "front_seat_flat");
+  assert.equal(flatCond.defaultEnabled, false);
+  assert.equal(flatCond.type, "pagesEquipment");
+
+  hooks.initializeRows([
+    Object.assign(row("懂车帝", 2026, "支持放平"), { "前排座椅放平": "标配" }),
+    Object.assign(row("懂车帝", 2026, "选装放平"), { "前排座椅放平": "○" }),
+    Object.assign(row("懂车帝", 2026, "未配备放平"), {})
+  ]);
+  assert.equal(Boolean(hooks.state.featureFilters.front_seat_flat), false);
+  assert.equal(hooks.state.visibleColumns.has("前排座椅放平"), false);
+  hooks.state.saleScope = "all";
+  hooks.state.rangeFilters = {};
+  hooks.state.featureFilters = {};
+  assert.equal(hooks.getFilteredRows().length, 3);
+  hooks.state.featureFilters.front_seat_flat = true;
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["支持放平"]);
+});
+
+test("field filter supports not_contains, multiple conditions, clear all, and excludes core and active columns from fieldSelect", () => {
+  const { hooks, elements } = loadAppForTest();
+  hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  hooks.initializeRows([
+    Object.assign(row("易车", 2026, "A车"), { "品牌": "品牌A", "能源类型": "纯电动", "外观颜色": "极夜黑", "车身结构": "三厢车" }),
+    Object.assign(row("易车", 2026, "B车"), { "品牌": "品牌B", "能源类型": "纯电动", "外观颜色": "珍珠白", "车身结构": "两厢车" }),
+    Object.assign(row("易车", 2026, "C车"), { "品牌": "品牌C", "能源类型": "纯电动", "外观颜色": "珍珠白", "车身结构": "SUV" })
+  ]);
+  hooks.state.saleScope = "all";
+  hooks.state.rangeFilters = {};
+  hooks.state.featureFilters = {};
+  hooks.renderEverything();
+
+  const optionValues = () => descendants(elements.get("fieldSelect"))
+    .filter((n) => n.tagName === "OPTION").map((n) => n.value);
+
+  // Core condition fields never appear in fieldSelect
+  assert.equal(optionValues().includes("能源类型"), false);
+  assert.equal(optionValues().includes("官方指导价"), false);
+  assert.equal(optionValues().includes("外观颜色"), true);
+  assert.equal(optionValues().includes("车身结构"), true);
+
+  // Add first condition: 外观颜色 不包含 黑 -> matches B车 & C车, and removes 外观颜色 from fieldSelect
+  elements.get("fieldSelect").value = "外观颜色";
+  elements.get("fieldSelect").dispatch("change");
+  elements.get("fieldOperator").value = "not_contains";
+  elements.get("fieldValue").value = "黑";
+  elements.get("applyFieldFilter").dispatch("click");
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]).sort(), ["B车", "C车"]);
+  assert.equal(optionValues().includes("外观颜色"), false);
+  const chips = descendants(elements.get("activeFilters")).filter((n) => n.className === "filter-chip");
+  assert.equal(chips.length, 1);
+  assert.ok(chips[0].textContent.includes("外观颜色 不包含 黑"));
+
+  // Add second condition: 车身结构 包含 SUV -> matches C车
+  elements.get("fieldSelect").value = "车身结构";
+  elements.get("fieldSelect").dispatch("change");
+  elements.get("fieldOperator").value = "contains";
+  elements.get("fieldValue").value = "SUV";
+  elements.get("applyFieldFilter").dispatch("click");
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["C车"]);
+  assert.equal(optionValues().includes("车身结构"), false);
+  assert.equal(elements.get("clearFieldFilters").hidden, false);
+
+  // Remove first chip -> 外观颜色 returns to fieldSelect
+  const closeButtons = descendants(elements.get("activeFilters")).filter((n) => n.tagName === "BUTTON");
+  const colorClose = closeButtons.find((btn) => btn.dataset.column === "外观颜色");
+  elements.get("activeFilters").dispatch("click", { target: colorClose });
+  assert.equal(optionValues().includes("外观颜色"), true);
+  assert.equal(optionValues().includes("车身结构"), false);
+
+  // Clear all custom filters -> restores all non-core columns to fieldSelect
+  elements.get("clearFieldFilters").dispatch("click");
+  assert.equal(optionValues().includes("车身结构"), true);
+  assert.equal(hooks.getFilteredRows().length, 3);
+  assert.equal(elements.get("clearFieldFilters").hidden, true);
 });

@@ -186,6 +186,7 @@
                 <select id="fieldSelect"></select>
                 <select id="fieldOperator" aria-label="筛选方式">
                   <option value="contains">包含</option>
+                  <option value="not_contains">不包含</option>
                   <option value="gte">≥</option>
                   <option value="lte">≤</option>
                   <option value="equals">=</option>
@@ -194,8 +195,9 @@
                 <input id="fieldMin" type="number" step="any" inputmode="decimal" aria-label="最小值" placeholder="最小值" hidden>
                 <input id="fieldMax" type="number" step="any" inputmode="decimal" aria-label="最大值" placeholder="最大值" hidden>
                 <div class="field-actions">
-                  <button id="applyFieldFilter" type="button">应用</button>
+                  <button id="applyFieldFilter" type="button">添加条件</button>
                   <button id="applyObservedFieldFilter" type="button">有有效值</button>
+                  <button id="clearFieldFilters" type="button" class="link-button" hidden>清空筛选</button>
                 </div>
               </div>
               <div class="active-filters" id="activeFilters"></div>
