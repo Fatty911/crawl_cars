@@ -4078,6 +4078,34 @@ test("range filters update results on every repeated toggle and applyFilterRefre
   elements.get("centerConditionList").dispatch("input", { target: maxInput });
   assert.equal(cb.checked, true);
   assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["小半径"]);
+
+  // Real browser DOM uses HTMLCollection (array-like without .forEach) on node.children
+  function asHtmlCollection(arr) {
+    const col = { length: arr.length, [Symbol.iterator]: () => arr[Symbol.iterator]() };
+    arr.forEach((item, idx) => { col[idx] = item; });
+    return col;
+  }
+  const origChildren = new Map();
+  descendants(elements.get("centerConditionList")).forEach((node) => {
+    origChildren.set(node, node.children);
+    node.children = asHtmlCollection(node.children || []);
+  });
+  cb.checked = false;
+  elements.get("centerConditionList").dispatch("change", { target: cb });
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["小半径", "大半径"]);
+  cb.checked = true;
+  elements.get("centerConditionList").dispatch("change", { target: cb });
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["小半径"]);
+  maxInput.value = "5.3";
+  elements.get("centerConditionList").dispatch("input", { target: maxInput });
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["小半径"]);
+  cb.checked = false;
+  elements.get("applyFilterRefresh").dispatch("click");
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["小半径", "大半径"]);
+  cb.checked = true;
+  elements.get("applyFilterRefresh").dispatch("click");
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["小半径"]);
+  origChildren.forEach((arr, node) => { node.children = arr; });
 });
 
 test("compact table sizes columns tightly, clusters non-boolean filters upfront, and recovers tire/concrete specs", () => {
