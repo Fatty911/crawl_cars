@@ -158,7 +158,8 @@ def validate_plan(path, repo=ROOT):
     for source, entry in targets.items():
         limit = entry.get("row_limit", 30)
         runtime = entry.get("runtime_seconds", 240)
-        if type(limit) is not int or not 0 <= limit <= 30 or type(runtime) is not int or not 60 <= runtime <= 3600:
+        max_limit = 30 if mode == "debug" else 120
+        if type(limit) is not int or not 0 <= limit <= max_limit or type(runtime) is not int or not 60 <= runtime <= 3600:
             raise PipelineError("invalid collection cap")
         caps.append(limit)
         ranking = entry.get("priority")
@@ -430,6 +431,7 @@ def validate_schedule(schedule):
     allowed = {
         "cadence", "timezone_offset_hours", "window_start", "window_end",
         "start_days", "jitter_day_max", "start_time", "start_jitter_minutes",
+        "backfill_until", "backfill_cooldown_minutes",
     }
     if not isinstance(schedule, dict) or not schedule.keys() <= allowed or schedule.get("cadence") != "semi_monthly":
         raise PipelineError("invalid crawl schedule configuration")
@@ -453,6 +455,17 @@ def validate_schedule(schedule):
     minute_jitter = schedule.get("start_jitter_minutes", 45)
     if type(minute_jitter) is not int or not 0 <= minute_jitter <= 180:
         raise PipelineError("invalid schedule minute jitter")
+    backfill_until = schedule.get("backfill_until")
+    if backfill_until is not None:
+        if not isinstance(backfill_until, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", backfill_until):
+            raise PipelineError("invalid backfill_until date format")
+        try:
+            datetime.strptime(backfill_until, "%Y-%m-%d")
+        except ValueError as error:
+            raise PipelineError("invalid backfill_until calendar date") from error
+    cooldown = schedule.get("backfill_cooldown_minutes")
+    if cooldown is not None and (type(cooldown) is not int or not 15 <= cooldown <= 720):
+        raise PipelineError("invalid backfill cooldown minutes")
 
 
 def _schedule_context(schedule, now_utc):
@@ -467,12 +480,15 @@ def _schedule_context(schedule, now_utc):
         base_day = d1
     ws = _parse_hhmm(schedule.get("window_start", "08:00"))
     we = _parse_hhmm(schedule.get("window_end", "23:00"))
+    backfill_until = schedule.get("backfill_until")
+    backfill_active = bool(backfill_until and now_local.strftime("%Y-%m-%d") <= backfill_until)
     return {
         "now_local": now_local,
         "cycle": cycle,
         "period": now_local.strftime("%Y%m%d"),
         "base_day": base_day,
         "in_window": ws <= (now_local.hour, now_local.minute) < we,
+        "backfill_active": backfill_active,
     }
 
 
@@ -499,6 +515,47 @@ def _ensure_cycle_start(directory, schedule, ctx):
     record[ctx["cycle"]] = start_dt.isoformat()
     atomic_json(schedule_path, record)
     return start_dt
+
+
+def _ensure_backfill_cooldown_and_cycle(directory, schedule, ctx, prior_state):
+    schedule_path = directory / "schedule.json"
+    record = private_json(schedule_path) if schedule_path.exists() else {}
+    if not isinstance(record, dict):
+        raise PipelineError("schedule state file is invalid")
+    if prior_state.get("complete") and str(prior_state.get("cycle", "")).startswith("BF-"):
+        prior_tag = prior_state.get("tag")
+        if record.get("backfill_after_tag") != prior_tag:
+            completed_raw = prior_state.get("completed_at")
+            base_dt = ctx["now_local"]
+            if isinstance(completed_raw, str):
+                try:
+                    parsed_done = datetime.fromisoformat(completed_raw)
+                    if parsed_done.tzinfo is not None:
+                        base_dt = parsed_done.astimezone(ctx["now_local"].tzinfo)
+                except ValueError:
+                    pass
+            cooldown_mins = schedule.get("backfill_cooldown_minutes", 45)
+            jitter = secrets.randbelow(16)
+            next_at = base_dt + timedelta(minutes=cooldown_mins + jitter)
+            record["backfill_after_tag"] = prior_tag
+            record["backfill_next_at"] = next_at.isoformat()
+            atomic_json(schedule_path, record)
+        else:
+            try:
+                next_at = datetime.fromisoformat(record["backfill_next_at"])
+            except (KeyError, TypeError, ValueError) as error:
+                raise PipelineError("schedule backfill timestamp is invalid") from error
+            if next_at.tzinfo is None:
+                next_at = next_at.replace(tzinfo=ctx["now_local"].tzinfo)
+            else:
+                next_at = next_at.astimezone(ctx["now_local"].tzinfo)
+        if ctx["now_local"] < next_at:
+            return None, {"status": "WAITING_FOR_BACKFILL_COOLDOWN", "cycle": prior_state.get("cycle"), "next_at": next_at.isoformat()}
+    seq_key = f"bf_seq_{ctx['period']}"
+    seq = int(record.get(seq_key, 0)) + 1
+    record[seq_key] = seq
+    atomic_json(schedule_path, record)
+    return f"BF-{ctx['period']}-{seq:02d}", None
 
 
 def advance_processing(state, plan, actions, save, get_page=page_get):
@@ -601,6 +658,7 @@ def advance_processing(state, plan, actions, save, get_page=page_get):
                     pages_health_sha256=hashlib.sha256(health).hexdigest(), verified_data_assets=assets,
                     run_attempt=run.get("run_attempt"))
     if not native_followup:
+        state["completed_at"] = datetime.now(timezone.utc).isoformat()
         state["complete"] = True
     save()
 
@@ -1062,7 +1120,8 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
         history = private_json(history_path) if history_path.exists() else {}
         if state.get("complete"):
             history = finalize_priority_history(state, directory, history_path, history)
-        already_done = (state.get("complete") and (state.get("cycle") == cycle if cycle is not None else state.get("period") == today))
+        backfill_active = bool(ctx is not None and ctx["backfill_active"])
+        already_done = (not backfill_active and state.get("complete") and (state.get("cycle") == cycle if cycle is not None else state.get("period") == today))
         if already_done:
             atomic_json(directory / "cursor.json", {"tag": state["tag"], "run_id": state["dispatch"]["run_id"],
                         "producer_commit": plan["producer_commit"], "raw_manifest_sha256": state["raw_manifest_sha256"]})
@@ -1075,9 +1134,14 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
             if schedule is not None:
                 if not ctx["in_window"]:
                     return {"status": "OUTSIDE_CRAWL_WINDOW", "cycle": cycle, "local_time": ctx["now_local"].isoformat()}
-                scheduled_start = _ensure_cycle_start(directory, schedule, ctx)
-                if ctx["now_local"] < scheduled_start:
-                    return {"status": "WAITING_FOR_CYCLE_START", "cycle": cycle, "scheduled_start": scheduled_start.isoformat()}
+                if ctx["backfill_active"]:
+                    cycle, wait_result = _ensure_backfill_cooldown_and_cycle(directory, schedule, ctx, state)
+                    if wait_result is not None:
+                        return wait_result
+                else:
+                    scheduled_start = _ensure_cycle_start(directory, schedule, ctx)
+                    if ctx["now_local"] < scheduled_start:
+                        return {"status": "WAITING_FOR_CYCLE_START", "cycle": cycle, "scheduled_start": scheduled_start.isoformat()}
             if state.get("complete"):
                 atomic_json(directory / (state["tag"] + ".receipt.json"), state)
             refresh_priority_rankings(plan, directory, today, repo)
@@ -1179,6 +1243,7 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
             api = platforms.Api(platforms.CNB, tokens.get("cnb_build", tokens["cnb"]))
             advance_cnb_acceptance(state, cnb, plan["producer_commit"], api, save)
         advance_public_page_mirrors(state, plan["processing"].get("page_mirrors", []), plan["producer_commit"], save)
+        state["completed_at"] = datetime.now(timezone.utc).isoformat()
         state["complete"] = True
         save()
         finalize_priority_history(state, directory, history_path, history)

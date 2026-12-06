@@ -29,14 +29,19 @@ test("display columns render grouped by category without series coverage sort or
 test("rare and common surround-view fields share a category without losing source values", () => {
   const { hooks } = loadAppForTest();
   hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
-  const row = {"180°透明底盘":"○", "透明底盘/540°影像":"●"};
+  const row = {"180°透明底盘":"○", "透明底盘/540°影像":"●", "透明底盘_540度影像":"支持"};
   for (const column of Object.keys(row)) {
     assert.equal(hooks.columnPath(column).minor, "全景影像与底盘透视");
   }
   const source = {...row, ["180°透明底盘系统"]: "汽车之家:○ 3000元|易车:不支持", ["底盘透视"]: "懂车帝:●"};
   const [normalized] = hooks.normalizeRowColumns([source]);
-  assert.equal(normalized["底盘透视"], "懂车帝:●|○|汽车之家:○ 3000元|易车:不支持");
-  assert.equal(normalized["透明底盘/540°影像"], "●");
+  assert.ok(normalized["底盘透视"].includes("懂车帝:●"));
+  assert.ok(normalized["底盘透视"].includes("支持"));
+  assert.ok(normalized["底盘透视"].includes("○"));
+  assert.ok(normalized["底盘透视"].includes("汽车之家:○ 3000元"));
+  assert.ok(normalized["底盘透视"].includes("易车:不支持"));
+  assert.equal(normalized["透明底盘/540°影像"], undefined);
+  assert.equal(normalized["透明底盘_540度影像"], undefined);
   assert.equal(normalized["180°透明底盘"], undefined);
   assert.equal(normalized["180°透明底盘系统"], undefined);
   assert.equal(source["180°透明底盘"], "○");
@@ -1654,13 +1659,15 @@ test("Pages enables the ten distinct core filters by default and after reset", (
   assert.equal(centerItemsAfterReset.filter((item) => item.children[0] && item.children[0].children[0] && item.children[0].children[0].checked).length, 10);
 });
 
-test("Pages default visible columns include listing time and core feature columns", () => {
+test("Pages default visible columns include listing time and range/enum filter columns while excluding boolean filters", () => {
   const config = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "config", "filter_conditions.json"), "utf8"));
-  ["官方指导价", "上市时间", "NOA城市领航", "远程启动", "远程控制", "蓝牙/数字钥匙", "座椅记忆", "外后视镜记忆"].forEach((column) => {
+  ["能源类型", "官方指导价", "上市时间", "百公里加速(s)", "纯电续航(km)", "最高车速(km/h)", "长(mm)", "高(mm)", "整备质量(kg)", "最小转弯半径", "风阻系数(Cd)"].forEach((column) => {
     assert.ok(config.defaultVisibleColumns.includes(column), column);
   });
+  ["NOA城市领航", "远程启动", "远程控制", "蓝牙/数字钥匙", "座椅记忆", "外后视镜记忆", "热泵管理系统", "热泵空调"].forEach((column) => {
+    assert.ok(!config.defaultVisibleColumns.includes(column), column + " boolean filter should be excluded");
+  });
   assert.ok(config.defaultVisibleColumns.indexOf("官方指导价") < config.defaultVisibleColumns.indexOf("上市时间"));
-  assert.ok(config.defaultVisibleColumns.indexOf("上市时间") < config.defaultVisibleColumns.indexOf("NOA城市领航"));
 });
 
 
@@ -1673,6 +1680,8 @@ test("Pages range defaults keep acceleration at most 7, speed at least 180, and 
   assert.deepEqual(ranges.zero_to_hundred, { min: "0", max: "7" });
   assert.deepEqual(ranges.top_speed, { min: "180", max: "" });
   assert.deepEqual(ranges.ev_range, { min: "150", max: "" });
+  assert.deepEqual(ranges.turning_radius, { min: "", max: "5.5" });
+  assert.deepEqual(ranges.drag_coefficient, { min: "", max: "0.25" });
 
   const { hooks } = loadAppForTest();
   assert.deepEqual(JSON.parse(JSON.stringify(hooks.defaultRangeFilters)), {
@@ -1680,7 +1689,9 @@ test("Pages range defaults keep acceleration at most 7, speed at least 180, and 
     zero_to_hundred: { min: "0", max: "7" },
     top_speed: { min: "180", max: "" },
     ev_range: { min: "150", max: "" },
-    curb_weight: { min: "", max: "2000" }
+    curb_weight: { min: "", max: "2000" },
+    turning_radius: { min: "", max: "5.5" },
+    drag_coefficient: { min: "", max: "0.25" }
   });
 });
 
@@ -1949,6 +1960,8 @@ test("Pages restore-default semantics are schema-driven for range and energy con
     zero_to_hundred: { min: "0", max: "7" },
     ev_range: { min: "150", max: "" },
     top_speed: { min: "180", max: "" },
+    turning_radius: { min: "", max: "5.5" },
+    drag_coefficient: { min: "", max: "0.25" },
     vehicle_length: { min: "", max: "5000" },
     vehicle_height: { min: "", max: "1500" },
     curb_weight: { min: "", max: "2000" }
@@ -1971,6 +1984,7 @@ test("Pages first load renders and applies acceleration, speed, and EV range def
       "最高车速(km/h)": String(speed),
       "纯电续航(km)": String(range),
       "整备质量(kg)": String(weight),
+      "最小转弯半径": "5.2",
       "能源类型": "纯电动",
       "长x宽x高(mm)": "4900x1900x1450"
     });
@@ -3548,6 +3562,7 @@ test("curb_weight core condition defaults to <= 2000 kg and filters multi-source
       "百公里加速(s)": "5.5",
       "最高车速(km/h)": "200",
       "纯电续航(km)": "500",
+      "最小转弯半径": "5.2",
       "能源类型": "纯电动",
       "长x宽x高(mm)": "4800x1900x1450"
     });
@@ -3812,4 +3827,181 @@ test("catalog single-brand presence leaks and nit ghost units hide while columnH
   const childIdx = names.indexOf("高压平台(V)");
   const grandIdx = names.indexOf("高压快充");
   assert.equal(parentIdx !== -1 && childIdx === parentIdx + 1 && grandIdx === childIdx + 1, true);
+});
+
+test("deep columnHierarchy enforces logical necessity, consolidates synonyms, and aligns taxonomy sections", () => {
+  const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  const { hooks, elements } = loadAppForTest();
+  hooks.state.config = config;
+
+  // 1. Structural invariants across full columnAliases & columnHierarchy
+  const aliasKeys = new Set(Object.keys(config.columnAliases || {}));
+  const aliasSourceToCanon = new Map();
+  for (const [canon, sources] of Object.entries(config.columnAliases || {})) {
+    for (const src of sources) {
+      assert.equal(aliasKeys.has(src), false, `2-hop alias chain found for ${src}`);
+      assert.equal(aliasSourceToCanon.has(src), false, `Duplicate alias source ${src}`);
+      aliasSourceToCanon.set(src, canon);
+    }
+  }
+  const parentOf = new Map();
+  for (const [parent, children] of Object.entries(config.columnHierarchy || {})) {
+    assert.equal(aliasSourceToCanon.has(parent), false, `Hierarchy parent ${parent} is an alias source`);
+    const pp = hooks.columnPath(parent);
+    for (const child of children) {
+      assert.equal(aliasSourceToCanon.has(child), false, `Hierarchy child ${child} is an alias source`);
+      assert.equal(parentOf.has(child), false, `Duplicate hierarchy parent for ${child}`);
+      parentOf.set(child, parent);
+      const cp = hooks.columnPath(child);
+      assert.equal(pp.id, cp.id, `Cross-section hierarchy mismatch: ${parent} (${pp.id}) -> ${child} (${cp.id})`);
+    }
+  }
+  for (const node of parentOf.keys()) {
+    let cur = node;
+    const seen = new Set();
+    while (parentOf.has(cur)) {
+      assert.equal(seen.has(cur), false, `Cycle detected at ${cur}`);
+      seen.add(cur);
+      cur = parentOf.get(cur);
+    }
+  }
+
+  // 2. Logical ADAS & NOA rules + merged parking/surround-view/lane-keeping
+  assert.equal(aliasSourceToCanon.get("车道保持(LKAS)"), "车道保持辅助系统");
+  assert.equal(aliasSourceToCanon.get("自动泊车入位"), "自动泊车");
+  assert.equal(aliasSourceToCanon.get("辅助泊车入位"), "自动泊车");
+  assert.equal(aliasSourceToCanon.get("透明底盘/540°影像"), "底盘透视");
+  assert.equal(aliasSourceToCanon.get("透明底盘_540度影像"), "底盘透视");
+  assert.equal(parentOf.get("车道居中保持"), "车道保持辅助系统");
+  assert.equal(parentOf.get("NOA城市领航"), "高速辅助驾驶");
+  assert.deepEqual(config.columnHierarchy["NOA城市领航"] || [], []);
+  for (const prereq of ["高速辅助驾驶", "自动变道辅助", "匝道自动驶出/入", "窄路辅助", "亚米级高精定位系统"]) {
+    assert.notEqual(parentOf.get(prereq), "NOA城市领航", `${prereq} must not be under NOA城市领航`);
+  }
+
+  // 3. Reassigned major/minor taxonomy placements
+  assert.equal(hooks.columnPath("轮圈材质").major, "底盘与操控");
+  assert.equal(hooks.columnPath("双色车身").major, "外部/防盗");
+  assert.equal(hooks.columnPath("电动吸合车门").major, "外部/防盗");
+  assert.equal(hooks.columnPath("信号灯识别").id, "assist/navigation");
+  assert.equal(hooks.columnPath("电驱系统质保").id, "basic/ownership");
+  assert.equal(hooks.columnPath("电控系统质保").id, "basic/ownership");
+  assert.equal(hooks.columnPath("零整比来源明细").id, "basic/ownership");
+  assert.equal(hooks.columnPath("车载空气净化器").id, "interior/climate");
+  assert.equal(hooks.columnPath("车载冰箱功能").id, "interior/convenience");
+  assert.equal(hooks.columnPath("外后视镜记忆").id, "glass/mirrors");
+  assert.equal(hooks.columnPath("电子外后视镜显示屏").id, "glass/mirrors");
+
+  // 4. End-to-end rendering of 车道保持辅助系统 -> 车道居中保持 and 自动泊车 -> 遥控泊车 -> 遥控移动车辆
+  const sampleRows = [
+    ...Array.from({ length: 2 }, (_, i) => ({
+      ...row("汽车之家", 2026, `样本A${i}`),
+      "品牌": `品牌${i + 1}`,
+      "车系": `车系${i + 1}`,
+      "车道保持(LKAS)": "●",
+      "车道居中保持": "●",
+      "自动泊车入位": "●",
+      "遥控泊车": "●",
+      "遥控移动车辆": "●",
+      "高速辅助驾驶": "●",
+      "NOA城市领航": "●"
+    })),
+    {
+      ...row("懂车帝", 2026, "样本B"),
+      "品牌": "品牌3",
+      "车系": "车系3",
+      "辅助泊车入位": "标配"
+    }
+  ];
+  hooks.initializeRows(sampleRows);
+  hooks.renderColumnList();
+  const labels = [];
+  (function walk(n) {
+    if (!n) { return; }
+    if (n.tagName === "LABEL") { labels.push(n); }
+    (n.children || []).forEach(walk);
+  }(elements.get("columnList")));
+  const labelMap = new Map(labels.map((lbl) => [lbl.children[1].textContent, lbl]));
+  assert.equal(labelMap.get("车道居中保持").dataset.hierarchyDepth, "1");
+  assert.equal(labelMap.get("NOA城市领航").dataset.hierarchyDepth, "1");
+  assert.equal(labelMap.get("遥控泊车").dataset.hierarchyDepth, "1");
+  assert.equal(labelMap.get("遥控移动车辆").dataset.hierarchyDepth, "2");
+  assert.equal(labelMap.has("车道保持(LKAS)"), false);
+  assert.equal(labelMap.has("自动泊车入位"), false);
+  assert.equal(labelMap.has("辅助泊车入位"), false);
+});
+
+test("turning_radius and drag_coefficient defaults apply allowMissing semantics and concise tags", () => {
+  const { elements, hooks } = loadAppForTest();
+  const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../docs/filter_conditions.json"), "utf8"));
+  hooks.state.config = config;
+  const makeCar = (name, radius, cd) => {
+    const item = Object.assign(row("仅懂车帝", 2026, name), {
+      "百公里加速(s)": "5.5",
+      "最高车速(km/h)": "200",
+      "纯电续航(km)": "500",
+      "整备质量(kg)": "1900",
+      "能源类型": "纯电动",
+      "长x宽x高(mm)": "4800x1900x1450"
+    });
+    if (radius !== undefined) { item["最小转弯半径"] = radius; }
+    if (cd !== undefined) { item["风阻系数(Cd)"] = cd; }
+    config.conditions.filter((c) => ["feature", "pagesFeature"].includes(c.type)).forEach((c) => {
+      item[c.fields[0]] = c.requireKeyword ? c.keywords[0] : "支持";
+    });
+    return item;
+  };
+  hooks.initializeRows([
+    makeCar("小半径缺风阻", "5.4|5.4m", "-"),
+    makeCar("临界半径低风阻", "5.5m", "0.24"),
+    makeCar("风阻不可解析", "5.3", "待核实文本"),
+    makeCar("风阻过高", "5.3", "0.28"),
+    makeCar("转弯半径过大", "5.7|5.7m", "0.22"),
+    makeCar("缺少转弯半径", undefined, "0.21"),
+  ]);
+  hooks.renderEverything();
+  assert.deepEqual(
+    Array.from(hooks.getFilteredRows(), (item) => item["车型名称"]),
+    ["小半径缺风阻", "临界半径低风阻"]
+  );
+  const tags = elements.get("selectedTags").children.map((tag) => tag.textContent);
+  assert.ok(tags.includes("转弯半径 ≤5.5"));
+  assert.ok(tags.includes("风阻系数 ≤0.25(含空值)"));
+});
+
+test("normalizeDisplayValues deduplicates cross-source suspension, shifter, unit, and positive markers safely", () => {
+  const { hooks } = loadAppForTest();
+  hooks.state.config = { conditions: [], hiddenByDefault: [], defaultVisibleColumns: [] };
+  const input = [
+    Object.assign(row("懂车帝", 2026, "样车1"), {
+      "前悬挂形式": "懂车帝:双叉臂式独立悬挂|易车:双叉臂式独立悬架",
+      "后悬挂形式": "懂车帝:多连杆式独立悬挂|易车:五连杆式独立悬架",
+      "前轮胎规格": "懂车帝:245/50 R20|易车:●",
+      "换挡形式": "懂车帝:电子怀挡换挡|易车:电子式怀挡换挡",
+      "最小转弯半径": "5.7|5.7m",
+      "扬声器数量": "6喇叭|6",
+      "经销商参考价": "13.98万|13.98万起",
+      "上坡辅助": "汽车之家:●|支持",
+      "陡坡缓降": "标配",
+      "雨量感应式雨刷": "支持",
+      "家用充电桩": "● 标配",
+      "热泵空调": "懂车帝:标配|易车:选装"
+    })
+  ];
+  hooks.state.publishedRawRows = input;
+  hooks.initializeRows(input);
+  const disp = hooks.state.rows[0];
+  assert.equal(disp["前悬挂形式"], "双叉臂式独立悬架");
+  assert.equal(disp["后悬挂形式"], "五连杆式独立悬架");
+  assert.equal(disp["前轮胎规格"], "245/50 R20");
+  assert.equal(disp["换挡形式"], "电子怀挡换挡");
+  assert.equal(disp["最小转弯半径"], "5.7m");
+  assert.equal(disp["扬声器数量"], "6");
+  assert.equal(disp["经销商参考价"], "13.98万");
+  assert.equal(disp["上坡辅助"], "●");
+  assert.equal(disp["陡坡缓降"], "●");
+  assert.equal(disp["雨量感应式雨刷"], "支持");
+  assert.equal(disp["家用充电桩"], "● 标配");
+  assert.equal(disp["热泵空调"], "懂车帝:标配|易车:选装");
+  assert.equal(hooks.state.publishedRawRows[0]["后悬挂形式"], "懂车帝:多连杆式独立悬挂|易车:五连杆式独立悬架");
 });

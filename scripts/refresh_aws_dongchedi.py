@@ -71,6 +71,7 @@ def collect(output: Path, targets: list[dict[str, str]], max_trims: int) -> None
         # A retry reuses only evidence produced under this exact plan. No
         # crawler registry, HTML cache or historical parsed output is consulted.
         total = 0
+        collected_targets = []
         for target in targets:
             path = Path(dcd.dcd_json_dir) / f"{target['id']}.json"
             if path.is_symlink():
@@ -79,19 +80,27 @@ def collect(output: Path, targets: list[dict[str, str]], max_trims: int) -> None
                 payload = json.loads(path.read_bytes())
             else:
                 remaining = max_trims - total if max_trims else None
-                payload = dcd.fetch_series_entity_payload(target, max_cars=remaining)
+                if max_trims and remaining <= 0:
+                    break
+                try:
+                    payload = dcd.fetch_series_entity_payload(target, max_cars=remaining)
+                except ValueError as err:
+                    if total > 0 and "remaining trim request budget" in str(err):
+                        break
+                    raise
                 write_json(path, payload)
             if payload.get("source") != "dongchedi_entity_api" or payload.get("series_info") != target:
                 raise ValueError("checkpoint source or target identity mismatch")
             total += len(payload["car_ids"])
             if max_trims and total > max_trims:
                 raise ValueError("checkpoint exceeds the trim request budget")
-        expected = {f"{target['id']}.json" for target in targets}
+            collected_targets.append(target)
+        expected = {f"{target['id']}.json" for target in collected_targets}
         cached_names = {path.name for path in Path(dcd.dcd_json_dir).iterdir()
                         if not path.name.startswith(".refresh-")}
         if cached_names != expected:
             raise ValueError("refresh cache does not match the selected series")
-        rows, _ = dcd.parse_config_pages(targets)
+        rows, _ = dcd.parse_config_pages(collected_targets)
         dcd.require_non_empty_rows(rows, "AWS 定向刷新")
         write_json(output / SOURCE_FILE, [dcd.normalize_car_fields(row) for row in rows])
         print(f"AWS Dongchedi refresh: {total} requested trims, {len(rows)} parsed rows")
@@ -110,7 +119,7 @@ def main() -> None:
     output = args.output.resolve()
     if (args.output.is_symlink() or output.is_relative_to(ROOT) or args.probe_ip.is_loopback
             or args.probe_ip.is_unspecified or not 1 <= args.probe_port <= 65535
-            or not 0 <= args.max_trims <= 30 or not 30 <= args.runtime_seconds <= 3600):
+            or not 0 <= args.max_trims <= 120 or not 30 <= args.runtime_seconds <= 3600):
         parser.error("invalid external run directory, direct probe, or collection budget")
     try:
         targets = read_targets(args.targets)

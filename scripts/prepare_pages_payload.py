@@ -2209,10 +2209,10 @@ def _viewport_single_fingerprints(rows: list[dict[str, Any]]) -> set[str]:
     from config/filter_conditions.json, matching what a user sees on open.
     """
     try:
-        from merge_data import check_numeric_condition as _cnc, check_feature as _cf
+        from merge_data import check_numeric_condition as _cnc, check_feature as _cf, parse_numbers as _pn
     except ModuleNotFoundError:
         try:
-            from scripts.merge_data import check_numeric_condition as _cnc, check_feature as _cf
+            from scripts.merge_data import check_numeric_condition as _cnc, check_feature as _cf, parse_numbers as _pn
         except ModuleNotFoundError:
             return set()
     cfg_path = os.path.join(DIR, "config", "filter_conditions.json")
@@ -2238,6 +2238,13 @@ def _viewport_single_fingerprints(rows: list[dict[str, Any]]) -> set[str]:
                     mx_f = float(mx) if mx not in (None, "", "-") else None
                 except (TypeError, ValueError):
                     return set()  # corrupt config: degrade to an empty viewport
+                allow_missing = bool(c.get("allowMissing", False))
+                has_num = any(_pn(r.get(cand, "-")) for cand in str(f or "").split("|"))
+                if not has_num:
+                    if not allow_missing:
+                        ok = False
+                        break
+                    continue
                 if mn_f is not None:
                     if not _cnc(r, f, mn_f, ">="):
                         ok = False
