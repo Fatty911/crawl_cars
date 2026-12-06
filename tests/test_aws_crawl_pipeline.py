@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -1671,6 +1672,135 @@ class FollowRefAndSemiMonthlyTests(unittest.TestCase):
             res = pipeline.execute(self.plan_path, apply=True, repo=self.repo, state_root=state_root)
             self.assertEqual(res["status"], "ACCEPTED")
             self.assertEqual(len(collected), 2)
+
+    def test_backfill_mode_respects_human_hours_cooldown_and_reverts_to_semi_monthly(self):
+        self.plan["schedule"]["backfill_until"] = "2026-12-10"
+        self.plan["schedule"]["backfill_cooldown_minutes"] = 45
+        self.save_plan()
+        pipeline.validate_plan(self.plan_path, self.repo)
+
+        bad_plan = json.loads(json.dumps(self.plan))
+        bad_plan["schedule"]["backfill_until"] = "2026-02-30"
+        bad_path = self.root / "bad-backfill.json"
+        bad_path.write_text(json.dumps(bad_plan), encoding="utf-8")
+        with self.assertRaisesRegex(pipeline.PipelineError, "backfill_until"):
+            pipeline.validate_plan(bad_path, self.repo)
+
+        bad_plan["schedule"]["backfill_until"] = "2026-12-10"
+        bad_plan["schedule"]["backfill_cooldown_minutes"] = 5
+        bad_path.write_text(json.dumps(bad_plan), encoding="utf-8")
+        with self.assertRaisesRegex(pipeline.PipelineError, "backfill cooldown"):
+            pipeline.validate_plan(bad_path, self.repo)
+
+        state_root = self.root / "state-backfill"
+        collected = []
+        original_run = subprocess.run
+        cst = pipeline.timezone(pipeline.timedelta(hours=8))
+        current_utc = [pipeline.datetime(2026, 12, 6, 3, 30, tzinfo=cst).astimezone(pipeline.timezone.utc)]
+
+        class FrozenDatetime(pipeline.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                value = current_utc[0]
+                return value.astimezone(tz) if tz is not None else value.replace(tzinfo=None)
+
+        def run(command, *args, **kwargs):
+            if command[:3] == [sys.executable, "-m", "scripts.refresh_aws_dongchedi"]:
+                output = Path(command[command.index("--output") + 1])
+                output.mkdir(parents=True)
+                (output / "dongchedi-source.json").write_text('[{"车系":"样本","车型名称":"样本车款"}]', encoding="utf-8")
+                collected.append(len(collected) + 1)
+                return subprocess.CompletedProcess(command, 0)
+            return original_run(command, *args, **kwargs)
+
+        def fake_processing(state, plan, actions, save):
+            state["complete"] = True
+            state["dispatch"] = {"run_id": 200 + len(collected)}
+            save()
+
+        def fake_follow(state, *args, **kwargs):
+            return None
+
+        # randbelow: batch1->no prior cooldown roll; batch2 cooldown jitter=10 (total 55m);
+        # after backfill_until: semi_monthly rolls day+0 (Dec 16) +10m
+        with patch.object(pipeline, "PLAN", self.plan_path), patch.object(pipeline, "assert_aws"), \
+             patch.object(pipeline, "datetime", FrozenDatetime), \
+             patch.object(pipeline.secrets, "randbelow", side_effect=[10, 0, 10]), \
+             patch.object(pipeline.subprocess, "run", side_effect=run), \
+             patch.object(raw, "publish_github"), patch.object(mirrors, "credential", return_value="fixture"), \
+             patch.object(mirrors, "Api"), patch.object(mirrors, "mirror_cnb", return_value={"verified": True}), \
+             patch.object(mirrors, "mirror_gitlab", return_value={"verified": True}), \
+             patch.object(pipeline, "advance_processing", side_effect=fake_processing), \
+             patch.object(pipeline, "advance_gitlab_pages", side_effect=fake_follow), \
+             patch.object(pipeline, "advance_cnb_acceptance", side_effect=fake_follow):
+            # 03:30 CST outside human hours even during backfill
+            res = pipeline.execute(self.plan_path, apply=True, repo=self.repo, state_root=state_root)
+            self.assertEqual(res["status"], "OUTSIDE_CRAWL_WINDOW")
+
+            # 10:00 CST -> runs BF-20261206-01 immediately despite start_days=[1, 16]
+            current_utc[0] = pipeline.datetime(2026, 12, 6, 10, 0, tzinfo=cst).astimezone(pipeline.timezone.utc)
+            res = pipeline.execute(self.plan_path, apply=True, repo=self.repo, state_root=state_root)
+            self.assertEqual(res["status"], "ACCEPTED")
+            self.assertEqual(len(collected), 1)
+
+            # 10:20 CST -> cooldown 45+10=55m -> WAITING_FOR_BACKFILL_COOLDOWN until 10:55
+            current_utc[0] = pipeline.datetime(2026, 12, 6, 10, 20, tzinfo=cst).astimezone(pipeline.timezone.utc)
+            res = pipeline.execute(self.plan_path, apply=True, repo=self.repo, state_root=state_root)
+            self.assertEqual(res["status"], "WAITING_FOR_BACKFILL_COOLDOWN")
+            self.assertEqual(res["cycle"], "BF-20261206-01")
+            self.assertEqual(res["next_at"], "2026-12-06T10:55:00+08:00")
+
+            # 11:00 CST -> cooldown elapsed -> runs BF-20261206-02
+            current_utc[0] = pipeline.datetime(2026, 12, 6, 11, 0, tzinfo=cst).astimezone(pipeline.timezone.utc)
+            res = pipeline.execute(self.plan_path, apply=True, repo=self.repo, state_root=state_root)
+            self.assertEqual(res["status"], "ACCEPTED")
+            self.assertEqual(len(collected), 2)
+
+            # After backfill_until (2026-12-16 08:32 CST -> rolled Dec 16 08:40 CST) -> reverts to semi_monthly
+            current_utc[0] = pipeline.datetime(2026, 12, 16, 8, 32, tzinfo=cst).astimezone(pipeline.timezone.utc)
+            res = pipeline.execute(self.plan_path, apply=True, repo=self.repo, state_root=state_root)
+            self.assertEqual(res["status"], "WAITING_FOR_CYCLE_START")
+            self.assertEqual(res["cycle"], "202612-H2")
+
+    def test_production_mode_allows_up_to_120_trims_and_dongchedi_stops_gracefully_on_budget(self):
+        from scripts import refresh_aws_dongchedi as refresh_dcd
+
+        self.plan["targets"]["dongchedi"]["row_limit"] = 50
+        self.save_plan()
+        with self.assertRaisesRegex(pipeline.PipelineError, "invalid collection cap"):
+            pipeline.validate_plan(self.plan_path, self.repo)
+
+        prod_plan = json.loads(json.dumps(self.plan))
+        prod_plan["mode"] = "aws-production"
+        prod_plan["targets"]["dongchedi"]["row_limit"] = 120
+        prod_path = self.root / "prod-plan.json"
+        prod_path.write_text(json.dumps(prod_plan), encoding="utf-8")
+        pipeline.validate_plan(prod_path, self.repo)
+
+        t1 = {"id": "1001", "name": "系列A", "brand": "品牌A"}
+        t2 = {"id": "1002", "name": "系列B", "brand": "品牌B"}
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "out"
+            out_dir.mkdir()
+            dcd_cache = Path(tmp) / "cache"
+            dcd_cache.mkdir()
+
+            def fake_fetch(target, max_cars=None):
+                if target["id"] == "1001":
+                    return {"source": "dongchedi_entity_api", "series_info": target, "car_ids": ["c1", "c2"]}
+                raise ValueError("Dongchedi series exceeds the remaining trim request budget")
+
+            fake_dcd = types.SimpleNamespace(
+                dcd_json_dir=str(dcd_cache),
+                fetch_series_entity_payload=fake_fetch,
+                parse_config_pages=lambda targets: ([{"车系": t["name"], "车型名称": "款1"} for t in targets], None),
+                require_non_empty_rows=lambda rows, label: None,
+                normalize_car_fields=lambda row: row,
+            )
+            with patch.dict(sys.modules, {"scripts.crawl_dongchedi": fake_dcd}):
+                refresh_dcd.collect(out_dir, [t1, t2], max_trims=8)
+            written = json.loads((out_dir / refresh_dcd.SOURCE_FILE).read_text(encoding="utf-8"))
+            self.assertEqual(written, [{"车系": "系列A", "车型名称": "款1"}])
 
 
 if __name__ == "__main__":
