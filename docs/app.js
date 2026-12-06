@@ -72,6 +72,7 @@
     columnFilters: {},
     numericColumns: new Map(),
     rangeFilters: Object.assign({}, DEFAULT_RANGE_FILTERS),
+    savedRangeFilters: {},
     featureFilters: Object.assign({}, DEFAULT_FEATURE_FILTERS),
     search: "",
     brand: "",
@@ -177,6 +178,7 @@
     centerSeriesFilter: document.getElementById("centerSeriesFilter"),
     centerConditionList: document.getElementById("centerConditionList"),
     selectedTags: document.getElementById("selectedTags"),
+    applyFilterRefresh: document.getElementById("applyFilterRefresh"),
     cardList: document.getElementById("cardList"),
     centerVisibleCount: document.getElementById("centerVisibleCount"),
     mobileRestoreDefaults: document.getElementById("mobileRestoreDefaults"),
@@ -509,6 +511,10 @@
   };
   var STANDARD_POSITIVE_TOKEN = /^(?:●|标配|标准配置|支持)$/;
   var CONFLICT_OR_MISSING_TOKEN = /^(?:○(?:\s|$)|选配(?:\s|$)|选装(?:\s|$)|不支持$|无$|未配备$|没有$|否$|待查$|未知$|暂无(?:报价)?$|未公布$|未提供$|[-－—]+$|×$)|○|选[装配]|\d+\s*元/;
+  var TIRE_SPEC_COLUMNS = new Set(["前轮胎规格", "后轮胎规格"]);
+  var CONCRETE_SPEC_COLUMNS = new Set(
+    "前轮胎规格|后轮胎规格|前制动器类型|后制动器类型|轮圈材质|方向盘材质|座椅材质|备胎|扬声器数量|中控屏幕尺寸|中控屏幕分辨率|中控屏幕材质|仪表屏幕材质|近光灯|远光灯|天窗类型|座椅布局|音响品牌|语音助手唤醒词|辅助驾驶系统|辅助驾驶芯片|激光雷达品牌|激光雷达型号|激光雷达数量|功放最大输出功率(W)|车机系统存储(GB)|车机系统内存(GB)|副驾屏幕尺寸(英寸)|行车电脑显示屏|内后视镜功能|换挡形式|驾驶辅助级别|驾驶辅助影像|巡航系统|感应雨刷功能|胎压监测系统|车内氛围灯|行李舱电源接口".split("|")
+  );
 
   function canonicalGeneralSegment(column, body) {
     var text = String(body == null ? "" : body).trim();
@@ -565,6 +571,15 @@
     }).filter(function (entry) { return Boolean(entry.body); });
     if (!entries.length) { return rawValue; }
 
+    if (CONCRETE_SPEC_COLUMNS.has(column)) {
+      var hasConcreteSpec = entries.some(function (entry) {
+        return !STANDARD_POSITIVE_TOKEN.test(entry.body) && !CONFLICT_OR_MISSING_TOKEN.test(entry.body);
+      });
+      if (hasConcreteSpec) {
+        entries = entries.filter(function (entry) { return !STANDARD_POSITIVE_TOKEN.test(entry.body); });
+      }
+    }
+
     var hasConflictMarker = entries.some(function (entry) {
       return CONFLICT_OR_MISSING_TOKEN.test(entry.body);
     });
@@ -590,6 +605,7 @@
 
     if (entries.length === 1) {
       var onlyBody = entries[0].body;
+      if (TIRE_SPEC_COLUMNS.has(column) && STANDARD_POSITIVE_TOKEN.test(onlyBody)) { return "-"; }
       if (/^(?:标配|标准配置)$/.test(onlyBody)) { return "●"; }
       return onlyBody;
     }
@@ -597,7 +613,7 @@
     var positives = entries.filter(function (entry) { return STANDARD_POSITIVE_TOKEN.test(entry.body); });
     var concretes = entries.filter(function (entry) { return !STANDARD_POSITIVE_TOKEN.test(entry.body); });
     if (!concretes.length) {
-      return "●";
+      return TIRE_SPEC_COLUMNS.has(column) ? "-" : "●";
     }
     var kept = positives.length ? concretes : entries;
 
@@ -2605,6 +2621,24 @@
     return next;
   }
 
+  function mergePhoneRemoteControlAlias(existing, incoming) {
+    var mapped = [];
+    splitDisplaySegments(incoming).forEach(function (part) {
+      var prefix = /^(汽车之家|懂车帝|易车)\s*[:：]\s*/.exec(part);
+      var source = prefix ? prefix[1] + ":" : "";
+      var body = prefix ? part.slice(prefix[0].length).trim() : String(part || "").trim();
+      if (!body) { return; }
+      if (/^(?:●+|标配|标准配置|支持|具备|配备|有)(?:[（(](?:标配|标准配置)[）)])?$/.test(body)) {
+        mapped.push(source + "远程控制");
+      } else if (/^(?:○+|选配|选装)$/.test(body) || /^●+[（(](?:选装|选配)[）)]$/.test(body)) {
+        mapped.push(source + "○ 远程控制");
+      } else {
+        mapped.push(source + body);
+      }
+    });
+    return mapped.length ? mergeSpellingAliasValues([existing, mapped.join("|")]) : existing;
+  }
+
   function normalizeRowColumns(rows) {
     var aliasMap = columnAliasMap();
     var evidenceColumns = typedEquipmentColumns();
@@ -2635,17 +2669,23 @@
         }
         var standard = aliasMap[column];
         if (standard && standard !== column) {
+          var isPhoneRemoteAlias = column === "手机远程控制" && standard === "手机App远程控制";
           var acceptAlias = hasPositiveValue(value);
           if (acceptAlias && standard === ELECTRIC_RANGE_STANDARD) {
             acceptAlias = electricRangeAliasAllowed(row, value);
           }
-          if (acceptAlias) {
-            next[standard] = standard === ELECTRIC_RANGE_STANDARD
-              ? mergeElectricRangeAlias(next[standard], value, column)
-              : mergeDistinctColumnValues(next[standard], value);
-          }
-          if (!evidenceColumns.has(strictEquipmentKey(column))) {
+          if (isPhoneRemoteAlias) {
+            next[standard] = mergePhoneRemoteControlAlias(next[standard], value);
             delete next[column];
+          } else {
+            if (acceptAlias) {
+              next[standard] = standard === ELECTRIC_RANGE_STANDARD
+                ? mergeElectricRangeAlias(next[standard], value, column)
+                : mergeDistinctColumnValues(next[standard], value);
+            }
+            if (!evidenceColumns.has(strictEquipmentKey(column))) {
+              delete next[column];
+            }
           }
         } else if (column !== sourceColumn && hasPositiveValue(value)) {
           next[column] = mergeDistinctColumnValues(next[column], value);
@@ -3679,8 +3719,132 @@
     els.tableHead.setAttribute("data-measured", "true");
   }
 
+  var IDENTITY_RESULT_COLUMNS = new Set(["品牌", "车系", "车型名称", "年款", "级别", "交叉核验"]);
+
+  function booleanConditionColumnSet() {
+    var cols = new Set();
+    (state.config.conditions || []).forEach(function (condition) {
+      if (!isFeatureCondition(condition)) { return; }
+      (condition.fields || []).concat(condition.field || []).forEach(function (field) {
+        if (field) { cols.add(field); }
+      });
+    });
+    return cols;
+  }
+
+  function nonBooleanFilterColumns() {
+    var boolCols = booleanConditionColumnSet();
+    var seen = new Set();
+    var result = [];
+    function add(col) {
+      if (!col || seen.has(col) || state.columns.indexOf(col) === -1) { return; }
+      seen.add(col);
+      result.push(col);
+    }
+    (state.config.conditions || []).forEach(function (condition) {
+      if (condition.type === "range" || condition.type === "pagesChoice") {
+        add(condition.field);
+      }
+    });
+    Object.keys(state.columnFilters || {}).forEach(function (column) {
+      if (isActiveColumnFilter(state.columnFilters[column]) && !boolCols.has(column)) {
+        add(column);
+      }
+    });
+    return result;
+  }
+
   function visibleResultColumns() {
-    return state.columns.filter(function (column) { return state.visibleColumns.has(column); });
+    var base = state.columns.filter(function (column) { return state.visibleColumns.has(column); });
+    var filterCols = nonBooleanFilterColumns().filter(function (column) {
+      return state.visibleColumns.has(column) && !IDENTITY_RESULT_COLUMNS.has(column);
+    });
+    if (!filterCols.length) { return base; }
+    var filterSet = new Set(filterCols);
+    return base.filter(function (column) { return IDENTITY_RESULT_COLUMNS.has(column); })
+      .concat(filterCols)
+      .concat(base.filter(function (column) { return !IDENTITY_RESULT_COLUMNS.has(column) && !filterSet.has(column); }));
+  }
+
+  function consecutiveColumnGroups(columns) {
+    var groups = [];
+    (columns || []).forEach(function (column) {
+      var path = columnPath(column);
+      var group = groups[groups.length - 1];
+      if (!group || group.id !== path.id) {
+        group = { id: path.id, path: path, columns: [] };
+        groups.push(group);
+      }
+      group.columns.push(column);
+    });
+    return groups;
+  }
+
+  function visualTextWidthPx(text) {
+    var str = String(text == null ? "" : text);
+    var width = 0;
+    for (var i = 0; i < str.length; i += 1) {
+      width += str.charCodeAt(i) <= 0x00ff ? 7.2 : 13;
+    }
+    return width;
+  }
+
+  function idealTwoLineHeaderPx(column) {
+    var text = String(column || "").trim();
+    var total = visualTextWidthPx(text);
+    if (total <= 86) { return Math.ceil(total) + 22; }
+    var half = total / 2;
+    var bestIdx = Math.ceil(text.length / 2);
+    var bestScore = Infinity;
+    var acc = 0;
+    for (var i = 1; i < text.length; i += 1) {
+      acc += text.charCodeAt(i - 1) <= 0x00ff ? 7.2 : 13;
+      var maxLine = Math.max(acc, total - acc);
+      var bonus = /[/(（]|^(?:总|功|尺|质|续|分|放|算|保)/.test(text.slice(i, i + 1)) ? -4 : 0;
+      var score = maxLine + Math.abs(acc - half) * 0.25 + bonus;
+      if (score < bestScore) { bestScore = score; bestIdx = i; }
+    }
+    var line1 = visualTextWidthPx(text.slice(0, bestIdx));
+    var line2 = visualTextWidthPx(text.slice(bestIdx));
+    return Math.ceil(Math.max(line1, line2)) + 24;
+  }
+
+  function computeTableColumnWidthMap(visibleColumns, rows) {
+    var sample = (rows || []).slice(0, 120);
+    var widths = {};
+    visibleColumns.forEach(function (column) {
+      var minPx = isNumericColumn(column) ? 58 : 52;
+      var maxPx = column === "车型名称" ? 235 : 185;
+      var contentPx = idealTwoLineHeaderPx(column);
+      for (var i = 0; i < sample.length; i += 1) {
+        var raw = sample[i][column];
+        if (raw == null || raw === "" || raw === "-") { continue; }
+        var cellPx = visualTextWidthPx(String(raw)) + 14;
+        if (cellPx > contentPx) { contentPx = cellPx; }
+      }
+      widths[column] = Math.max(minPx, Math.min(maxPx, Math.ceil(contentPx)));
+    });
+    return widths;
+  }
+
+  function applyColumnWidthStyle(cell, widthPx) {
+    if (!cell || !cell.style || !widthPx) { return; }
+    var px = widthPx + "px";
+    cell.style.width = px;
+    cell.style.minWidth = px;
+    cell.style.maxWidth = px;
+  }
+
+  function applyTableColumnWidthsToHead(visibleColumns, widthMap) {
+    if (!els.tableHead || !els.tableHead.children || els.tableHead.children.length < 4) { return; }
+    var titleRow = els.tableHead.children[2];
+    var filterRow = els.tableHead.children[3];
+    if (!titleRow || !filterRow || titleRow.children.length !== visibleColumns.length) { return; }
+    visibleColumns.forEach(function (column, index) {
+      var px = widthMap[column];
+      applyColumnWidthStyle(titleRow.children[index], px);
+      applyColumnWidthStyle(filterRow.children[index], px);
+    });
   }
 
   function tableColumnWidthClass(column) {
@@ -3693,10 +3857,11 @@
 
   function renderTableHead() {
     var visibleColumns = visibleResultColumns();
+    var widthMap = computeTableColumnWidthMap(visibleColumns, state.lastRenderedTableRows || state.rows);
     els.tableHead.setAttribute("data-measured", "false");
     els.tableHead.textContent = "";
 
-    var groups = columnGroups(visibleColumns);
+    var groups = consecutiveColumnGroups(visibleColumns);
     var majorRow = document.createElement("tr");
     majorRow.className = "table-major-row";
     var minorRow = document.createElement("tr");
@@ -3728,6 +3893,7 @@
       var th = document.createElement("th");
       var widthClass = tableColumnWidthClass(column);
       if (widthClass) { th.className = widthClass; }
+      applyColumnWidthStyle(th, widthMap[column]);
       var button = document.createElement("button");
       button.type = "button";
       button.className = "sort-button";
@@ -3735,6 +3901,7 @@
       th.scope = "col";
       button.title = columnPath(column).major + " / " + columnPath(column).minor + " / " + column + " · 点击排序";
       var name = document.createElement("span");
+      name.className = "col-header-text";
       name.textContent = column;
       var mark = document.createElement("span");
       mark.textContent = sortMark(column);
@@ -3750,6 +3917,7 @@
       var th = document.createElement("th");
       var widthClass = tableColumnWidthClass(column);
       if (widthClass) { th.className = widthClass; }
+      applyColumnWidthStyle(th, widthMap[column]);
       var numeric = isNumericColumn(column);
       var filter = state.columnFilters[column];
       var controls = numeric ? document.createElement("div") : th;
@@ -3824,6 +3992,9 @@
     var all = state.tableDisplayMode === "all";
     var start = all ? 0 : (state.page - 1) * state.pageSize;
     var pageRows = all ? rows : rows.slice(start, start + state.pageSize);
+    state.lastRenderedTableRows = pageRows;
+    var widthMap = computeTableColumnWidthMap(visibleColumns, pageRows);
+    applyTableColumnWidthsToHead(visibleColumns, widthMap);
     var offset = 0;
     els.tableBody.textContent = "";
     els.emptyState.hidden = rows.length !== 0;
@@ -3843,6 +4014,7 @@
           var td = document.createElement("td");
           var widthClass = tableColumnWidthClass(column);
           if (widthClass) { td.className = widthClass; }
+          applyColumnWidthStyle(td, widthMap[column]);
           var text = row[column] == null || row[column] === "" ? "-" : row[column];
           if (column === detailsColumn) {
             td.appendChild(skuDetails(row, String(text)));
@@ -4994,6 +5166,7 @@
     state.series = snapshot.series || "";
     state.columnFilters = restoreColumnFilters(snapshot.columnFilters);
     state.rangeFilters = snapshot.rangeFilters || {};
+    state.savedRangeFilters = {};
     state.featureFilters = Object.assign({}, snapshot.featureFilters || {});
     if (Object.prototype.hasOwnProperty.call(state.featureFilters, "app_remote_control")) {
       state.featureFilters.remote_control = Boolean(state.featureFilters.remote_control || state.featureFilters.app_remote_control);
@@ -5262,6 +5435,7 @@
   function restoreDefaultFilters() {
     state.columnFilters = {};
     state.rangeFilters = cloneDefaultRangeFilters();
+    state.savedRangeFilters = {};
     state.featureFilters = cloneDefaultFeatureFilters();
     state.search = "";
     state.brand = "";
@@ -5315,13 +5489,91 @@
       event.preventDefault();
       activateMobileCategory(button.dataset.categoryId, true);
     });
+    function findConditionControls(conditionId) {
+      var target = String(conditionId || "");
+      var out = { checkbox: null, minInput: null, maxInput: null, choiceCheckboxes: [] };
+      (function walk(node) {
+        if (!node) { return; }
+        if (node.dataset && node.dataset.conditionId === target) {
+          if (node.type === "checkbox") {
+            if (node.dataset.conditionChoice != null) { out.choiceCheckboxes.push(node); }
+            else { out.checkbox = node; }
+          } else if (node.dataset.side === "min") { out.minInput = node; }
+          else if (node.dataset.side === "max") { out.maxInput = node; }
+        }
+        (node.children || []).forEach(walk);
+      }(els.centerConditionList));
+      return out;
+    }
+
+    function toggleRangeConditionState(condition, checked, dom) {
+      var domMin = dom.minInput ? rangeBoundText(dom.minInput.value) : "";
+      var domMax = dom.maxInput ? rangeBoundText(dom.maxInput.value) : "";
+      if (checked) {
+        var saved = state.savedRangeFilters[condition.id];
+        var bounds = (domMin !== "" || domMax !== "") ? { min: domMin, max: domMax }
+          : (saved && (rangeBoundText(saved.min) !== "" || rangeBoundText(saved.max) !== ""))
+            ? { min: rangeBoundText(saved.min), max: rangeBoundText(saved.max) }
+            : { min: condition.defaultMin != null ? String(condition.defaultMin) : "", max: condition.defaultMax != null ? String(condition.defaultMax) : "" };
+        state.rangeFilters[condition.id] = bounds;
+        state.savedRangeFilters[condition.id] = { min: bounds.min, max: bounds.max };
+        if (dom.minInput && !dom.minInput.value) { dom.minInput.value = bounds.min; }
+        if (dom.maxInput && !dom.maxInput.value) { dom.maxInput.value = bounds.max; }
+        return;
+      }
+      var cur = (domMin !== "" || domMax !== "") ? { min: domMin, max: domMax } : state.rangeFilters[condition.id];
+      if (cur && (rangeBoundText(cur.min) !== "" || rangeBoundText(cur.max) !== "")) {
+        state.savedRangeFilters[condition.id] = { min: rangeBoundText(cur.min), max: rangeBoundText(cur.max) };
+      }
+      delete state.rangeFilters[condition.id];
+    }
+
+    function applyRangeInputChange(conditionId, editedTarget) {
+      var condition = (state.config.conditions || []).find(function (item) { return item.id === conditionId; });
+      if (!condition) { return; }
+      var dom = findConditionControls(conditionId);
+      var active = state.rangeFilters[conditionId] || {};
+      var minVal = dom.minInput ? String(dom.minInput.value == null ? "" : dom.minInput.value) : (active.min || "");
+      var maxVal = dom.maxInput ? String(dom.maxInput.value == null ? "" : dom.maxInput.value) : (active.max || "");
+      if (editedTarget && editedTarget.dataset && editedTarget.dataset.side === "min") { minVal = String(editedTarget.value == null ? "" : editedTarget.value); }
+      else if (editedTarget && editedTarget.dataset && editedTarget.dataset.side === "max") { maxVal = String(editedTarget.value == null ? "" : editedTarget.value); }
+      state.rangeFilters[conditionId] = { min: minVal, max: maxVal };
+      state.savedRangeFilters[conditionId] = { min: minVal, max: maxVal };
+      if (dom.checkbox) { dom.checkbox.checked = true; }
+      state.page = 1; state.cardLimit = 24; renderMobileCategoryBadges(); renderTableHead(); renderResultsOnly();
+    }
+
+    function syncFiltersFromDomAndRefresh() {
+      var centerIds = centerConditionIds();
+      if (els.centerConditionList && els.centerConditionList.children && els.centerConditionList.children.length) {
+        (state.config.conditions || []).forEach(function (condition) {
+          if (!centerIds.has(condition.id)) { return; }
+          var dom = findConditionControls(condition.id);
+          if (condition.type === "range" && dom.checkbox) {
+            toggleRangeConditionState(condition, Boolean(dom.checkbox.checked), dom);
+          } else if (condition.type === "pagesChoice" && dom.choiceCheckboxes.length) {
+            var picked = dom.choiceCheckboxes.filter(function (cb) { return Boolean(cb.checked); }).map(function (cb) { return cb.dataset.conditionChoice; });
+            if (picked.length) { state.featureFilters[condition.id] = picked; } else { delete state.featureFilters[condition.id]; }
+          } else if (dom.checkbox) {
+            if (dom.checkbox.checked) { state.featureFilters[condition.id] = true; } else { delete state.featureFilters[condition.id]; }
+          }
+        });
+      }
+      state.page = 1; state.cardLimit = 24; renderConditions(); renderMobileCategoryBadges(); renderTableHead(); renderResultsOnly();
+    }
+
+    if (els.applyFilterRefresh) { els.applyFilterRefresh.addEventListener("click", syncFiltersFromDomAndRefresh); }
+
     els.centerConditionList.addEventListener("change", function (event) {
+      if (event.target && event.target.dataset && event.target.dataset.side) {
+        applyRangeInputChange(event.target.dataset.conditionId, event.target);
+        return;
+      }
       if (event.target.type !== "checkbox") { return; }
       var condition = (state.config.conditions || []).find(function (item) { return item.id === event.target.dataset.conditionId; });
       if (!condition) { return; }
       if (condition.type === "range") {
-        if (event.target.checked) { state.rangeFilters[condition.id] = { min: "", max: "" }; }
-        else { delete state.rangeFilters[condition.id]; }
+        toggleRangeConditionState(condition, event.target.checked, findConditionControls(condition.id));
       } else if (condition.type === "pagesChoice") {
         var selected = new Set(state.featureFilters[condition.id] || []);
         var choice = event.target.dataset.conditionChoice;
@@ -5334,14 +5586,11 @@
         state.featureFilters[condition.id] = event.target.checked;
         if (!event.target.checked) { delete state.featureFilters[condition.id]; }
       }
-      state.page = 1; state.cardLimit = 24; renderConditions(); renderMobileCategoryBadges(); renderResultsOnly();
+      state.page = 1; state.cardLimit = 24; renderConditions(); renderMobileCategoryBadges(); renderTableHead(); renderResultsOnly();
     });
     els.centerConditionList.addEventListener("input", function (event) {
       if (!event.target.dataset.side) { return; }
-      var id = event.target.dataset.conditionId;
-      if (!state.rangeFilters[id]) { state.rangeFilters[id] = { min: "", max: "" }; }
-      state.rangeFilters[id][event.target.dataset.side] = event.target.value;
-      state.page = 1; state.cardLimit = 24; renderMobileCategoryBadges(); renderResultsOnly();
+      applyRangeInputChange(event.target.dataset.conditionId, event.target);
     });
     els.cardList.addEventListener("click", function (event) {
       var toggle = event.target.closest(".series-card-toggle");
@@ -5523,8 +5772,17 @@
       renderResultsOnly();
     });
 
-    function finishFieldFilter() {
+    function ensureActiveFilterColumnVisible(column) {
+      if (!column || state.columns.indexOf(column) === -1) { return; }
+      if (!booleanConditionColumnSet().has(column) && isActiveColumnFilter(state.columnFilters[column])) {
+        state.visibleColumns.add(column);
+      }
+    }
+
+    function finishFieldFilter(column) {
+      ensureActiveFilterColumnVisible(column);
       renderFieldFilterInputs();
+      renderColumnList();
       state.page = 1;
       renderTableHead();
       renderResultsOnly();
@@ -5536,7 +5794,7 @@
         var column = els.fieldSelect.value;
         if (!column) { return; }
         state.columnFilters[column] = { operator: "present" };
-        finishFieldFilter();
+        finishFieldFilter(column);
       });
     }
     els.applyFieldFilter.addEventListener("click", function () {
@@ -5550,7 +5808,7 @@
         if (!els.fieldValue.value) { return; }
         state.columnFilters[column] = { operator: els.fieldOperator.value, value: els.fieldValue.value };
       }
-      finishFieldFilter();
+      finishFieldFilter(column);
     });
 
     els.activeFilters.addEventListener("click", function (event) {
@@ -5722,6 +5980,7 @@
     state.seriesViewSignature = "";
     state.cardLimit = 24;
     state.rangeFilters = cloneDefaultRangeFilters();
+    state.savedRangeFilters = {};
     state.featureFilters = cloneDefaultFeatureFilters();
     columnPaths.clear();
     state.columns = orderedColumns(buildColumns(state.rows));
