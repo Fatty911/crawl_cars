@@ -92,7 +92,10 @@
               <p class="scope-note">在售依据已保存来源状态；未知状态仅在“近五年全部”中显示。全部范围仍受价格等条件约束，未收录的停售车型不在本表。</p>
             </section>
           </div>
-          <div class="selected-tags" id="selectedTags" aria-label="已选条件"></div>
+          <div class="selected-tags-bar">
+            <div class="selected-tags" id="selectedTags" aria-label="已选条件"></div>
+            <button class="text-button apply-refresh-btn" id="applyFilterRefresh" type="button" title="重新读取当前全部筛选条件并立即刷新结果">应用刷新</button>
+          </div>
           <div class="mobile-filter-actions" id="mobileFilterActions" aria-label="移动端筛选操作">
             <button id="mobileRestoreDefaults" type="button">恢复默认</button>
             <button id="mobileViewResults" type="button" aria-controls="cardList">查看 <strong id="mobileResultCount">0</strong> 个车系</button>
