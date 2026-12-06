@@ -34,7 +34,9 @@
     zero_to_hundred: { min: "0", max: "7" },
     top_speed: { min: "180", max: "" },
     ev_range: { min: "150", max: "" },
-    curb_weight: { min: "", max: "2000" }
+    curb_weight: { min: "", max: "2000" },
+    turning_radius: { min: "", max: "5.5" },
+    drag_coefficient: { min: "", max: "0.25" }
   };
   var VALUE_COLUMN_PATTERN = /^(.+?)\s+-\s+(\S+.*)$/;
   var DEFAULT_FEATURE_FILTERS = {
@@ -55,7 +57,7 @@
     defaultDataset: "latest",
     hiddenByDefault: ["数据来源", "ABS防抱死", "制动防抱死", "刹车防抱死"],
     dropIfUniformPositive: ["ABS防抱死", "制动防抱死", "刹车防抱死"],
-    defaultVisibleColumns: ["品牌", "车系", "车型名称", "年款", "级别", "能源类型", "官方指导价", "上市时间", "交叉核验", "百公里加速(s)", "纯电续航(km)", "NOA城市领航", "远程启动", "远程控制", "蓝牙/数字钥匙", "座椅记忆", "外后视镜记忆", "最高车速(km/h)", "前悬挂形式", "后悬挂形式", "车门数(个)", "驱动方式", "整备质量(kg)", "辅助驾驶级别", "OTA升级", "驱动电机数"],
+    defaultVisibleColumns: ["品牌", "车系", "车型名称", "年款", "级别", "能源类型", "官方指导价", "上市时间", "交叉核验", "百公里加速(s)", "纯电续航(km)", "最高车速(km/h)", "长(mm)", "高(mm)", "整备质量(kg)", "最小转弯半径", "风阻系数(Cd)", "前悬挂形式", "后悬挂形式", "车门数(个)", "驱动方式", "辅助驾驶级别", "OTA升级", "驱动电机数"],
     conditions: [],
     centerConditionGroups: []
   };
@@ -500,6 +502,131 @@
     }).join(" · ");
   }
 
+  var GENERAL_CELL_SKIP_COLS = {
+    "品牌": true, "车系": true, "车型名称": true, "年款": true, "级别": true,
+    "上市时间": true, "数据来源": true, "交叉核验": true, "能源类型": true,
+    "官方指导价": true, "纯电续航(km)": true, "百公里加速(s)": true
+  };
+  var STANDARD_POSITIVE_TOKEN = /^(?:●|标配|标准配置|支持)$/;
+  var CONFLICT_OR_MISSING_TOKEN = /^(?:○(?:\s|$)|选配(?:\s|$)|选装(?:\s|$)|不支持$|无$|未配备$|没有$|否$|待查$|未知$|暂无(?:报价)?$|未公布$|未提供$|[-－—]+$|×$)|○|选[装配]|\d+\s*元/;
+
+  function canonicalGeneralSegment(column, body) {
+    var text = String(body == null ? "" : body).trim();
+    if (!text) { return ""; }
+    if (column === "前悬挂形式" || column === "后悬挂形式") {
+      return text.replace(/悬挂/g, "悬架");
+    }
+    if (column === "换挡形式") {
+      if (/^(?:旋转式电子怀挡|旋钮式怀挡)$/.test(text)) { return "旋钮式电子怀挡"; }
+      if (/^电子式?怀挡(?:换挡)?$/.test(text)) { return "电子怀挡换挡"; }
+      if (/^电子式?挡把(?:换挡)?$/.test(text)) { return "电子挡把换挡"; }
+      if (/^机械式?挡把(?:换挡)?$/.test(text)) { return "机械挡把换挡"; }
+      if (/^电子式?旋钮(?:换挡)?$/.test(text)) { return "电子旋钮换挡"; }
+    }
+    return text;
+  }
+
+  function numericUnitEquivalenceKey(column, body) {
+    var match;
+    if (column === "最小转弯半径") {
+      match = /^(\d+(?:\.\d+)?)\s*m?$/i.exec(body);
+      if (match) {
+        var val = canonicalDecimal(match[1]);
+        return { key: val, display: val + "m" };
+      }
+    } else if (column === "扬声器数量") {
+      match = /^(\d+)\s*(?:个|喇叭)?$/.exec(body);
+      if (match) {
+        var cnt = canonicalDecimal(match[1]);
+        return { key: cnt, display: cnt };
+      }
+    } else if (column === "经销商参考价") {
+      match = /^(\d+(?:\.\d+)?)\s*万起?$/.exec(body);
+      if (match) {
+        var price = canonicalDecimal(match[1]);
+        return { key: price, display: price + "万" };
+      }
+    }
+    return null;
+  }
+
+  function normalizeGeneralCellDisplay(column, rawValue) {
+    if (GENERAL_CELL_SKIP_COLS[column] || typeof rawValue !== "string") { return rawValue; }
+    var text = String(rawValue).trim();
+    if (!text) { return rawValue; }
+    var parts = splitDisplaySegments(text);
+    if (!parts.length) { return rawValue; }
+
+    var entries = parts.map(function (part) {
+      var match = /^\s*(汽车之家|懂车帝|易车)\s*[:：]\s*(.*)$/.exec(part);
+      var source = match ? match[1] : "";
+      var body = canonicalGeneralSegment(column, match ? match[2] : part);
+      return { source: source, body: body };
+    }).filter(function (entry) { return Boolean(entry.body); });
+    if (!entries.length) { return rawValue; }
+
+    var hasConflictMarker = entries.some(function (entry) {
+      return CONFLICT_OR_MISSING_TOKEN.test(entry.body);
+    });
+    if (hasConflictMarker) {
+      if (entries.length > 1) {
+        var conflictBodies = new Set(entries.map(function (entry) { return entry.body; }));
+        if (conflictBodies.size === 1) { return entries[0].body; }
+      }
+      return entries.map(function (entry) {
+        return entry.source ? entry.source + ":" + entry.body : entry.body;
+      }).join("|");
+    }
+
+    if (entries.length > 1 && (column === "最小转弯半径" || column === "扬声器数量" || column === "经销商参考价")) {
+      var unitKeys = entries.map(function (entry) { return numericUnitEquivalenceKey(column, entry.body); });
+      if (unitKeys.every(Boolean)) {
+        var firstKey = unitKeys[0].key;
+        if (unitKeys.every(function (item) { return item.key === firstKey; })) {
+          return unitKeys[0].display;
+        }
+      }
+    }
+
+    if (entries.length === 1) {
+      var onlyBody = entries[0].body;
+      if (/^(?:标配|标准配置)$/.test(onlyBody)) { return "●"; }
+      return onlyBody;
+    }
+
+    var positives = entries.filter(function (entry) { return STANDARD_POSITIVE_TOKEN.test(entry.body); });
+    var concretes = entries.filter(function (entry) { return !STANDARD_POSITIVE_TOKEN.test(entry.body); });
+    if (!concretes.length) {
+      return "●";
+    }
+    var kept = positives.length ? concretes : entries;
+
+    if (column === "前悬挂形式" || column === "后悬挂形式") {
+      var keptBodies = kept.map(function (entry) { return entry.body; });
+      if (keptBodies.some(function (b) { return /^[三四五]连杆式独立悬架$/.test(b); })) {
+        kept = kept.filter(function (entry) { return entry.body !== "多连杆式独立悬架"; });
+      }
+      if (kept.some(function (entry) { return entry.body === "纵臂扭转梁式非独立悬架"; })) {
+        kept = kept.filter(function (entry) { return entry.body !== "扭力梁式非独立悬架"; });
+      }
+    }
+
+    var byBody = [];
+    var seenBody = new Set();
+    kept.forEach(function (entry) {
+      if (!seenBody.has(entry.body)) {
+        seenBody.add(entry.body);
+        byBody.push(entry);
+      }
+    });
+    if (byBody.length === 1) {
+      return byBody[0].body;
+    }
+    return kept.map(function (entry) {
+      return entry.source ? entry.source + ":" + entry.body : entry.body;
+    }).join("|");
+  }
+
   function normalizeDisplayValues(rows) {
     // 只在展示行上做：`publishedRawRows` 的完整 JSON/CSV 下载仍是原始值，不进这里。
     return rows.map(function (row) {
@@ -508,6 +635,11 @@
       if (next["官方指导价"] != null) { next["官方指导价"] = normalizePriceText(next["官方指导价"]); }
       ["纯电续航(km)", "百公里加速(s)"].forEach(function (field) {
         if (next[field] != null) { next[field] = normalizeMeasurementText([next[field]], field === "纯电续航(km)"); }
+      });
+      Object.keys(next).forEach(function (field) {
+        if (!GENERAL_CELL_SKIP_COLS[field] && next[field] != null) {
+          next[field] = normalizeGeneralCellDisplay(field, next[field]);
+        }
       });
       return next;
     });
@@ -2051,7 +2183,7 @@
 
   function normalizeInstrumentSize(row, next) {
     var readings = new Map();
-    ["液晶仪表尺寸", INSTRUMENT_SIZE_COLUMN].forEach(function (name) {
+    ["液晶仪表尺寸", "仪表屏幕尺寸(英寸)", INSTRUMENT_SIZE_COLUMN].forEach(function (name) {
       var unknown = [];
       var source = "";
       splitDisplaySegments(row[name]).forEach(function (part) {
@@ -2188,12 +2320,12 @@
     "engine_max_torque": "发动机最大扭矩(N·m)",
     "electric_max_power": "电机最大功率(kW)",
     "electric_max_torque": "电机最大扭矩(N·m)",
-    "total_electric_power": "电机总功率(kW)",
-    "total_electric_torque": "电机总扭矩(N·m)",
+    "total_electric_power": "电动机总功率(kW)",
+    "total_electric_torque": "电动机总扭矩(N·m)",
     "fuel_consumption": "油耗(L/100km)",
     "filter_group_capacity_l": "排量(L)分组",
     "ota_version": "OTA版本",
-    "electric_door": "电动门",
+    "electric_door": "自动开合车门",
     "可调式运动排气声浪": "可变排气声浪",
     "可调式高性能运动排气声浪": "可变排气声浪",
     "循迹倒车功能": "循迹倒车",
@@ -2202,7 +2334,7 @@
     "后风挡安全气囊": "后风窗安全气囊",
     "后风挡气囊": "后风窗安全气囊",
     "流媒体外后视镜显示屏": "电子外后视镜显示屏",
-    "对外放电": "对外放电功能",
+    "对外放电": "对外放电(V2L)",
     "电吸后尾门": "电吸尾门",
     "液晶仪表屏幕像素密度(PPI)": "仪表屏幕像素密度(PPI)",
     "仪表盘屏幕像素密度": "仪表屏幕像素密度(PPI)",
@@ -2226,7 +2358,7 @@
 
   var SCALAR_LEGACY_ALIAS_COLUMNS = new Set([
     "接近角(°)", "离去角(°)", "最大爬坡度(%)", "牵引重量(kg)", "油耗(L/100km)",
-    "发动机最大扭矩(N·m)", "电机最大扭矩(N·m)", "电机总扭矩(N·m)"
+    "发动机最大扭矩(N·m)", "电机最大扭矩(N·m)", "电动机总扭矩(N·m)"
   ]);
 
   function mergeSpellingAliasValues(values, numericColumn) {
@@ -2283,7 +2415,7 @@
     "35.4英寸4K一体远端屏": ["远端屏尺寸(in)", "35.4"],
     "48 英寸 Skyline 数字天际线": ["远端屏尺寸(in)", "48"],
     "40W外置扬声器": ["外置扬声器功率(W)", "40"],
-    "移动电站3.3kw对外放电": ["对外放电功率(kW)", "3.3"],
+    "移动电站3.3kw对外放电": ["VTOL最大对外放电功率", "3.3"],
     "2个涉水雷达": ["涉水雷达数量(个)", "2"],
     "全车9处磁吸生态接口": ["磁吸生态接口数量(个)", "9"]
   };
@@ -2739,14 +2871,15 @@
       var values = parseMeasurementValues(parts.join("|"), column === "纯电续航(km)");
       return values && values.map(function (entry) { return Number(entry.number); });
     }
-    var unit = /\(([^()]+)\)$/.exec(column);
+    var unitMatch = /\(([^()]+)\)$/.exec(column);
+    var unit = unitMatch ? unitMatch[1].toLowerCase() : (column === "最小转弯半径" ? "m" : "");
     var numbers = parts.map(function (part) {
-      if (unit && unit[1].toLowerCase() === "kw") {
+      if (unit === "kw") {
         // The source lists kW followed by the equivalent metric horsepower.
         part = part.replace(/^(\d+(?:\.\d+)?)\s*(?:kW\s*)?[（(]\s*\d+(?:\.\d+)?\s*Ps\s*[）)]$/i, "$1");
       }
       var match = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(.*?)$/.exec(part);
-      return match && (!match[2] || unit && match[2].toLowerCase() === unit[1].toLowerCase()) ? Number(match[1]) : NaN;
+      return match && (!match[2] || (unit && match[2].toLowerCase() === unit)) ? Number(match[1]) : NaN;
     });
     return numbers.every(Number.isFinite) ? numbers : null;
   }
@@ -2815,8 +2948,13 @@
           return (!hasMin || Number(value) >= Number(filter.min)) && (!hasMax || Number(value) <= Number(filter.max));
         });
       }
-      if (condition.id === "vehicle_length" || condition.id === "vehicle_height" || condition.id === "curb_weight") {
-        return withinNumericBounds(numericObservations(condition.field, row[condition.field]), filter);
+      if (condition.id === "vehicle_length" || condition.id === "vehicle_height" || condition.id === "curb_weight" || condition.id === "turning_radius" || condition.id === "drag_coefficient" || condition.allowMissing) {
+        var obs = numericObservations(condition.field, row[condition.field]);
+        if (obs === null) { return false; }
+        if (!obs.length) {
+          return Boolean(condition.allowMissing);
+        }
+        return withinNumericBounds(obs, filter);
       }
       var rowValue = firstNumber(row[condition.field]);
       if (rowValue == null) {
@@ -3331,54 +3469,22 @@
   var AUDITED_COLUMN_GROUPS = [
     {category: "power", id: "drive-description", label: "动力系统描述",
      columns: ["动力描述", "发动机描述"]},
-    {category: "power", id: "drive-motor", label: "驱动电机",
-     columns: ["驱动电机数", "电机布局", "电机类型"]},
-    {category: "power", id: "charge-evidence", label: "补能 · 特定条件",
-     columns: ["特定条件闪充记录"]},
-    {category: "power", id: "charge-test", label: "实测快充",
-     columns: ["实测快充时间(h)", "实测电池快充电量范围(%)"]},
-    {category: "power", id: "charge-port", label: "充电接口",
-     columns: ["车辆充电口", "快充接口", "快充接口位置", "慢充接口位置", "感应式电动充电口盖", "双枪充电"]},
     {category: "power", id: "external-discharge", label: "对外放电",
      columns: ["对外放电功能", "对外供电功能", "对外放电(V2L)", "V2L对外放电接口",
        "对外放电功率(kW)", "对外交流放电功率(kW)", "对外直流放电功率(kW)", "对外放电最低允许值(%)",
        "VTOL移动电站功能", "VTOL对外放电功率", "VTOL最大对外放电功率", "VTOV对外放电功率", "VTOV最大对外放电功率"]},
     {category: "assist", id: "braking-distance", label: "制动距离 · 官方与实测",
      columns: ["官方100-0km/h制动(m)", "实测100-0km/h制动(m)"]},
-    {category: "seats", id: "massage-mode", label: "座椅通风与按摩",
-     columns: ["座椅按摩模式", "前后排座椅通风和按摩"]},
     {category: "seats", id: "powered-seat", label: "座椅电动调节 · 操作与防夹",
      columns: ["主、副驾座椅防夹", "第二排座椅防夹", "副驾座椅一键躺平/复位", "第二排座椅一键躺平/复位"]},
-    {category: "assist", id: "child-lock", label: "儿童安全锁",
-     columns: ["电子儿童锁", "电子儿童安全锁", "儿童模式和电子儿童安全锁"]},
     {category: "external", id: "remote-app", label: "App 与远程操作",
      columns: ["手机远程控制", "手机App远程控制", "手机APP远程功能", "远程控制", "远程控制功能", "远程操控"]},
-    {category: "external", id: "keyless-scope", label: "无钥匙进入 · 覆盖范围",
-     columns: ["无钥匙进入范围"]},
     {category: "external", id: "tailgate", label: "尾门开启与锁止",
      columns: ["电吸尾门", "电动后尾门", "感应式后尾门", "电动后尾门位置记忆"]},
-    {category: "hardware", id: "accessory-ports", label: "座舱设备拓展接口",
-     columns: ["磁吸生态接口数量(个)", "中央后视镜拓展接口数量(个)", "仪表台生态拓展接口数量(个)",
-       "中控屏拓展接口数量(个)", "前排椅背拓展接口数量(个)"]},
-    {category: "hardware", id: "instrument-display", label: "仪表屏幕",
-     columns: ["仪表屏幕像素密度(PPI)", "仪表屏幕分辨率(px)", "仪表屏幕刷新率(Hz)", "仪表屏幕亮度(nit)", "仪表屏幕色彩(万色)"]},
-    {category: "hardware", id: "exterior-audio", label: "音响 · 车外扬声器",
-     columns: ["车外扬声器数量", "外置扬声器功率(W)"]},
-    {category: "chassis", id: "air-suspension", label: "空气悬架 · 形式与配置",
-     columns: ["空气悬架", "空气悬架类型", "魔毯智能空气悬挂系统"]},
     {category: "chassis", id: "terrain", label: "通过性与牵引",
      columns: ["接近角(°)", "离去角(°)", "通过角(°)", "纵向通过角(°)",
-       "最大爬坡度(%)", "最大爬坡角度(°)", "牵引重量(kg)"]},
-    {category: "chassis", id: "rear-steering", label: "后轮与四轮转向",
-     columns: ["四轮转向", "后轮转向", "后轮转向系统", "主动后轮转向", "后轮转向角度(°)"]},
-    {category: "chassis", id: "low-speed-maneuvering", label: "低速机动",
-     columns: ["特色掉头技术", "原地掉头", "圆规掉头", "智能蟹行"]},
-    {category: "external", id: "exterior-mirrors", label: "外后视镜功能 · 记忆",
-     columns: ["外后视镜功能", "外后视镜记忆", "后视镜记忆"]},
-    {category: "external", id: "digital-mirrors", label: "电子外后视镜",
-     columns: ["超清电子外后视镜", "电子外后视镜功能", "电子外后视镜显示屏"]},
-    {category: "power", id: "battery-thermal", label: "电池温控",
-     columns: ["电池温度管理", "电池温度管理系统", "电池温控(加热)", "电池温控(冷却)"]}
+       "最大爬坡度(%)", "最大爬坡角度(°)", "牵引重量(kg)", "准拖挂车总质量(kg)",
+       "拖挂钩", "拖车资质", "拖车取电口", "最大涉水深度(mm)", "涉水感应系统", "涉水喉", "涉水雷达数量(个)"]}
   ];
 
   function columnPath(column) {
@@ -4365,15 +4471,16 @@
     var max = rangeBoundText(filter.max);
     // 下限 0 是没有信息量的边界（"≥0" 恒真），不往标签上写；上限 0 是真条件，照旧显示。
     if (isZeroBound(min)) { min = ""; }
+    var suffix = condition.allowMissing ? "(含空值)" : "";
     if (min && max) {
       // 正下限 + 上限：两边都写，语义与改动前一致，只是不再出现 `≥0`。
-      return condition.label + " ≥" + min + " ≤" + max;
+      return condition.label + " ≥" + min + " ≤" + max + suffix;
     }
     if (max) {
-      return condition.label + " ≤" + max;
+      return condition.label + " ≤" + max + suffix;
     }
     if (min) {
-      return condition.label + " ≥" + min;
+      return condition.label + " ≥" + min + suffix;
     }
     return condition.label;
   }
