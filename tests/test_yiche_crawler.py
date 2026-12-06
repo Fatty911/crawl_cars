@@ -1359,3 +1359,44 @@ def test_explicit_checkpoint_does_not_expand_discovery(tmp_path, monkeypatch):
         "--output", str(tmp_path / "output.json"), "--checkpoint", str(tmp_path / "checkpoint.json"),
     ])
     assert yiche.main() == 0
+
+
+def test_extract_from_config_api_recovers_concrete_sublist_descs_instead_of_bare_dot():
+    payload = {
+        "data": [
+            {
+                "items": [
+                    {
+                        "name": "车型",
+                        "paramValues": [{"value": "2026款 尊享版", "id": "9001", "status": 1}],
+                    },
+                    {
+                        "name": "前轮胎",
+                        "paramValues": [
+                            {"value": "", "subList": [{"desc": "245/50 R20", "value": "●"}]}
+                        ],
+                    },
+                    {
+                        "name": "远程控制功能",
+                        "paramValues": [
+                            {
+                                "value": "",
+                                "subList": [
+                                    {"desc": "车门控制", "value": "●"},
+                                    {"desc": "空调控制", "value": "标配"},
+                                    {"desc": "座椅加热", "value": "○"},
+                                ],
+                            }
+                        ],
+                    },
+                ]
+            }
+        ]
+    }
+    rows = yiche.extract_from_config_api(payload, yiche.make_target("2001", "测试品牌", "测试车系"))
+    assert len(rows) == 1
+    assert rows[0]["前轮胎"] == "245/50 R20"
+    assert rows[0]["前轮胎 - 245/50 R20"] == "●"
+    assert rows[0]["远程控制功能"] == "车门控制|空调控制|○ 座椅加热"
+    assert rows[0]["远程控制功能 - 车门控制"] == "●"
+    assert rows[0]["远程控制功能 - 座椅加热"] == "○"

@@ -102,6 +102,7 @@ def collect(args, output: Path) -> None:
             deadline = time.monotonic() + max(30, args.runtime_seconds - 20)
             series_urls = args.series[:args.max_series] if args.max_series else args.series
             collected_rows = []
+            last_error = None
             for idx, url in enumerate(series_urls):
                 remaining_time = int(deadline - time.monotonic())
                 if collected_rows and remaining_time < 20:
@@ -114,23 +115,47 @@ def collect(args, output: Path) -> None:
                 elif fallback_targets is not None:
                     targets_arg = ["--target-manifest", str(fallback_targets)]
                 item_pending = attempt / f"rows-{idx}.json"
+                item_checkpoint = attempt / f"checkpoint-{idx}.json"
                 item_argv = [
                     sys.executable, str(CRAWLER), "--url-file", "",
                     "--output", str(item_pending),
-                    "--checkpoint", str(attempt / f"checkpoint-{idx}.json"),
+                    "--checkpoint", str(item_checkpoint),
                     "--time-limit", str(max(20, remaining_time)),
                     "--no-discovery", "--max-series", "1", "--url", url,
                     *targets_arg,
                 ]
-                subprocess.run(item_argv, cwd=ROOT, env=env, check=True)
+                proc = subprocess.run(item_argv, cwd=ROOT, env=env, check=False)
+                if proc.returncode != 0:
+                    stop_reason = ""
+                    if item_checkpoint.is_file():
+                        try:
+                            ckpt = json.loads(item_checkpoint.read_bytes())
+                            stop_reason = str(ckpt.get("stop_reason") or "")
+                        except (OSError, ValueError):
+                            stop_reason = ""
+                    print(
+                        f"Yiche series skipped on failure: url={url} rc={proc.returncode}"
+                        + (f" stop_reason={stop_reason}" if stop_reason else ""),
+                        flush=True,
+                    )
+                    last_error = subprocess.CalledProcessError(proc.returncode, item_argv)
+                    continue
+                if not item_pending.is_file():
+                    continue
                 item_rows = json.loads(item_pending.read_bytes())
                 if not isinstance(item_rows, list):
                     raise ValueError("Yiche crawler output must be a list of trim rows")
+                if not item_rows:
+                    continue
                 if collected_rows and len(collected_rows) + len(item_rows) > args.max_rows:
                     break
                 collected_rows.extend(item_rows)
                 if len(collected_rows) >= args.max_rows:
                     break
+            if not collected_rows:
+                if last_error is not None:
+                    raise last_error
+                raise RuntimeError("Yiche multi-series collection produced 0 rows")
             write_json(pending, collected_rows)
         else:
             argv = [

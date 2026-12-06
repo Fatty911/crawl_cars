@@ -1077,7 +1077,31 @@ def extract_from_config_api(payload, target=None):
                 base_info = parse_yiche_base_info(raw_value)
                 value = clean_text(raw_value.get("value"))
                 if (not value or value == "-") and raw_value.get("subList"):
-                    value = clean_text(raw_value["subList"][0].get("value"))
+                    standard_descs = []
+                    optional_descs = []
+                    fallback_values = []
+                    for sub_entry in raw_value["subList"]:
+                        if not isinstance(sub_entry, dict):
+                            continue
+                        sub_desc = clean_text(sub_entry.get("desc"))
+                        sub_value = clean_text(sub_entry.get("value"))
+                        if sub_value in {"", "-"}:
+                            continue
+                        if sub_value not in fallback_values:
+                            fallback_values.append(sub_value)
+                        if not sub_desc or sub_value.startswith("#"):
+                            continue
+                        if re.match(r"^(?:●+|标配|标准配置|支持|具备|配备|有)(?:（标配）|\(标配\))?$", sub_value):
+                            if sub_desc not in standard_descs:
+                                standard_descs.append(sub_desc)
+                        elif re.match(r"^(?:○+|选配|选装)", sub_value):
+                            entry_text = sub_desc if sub_value in {"○", "选配", "选装"} else f"{sub_desc}({sub_value})"
+                            if f"○ {entry_text}" not in optional_descs:
+                                optional_descs.append(f"○ {entry_text}")
+                    if standard_descs or optional_descs:
+                        value = "|".join(standard_descs + optional_descs)
+                    elif fallback_values:
+                        value = fallback_values[0]
                 # paramType=2 的项目把子功能放在 subList[].desc 里，例如"大灯功能"下的
                 # 自动开闭、"远程控制功能"下的车辆启动。只取 subList[0] 的符号会把整张
                 # 子项表压成一个 ●，使下游条件无法判断具体配置。此处按子项增量展开，
