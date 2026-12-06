@@ -56,12 +56,6 @@
     "能源类型",
     "官方指导价",
     "上市时间",
-    "NOA城市领航",
-    "远程启动",
-    "远程控制",
-    "蓝牙/数字钥匙",
-    "座椅记忆",
-    "外后视镜记忆",
     "百公里加速(s)",
     "纯电续航(km)",
     "长(mm)",
@@ -84,7 +78,6 @@
     "整备质量(kg)",
     "后排出风口",
     "后排独立空调",
-    "热泵管理系统",
     "后排隐私玻璃",
     "行李舱12V电源接口",
     "辅助驾驶级别",
@@ -1081,6 +1074,27 @@
       "defaultMax": ""
     },
     {
+      "id": "turning_radius",
+      "label": "转弯半径",
+      "type": "range",
+      "field": "最小转弯半径",
+      "unit": "m",
+      "defaultMin": "",
+      "defaultMax": "5.5",
+      "defaultEnabled": true
+    },
+    {
+      "id": "drag_coefficient",
+      "label": "风阻系数",
+      "type": "range",
+      "field": "风阻系数(Cd)",
+      "unit": "Cd",
+      "defaultMin": "",
+      "defaultMax": "0.25",
+      "allowMissing": true,
+      "defaultEnabled": true
+    },
+    {
       "id": "city_navigation",
       "label": "NOA城市领航",
       "type": "feature",
@@ -1692,7 +1706,8 @@
           "conditionIds": [
             "vehicle_length",
             "vehicle_height",
-            "curb_weight"
+            "curb_weight",
+            "drag_coefficient"
           ],
           "columnPatterns": [
             "^长[×*x宽]|^长度|^宽度|^高度|^车长|^车宽|^车高|^轴距|^车身|^车门|门把手|侧滑门|^车窗|^车顶|^后备|^前备|^尾门|^天窗|天幕|^行李|^整备|^满载|^最大满载|^最大载|^风阻|^车重|^整车质量|^外观颜色|货箱尺寸|扰流板|^(?:长|宽|高)\\(mm\\)$"
@@ -1959,7 +1974,8 @@
           "label": "行驶与制动",
           "desktopGroupId": "smart",
           "conditionIds": [
-            "rear_wheel_steering"
+            "rear_wheel_steering",
+            "turning_radius"
           ],
           "columnPatterns": [
             "悬挂|悬架|驱动方式|驱动形式|驱动电机数|^变速|^挡位|^转向|^方向盘|^轮胎|^轮毂|^备胎|制动器|差速|限滑|^底盘|^四驱|^后轮|^前轮|^换挡形式$|^最小转弯半径(?:\\(m\\))?$|驾驶模式|制动能量回收|蠕行|坦克转弯|防倾杆|稳定杆|线控|魔毯|通过角|最小离地间隙|涉水深度|牵引|准拖|绞盘"
