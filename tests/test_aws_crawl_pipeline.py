@@ -1912,5 +1912,123 @@ class FollowRefAndSemiMonthlyTests(unittest.TestCase):
                     collect_yc.collect(args, out_dir)
 
 
+class FollowRefFailedRunReconciliationTests(unittest.TestCase):
+    def _fixture(self, *, override_prov=None, rec_conclusion="success"):
+        head_42 = "e" * 40
+        head_43 = "f" * 40
+        payload = json.dumps([{"fixture_id": 1}]).encode()
+        asset = {"size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
+        provenance = {
+            "awsRawRelease": TAG,
+            "awsRawManifestSha256": "c" * 64,
+            "codeCommit": head_43,
+            "awsRawProducerCommit": PRODUCER,
+            "workflowRunId": "43",
+            "workflowRunAttempt": "1",
+            "inputRelease": "cnb-data-20261206-remerged-verified-r99a1",
+        }
+        if override_prov:
+            provenance.update(override_prov)
+        manifest_bytes = json.dumps({
+            "date": "20261206",
+            "rowCount": 1,
+            "filteredRowCount": 1,
+            "files": {
+                "latestJsonChunks": [dict(asset, path="data/latest.0.json", rowCount=1)],
+                "filteredJson": "data/filtered.json",
+                "additionalDataAssets": [dict(asset, path="data/filtered.json")],
+            },
+            "provenance": provenance,
+        }).encode()
+        failed_run = {
+            "id": 42, "event": "workflow_dispatch", "head_sha": head_42, "head_branch": "main",
+            "path": ".github/workflows/" + pipeline.WORKFLOW, "status": "completed",
+            "conclusion": "failure", "run_attempt": 1,
+        }
+        rec_run = {
+            "id": 43, "event": "workflow_dispatch", "head_sha": head_43, "head_branch": "main",
+            "path": ".github/workflows/" + pipeline.WORKFLOW, "status": "completed",
+            "conclusion": rec_conclusion, "run_attempt": 1,
+        }
+        release = {
+            "tag_name": "cnb-data-20261206-remerged-verified-r43a1",
+            "draft": False, "prerelease": False, "immutable": True,
+            "assets": [
+                {"name": "manifest.json", "state": "uploaded", "size": len(manifest_bytes),
+                 "digest": "sha256:" + hashlib.sha256(manifest_bytes).hexdigest()},
+                {"name": "verified-site.zip", "state": "uploaded", "size": 10, "digest": "sha256:" + "d" * 64},
+            ],
+        }
+        actions = FakeActions(head=head_42, conclusion="failure")
+
+        def api(method, path, body=None):
+            actions.calls.append((method, path, body))
+            if path == "/actions/runs/42":
+                return failed_run
+            if path == "/actions/runs/43":
+                return rec_run
+            if path == "/releases/tags/cnb-data-20261206-remerged-verified-r43a1":
+                return release
+            raise AssertionError(f"unexpected API call: {method} {path}")
+
+        actions.api = api
+        state = {
+            "tag": TAG,
+            "raw_manifest_sha256": "c" * 64,
+            "dispatch": {
+                "status": "pending",
+                "raw_tag": TAG,
+                "baseline_tag": "cnb-data-20261206-remerged-verified-r40a1",
+                "run_id": 42,
+                "head_sha": head_42,
+            },
+        }
+        plan = {
+            "producer_commit": PRODUCER,
+            "processing": {
+                "ref": "main",
+                "follow_ref": True,
+                "workflow": pipeline.WORKFLOW,
+                "pages_base": "https://cars.jiucai.eu.org/",
+            },
+        }
+
+        def page(url, bound):
+            if url.endswith("data/manifest.json"):
+                return manifest_bytes
+            if url.endswith("index.html"):
+                return b"<html>ok</html>"
+            return payload
+
+        return state, plan, actions, page, head_43
+
+    def test_follow_ref_reconciles_failed_run_when_pages_proves_exact_superseding_run(self):
+        state, plan, actions, page, head_43 = self._fixture()
+        saves = []
+        pipeline.advance_processing(state, plan, actions, lambda: saves.append(copy.deepcopy(state)), page)
+        self.assertTrue(state["complete"])
+        self.assertEqual(state["dispatch"]["superseded_failed_run_id"], 42)
+        self.assertEqual(state["dispatch"]["run_id"], 43)
+        self.assertEqual(state["dispatch"]["head_sha"], head_43)
+        self.assertTrue(state["dispatch"]["reconciled_from_pages_provenance"])
+        self.assertTrue(state["dispatch"]["reconciled_after_failed_run"])
+        self.assertEqual(state["dispatch"]["processed_release"], "cnb-data-20261206-remerged-verified-r43a1")
+        self.assertFalse(any(method == "POST" for method, _, _ in actions.calls))
+        self.assertGreaterEqual(len(saves), 2)
+
+    def test_follow_ref_failed_run_still_fails_closed_without_matching_pages_provenance(self):
+        for bad_prov in (
+            {"awsRawRelease": "aws-raw-other"},
+            {"awsRawManifestSha256": "0" * 64},
+            {"codeCommit": "1" * 40},
+        ):
+            with self.subTest(bad_prov=bad_prov):
+                state, plan, actions, page, _ = self._fixture(override_prov=bad_prov)
+                with self.assertRaisesRegex(pipeline.PipelineError, "exact processing run failed; cursor was not advanced"):
+                    pipeline.advance_processing(state, plan, actions, lambda: None, page)
+                self.assertFalse(state.get("complete", False))
+                self.assertEqual(state["dispatch"]["run_id"], 42)
+
+
 if __name__ == "__main__":
     unittest.main()

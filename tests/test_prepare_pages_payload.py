@@ -938,3 +938,50 @@ def test_bsyp_multi_trim_same_price_links_mutual_best_and_blocks_conflicts():
     c2 = component_row("仅易车", "26款 45 TFSI 典藏版", 官方指导价="45.49万", **{"座位数(个)": "7"})
     blocked, _ = MODULE.annotate_safe_visible_components([c1, c2])
     assert all("跨源归并ID" not in r for r in blocked)
+
+
+def test_complementary_bsyp_links_provider_id_enrichment_and_blocks_conflicts():
+    legacy_multi = component_row(
+        "汽车之家+懂车帝",
+        "捷途旅行者 2025款 2.0TD DCT 四驱银龙之翼Air",
+        model_id="77910",
+        官方指导价="21.49万",
+    )
+    legacy_multi["车款ID_汽车之家"] = "77910"
+    fresh_dcd = component_row(
+        "仅懂车帝",
+        "2.0TD 四驱 银龙之翼Air",
+        官方指导价="21.49万",
+    )
+    fresh_dcd["懂车帝车型ID"] = "991234"
+    fresh_dcd.pop("车款ID", None)
+
+    ann, stats = MODULE.annotate_safe_visible_components([legacy_multi, fresh_dcd])
+    ann2, _ = MODULE.annotate_safe_visible_components(ann)
+    assert [r.get("跨源归并ID") for r in ann] == [r.get("跨源归并ID") for r in ann2]
+    assert [r.get("跨源归并证据") for r in ann] == [r.get("跨源归并证据") for r in ann2]
+    assert ann[0]["跨源归并ID"].startswith("visible-f-v5:")
+    assert ann[0]["跨源归并ID"] == ann[1]["跨源归并ID"]
+    assert stats["visibleFCompBsypTwoSourceComponents"] == 1
+
+    # Conflicting DCD exact IDs on overlapping source must block Pass 5 linkage
+    conflict_multi = dict(legacy_multi, 懂车帝车型ID="888888")
+    blocked, _ = MODULE.annotate_safe_visible_components([conflict_multi, fresh_dcd])
+    assert all("跨源归并ID" not in r for r in blocked)
+
+
+def test_complementary_bsyp_absorbs_third_source_into_existing_component_idempotently():
+    existing_a = component_row("仅汽车之家", "皓影 2026款 185KM 理想版", model_id="77911", 官方指导价="13.99万")
+    existing_a["车款ID_汽车之家"] = "77911"
+    existing_b = component_row("仅汽车之家", "皓影 2026款 185KM 理想版", model_id="77911", 官方指导价="13.99万")
+    existing_b["车款ID_汽车之家"] = "77911"
+    existing_b["备注"] = "duplicate-observation"
+    third_yc = component_row("仅易车", "26款 185KM 理想版", model_id="189999", 官方指导价="13.99万")
+    third_yc["车款ID_易车"] = "189999"
+
+    ann, stats = MODULE.annotate_safe_visible_components([existing_a, existing_b, third_yc])
+    ann2, _ = MODULE.annotate_safe_visible_components(ann)
+    assert [r.get("跨源归并ID") for r in ann] == [r.get("跨源归并ID") for r in ann2]
+    assert ann[0]["跨源归并ID"].startswith("visible-f-v5:")
+    assert len({r.get("跨源归并ID") for r in ann}) == 1
+    assert stats["visibleFCompBsypTwoSourceComponents"] == 1

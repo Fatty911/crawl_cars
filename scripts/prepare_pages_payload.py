@@ -82,6 +82,7 @@ VISIBLE_COMPONENT_SCHEMA = "visible-f-v1"
 VISIBLE_ABSORPTION_SCHEMA = "visible-f-v2"
 VISIBLE_APPROVED_SCHEMA = "visible-f-v3"
 VISIBLE_BSYP_SCHEMA = "visible-f-v4"
+VISIBLE_COMPLEMENTARY_BSYP_SCHEMA = "visible-f-v5"
 _BSYP_PRICE_PATTERN = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(?:万(?:元)?)?\s*$")
 _MODEL_TEXT_PUNCTUATION = re.compile(r"[·・,，.。/／\\()（）\-_+]")
 _EXTRA_TIER_PATTERN = re.compile(
@@ -1870,7 +1871,6 @@ def _annotate_cross_source_bsyp_components(
                 ),
                 "key": node["key"],
                 "ids": _model_id_fields(node["row"]),
-                "payloadIndexes": node["indexes"],
             }
             for node in sorted(
                 comp_nodes,
@@ -1915,6 +1915,310 @@ def _annotate_cross_source_bsyp_components(
     return annotated, {k: v for k, v in stats.items() if v}
 
 
+_SENTINEL_ID_VALUES = frozenset({"", "-", "--", "无", "none", "null"})
+_YICHE_LINK_ID_PATTERN = re.compile(r"^https://car\.yiche\.com/[a-z][a-z0-9-]*/m([1-9][0-9]{0,11})(?:/peizhi)?/?$")
+
+
+def _clean_exact_id_value(value: Any) -> str:
+    text = str(value if value is not None else "").strip()
+    return "" if text.lower() in _SENTINEL_ID_VALUES else text
+
+
+def _unit_exact_provider_ids(rows: list[dict[str, Any]]) -> tuple[dict[str, set[str]], bool]:
+    """Collect per-provider exact IDs matching frontend skuSourceLinks semantics."""
+    collected: dict[str, set[str]] = {}
+    for row in rows:
+        row_sources = set(atomic_source_names(row.get("数据来源")))
+        ah_vals = {
+            _clean_exact_id_value(row.get(field))
+            for field in ("车款ID_汽车之家", "汽车之家车款ID")
+        } - {""}
+        if not ah_vals and "汽车之家" in row_sources and "易车" not in row_sources:
+            fallback = _clean_exact_id_value(row.get("车款ID"))
+            if fallback:
+                ah_vals.add(fallback)
+        if ah_vals:
+            collected.setdefault("汽车之家", set()).update(ah_vals)
+
+        dcd_vals = {
+            _clean_exact_id_value(row.get(field))
+            for field in ("车款ID_懂车帝", "懂车帝车型ID")
+        } - {""}
+        if dcd_vals:
+            collected.setdefault("懂车帝", set()).update(dcd_vals)
+
+        yc_vals = {
+            _clean_exact_id_value(row.get(field))
+            for field in ("车款ID_易车", "易车车型ID")
+        } - {""}
+        yc_link = _clean_exact_id_value(row.get("易车车型链接"))
+        if yc_link:
+            match = _YICHE_LINK_ID_PATTERN.match(yc_link)
+            yc_vals.add(match.group(1) if match else yc_link)
+        if not yc_vals and row_sources == {"易车"}:
+            fallback = _clean_exact_id_value(row.get("车款ID"))
+            if fallback:
+                yc_vals.add(fallback)
+        if yc_vals:
+            collected.setdefault("易车", set()).update(yc_vals)
+
+    has_conflict = any(len(values) > 1 for values in collected.values())
+    singletons = {source: next(iter(values)) for source, values in collected.items() if len(values) == 1}
+    return singletons, has_conflict
+
+
+def _annotate_complementary_bsyp_components(
+    rows: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Pass 5: link complementary units (multi-row or complementary exact IDs) in exact BSYP buckets."""
+    annotated = [dict(row) for row in rows]
+    nodes = _frontend_nodes(annotated, key_function=_strict_frontend_visible_key)
+    units: list[dict[str, Any]] = []
+    vid_to_unit: dict[str, int] = {}
+    for index, node in enumerate(nodes):
+        row = node["row"]
+        vid = str(row.get(VISIBLE_COMPONENT_ID, "") or "").strip()
+        if vid and vid in vid_to_unit:
+            unit = units[vid_to_unit[vid]]
+            unit["node_idxs"].append(index)
+            unit["indexes"].extend(node["indexes"])
+            unit["sources"] |= set(node["sources"])
+        else:
+            unit = {
+                "node_idxs": [index],
+                "indexes": list(node["indexes"]),
+                "sources": set(node["sources"]),
+                "vid": vid,
+                "row": row,
+            }
+            if vid:
+                vid_to_unit[vid] = len(units)
+            units.append(unit)
+
+    series_multi_units: dict[str, list[int]] = {}
+    buckets: dict[tuple[str, str, int, str], list[int]] = {}
+    for uidx, unit in enumerate(units):
+        unit_rows = [annotated[i] for i in unit["indexes"]]
+        exact_ids, id_conflict = _unit_exact_provider_ids(unit_rows)
+        unit["exact_ids"] = exact_ids
+        unit["id_conflict"] = id_conflict
+        unit["model_ids"] = {mid for r in unit_rows for mid in _model_ids(r)}
+        unit["raw_car_ids"] = {rid for r in unit_rows for rid in _raw_car_id(r)}
+        sy_key = canonical_series_year_key(unit["row"])
+        if unit["vid"] or len(unit["sources"]) > 1:
+            if sy_key:
+                series_multi_units.setdefault(sy_key, []).append(uidx)
+        if id_conflict or not unit["sources"]:
+            continue
+        bs = canonical_brand_series(unit["row"])
+        year = model_year(unit["row"])
+        price = _bsyp_price_key(unit["row"])
+        if bs and year is not None and price:
+            buckets.setdefault((bs[0], bs[1], year, price), []).append(uidx)
+
+    def _units_complementary(left: dict[str, Any], right: dict[str, Any]) -> bool:
+        for provider in left["exact_ids"].keys() & right["exact_ids"].keys():
+            if left["exact_ids"][provider] != right["exact_ids"][provider]:
+                return False
+        overlap = left["sources"] & right["sources"]
+        if not overlap:
+            return bool(
+                left["vid"]
+                or right["vid"]
+                or len(left["indexes"]) > 1
+                or len(right["indexes"]) > 1
+            )
+        if any(s in left["exact_ids"] and s in right["exact_ids"] for s in overlap):
+            return False
+        adds_overlap_id = any((s in left["exact_ids"]) != (s in right["exact_ids"]) for s in overlap)
+        return adds_overlap_id
+
+    def _has_unit_external_id_competition(comp_uidxs: list[int]) -> bool:
+        comp_set = set(comp_uidxs)
+        sy_key = canonical_series_year_key(units[comp_uidxs[0]]["row"])
+        for m_uidx in series_multi_units.get(sy_key, ()):
+            if m_uidx in comp_set:
+                continue
+            m_unit = units[m_uidx]
+            for u_idx in comp_uidxs:
+                u_unit = units[u_idx]
+                if not (u_unit["sources"] & m_unit["sources"]):
+                    continue
+                if (u_unit["model_ids"] & m_unit["model_ids"]) or (u_unit["raw_car_ids"] & m_unit["raw_car_ids"]):
+                    return True
+        return False
+
+    def _unit_name_overlap(left: dict[str, Any], right: dict[str, Any]) -> bool:
+        return any(
+            _bsyp_has_name_overlap(nodes[a], nodes[b])
+            for a in left["node_idxs"]
+            for b in right["node_idxs"]
+        )
+
+    def _best_node_pair(left: dict[str, Any], right: dict[str, Any]) -> tuple[float, list[str]]:
+        best_score = -1.0
+        best_reasons: list[str] = []
+        for a in left["node_idxs"]:
+            for b in right["node_idxs"]:
+                sc, rs = _component_pair_score(nodes[a], nodes[b])
+                if sc > best_score:
+                    best_score = sc
+                    best_reasons = rs
+        return max(best_score, 0.0), best_reasons
+
+    accepted: list[tuple[list[int], dict[tuple[int, int], tuple[float, list[str]]]]] = []
+    for _bkey, bucket_uidxs in sorted(buckets.items()):
+        if len(bucket_uidxs) < 2:
+            continue
+        edge_info: dict[tuple[int, int], tuple[float, list[str]]] = {}
+        neighbors: dict[int, list[tuple[int, float]]] = {}
+        for pos, u_idx in enumerate(bucket_uidxs):
+            for v_idx in bucket_uidxs[pos + 1:]:
+                u_unit, v_unit = units[u_idx], units[v_idx]
+                if not _units_complementary(u_unit, v_unit):
+                    continue
+                if _raw_component_conflict_reason(u_unit["node_idxs"] + v_unit["node_idxs"], nodes, annotated):
+                    continue
+                if _has_unit_external_id_competition([u_idx, v_idx]):
+                    continue
+                if not _unit_name_overlap(u_unit, v_unit):
+                    continue
+                sc, rs = _best_node_pair(u_unit, v_unit)
+                edge_info[(u_idx, v_idx)] = (sc, rs)
+                neighbors.setdefault(u_idx, []).append((v_idx, sc))
+                neighbors.setdefault(v_idx, []).append((u_idx, sc))
+        if not edge_info:
+            continue
+
+        if len(bucket_uidxs) == 2 and (bucket_uidxs[0], bucket_uidxs[1]) in edge_info:
+            u_idx, v_idx = bucket_uidxs
+            sc, rs = edge_info[(u_idx, v_idx)]
+            accepted.append(([u_idx, v_idx], {(u_idx, v_idx): (sc, [*rs, "complementary_bsyp_unique"])}))
+            continue
+
+        mutual_adj: dict[int, set[int]] = {}
+        for (u_idx, v_idx), (sc, _rs) in edge_info.items():
+            u_rivals = [s2 for other, s2 in neighbors.get(u_idx, ()) if other != v_idx]
+            v_rivals = [s2 for other, s2 in neighbors.get(v_idx, ()) if other != u_idx]
+            u_ok = (not u_rivals) or (sc >= 0.50 and (sc - max(u_rivals)) >= 0.08 - 1e-12)
+            v_ok = (not v_rivals) or (sc >= 0.50 and (sc - max(v_rivals)) >= 0.08 - 1e-12)
+            if u_ok and v_ok:
+                mutual_adj.setdefault(u_idx, set()).add(v_idx)
+                mutual_adj.setdefault(v_idx, set()).add(u_idx)
+
+        visited: set[int] = set()
+        for start in sorted(mutual_adj):
+            if start in visited:
+                continue
+            comp: list[int] = []
+            stack = [start]
+            visited.add(start)
+            while stack:
+                cur = stack.pop()
+                comp.append(cur)
+                for nxt in mutual_adj.get(cur, ()):
+                    if nxt not in visited:
+                        visited.add(nxt)
+                        stack.append(nxt)
+            comp.sort()
+            if len(comp) < 2:
+                continue
+            seen_ids: dict[str, str] = {}
+            id_clash = False
+            for u_idx in comp:
+                for provider, id_val in units[u_idx]["exact_ids"].items():
+                    if provider in seen_ids and seen_ids[provider] != id_val:
+                        id_clash = True
+                        break
+                    seen_ids[provider] = id_val
+                if id_clash:
+                    break
+            if id_clash:
+                continue
+            all_node_idxs = [n_idx for u_idx in comp for n_idx in units[u_idx]["node_idxs"]]
+            if _raw_component_conflict_reason(all_node_idxs, nodes, annotated):
+                continue
+            if _has_unit_external_id_competition(comp):
+                continue
+            comp_edges: dict[tuple[int, int], tuple[float, list[str]]] = {}
+            for p_idx, u_idx in enumerate(comp):
+                for v_idx in comp[p_idx + 1:]:
+                    pair = (min(u_idx, v_idx), max(u_idx, v_idx))
+                    if pair in edge_info:
+                        sc, rs = edge_info[pair]
+                        comp_edges[pair] = (sc, [*rs, "complementary_bsyp_mutual"])
+            accepted.append((comp, comp_edges))
+
+    assigned_rows: set[int] = set()
+    component_source_counts: list[int] = []
+    for comp, comp_edge_map in accepted:
+        comp_node_idxs = [n_idx for u_idx in comp for n_idx in units[u_idx]["node_idxs"]]
+        comp_nodes = [nodes[n_idx] for n_idx in comp_node_idxs]
+        comp_edges = []
+        node_pos = {n_idx: pos for pos, n_idx in enumerate(comp_node_idxs)}
+        for p_idx, u_idx in enumerate(comp):
+            for v_idx in comp[p_idx + 1:]:
+                pair_info = comp_edge_map.get((min(u_idx, v_idx), max(u_idx, v_idx)))
+                if pair_info is None:
+                    continue
+                comp_edges.append((
+                    node_pos[units[u_idx]["node_idxs"][0]],
+                    node_pos[units[v_idx]["node_idxs"][0]],
+                    pair_info[0],
+                    pair_info[1],
+                ))
+        fingerprint = [
+            {
+                "sources": sorted(
+                    node["sources"],
+                    key=lambda source: _SOURCE_ORDER.get(source, 99),
+                ),
+                "key": node["key"],
+                "ids": _model_id_fields(node["row"]),
+            }
+            for node in sorted(
+                comp_nodes,
+                key=lambda item: (
+                    tuple(_SOURCE_ORDER.get(source, 99) for source in sorted(item["sources"])),
+                    item["key"],
+                ),
+            )
+        ]
+        digest = hashlib.sha256(
+            json.dumps(
+                fingerprint,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()[:24]
+        component_id = f"{VISIBLE_COMPLEMENTARY_BSYP_SCHEMA}:{digest}"
+        evidence = _component_evidence(
+            component_id,
+            comp_nodes,
+            comp_edges,
+            schema=VISIBLE_COMPLEMENTARY_BSYP_SCHEMA,
+        )
+        for u_idx in comp:
+            for row_index in units[u_idx]["indexes"]:
+                if row_index in assigned_rows:
+                    raise ValueError("payload row assigned to multiple visible-f-v5 components")
+                assigned_rows.add(row_index)
+                annotated[row_index][VISIBLE_COMPONENT_ID] = component_id
+                annotated[row_index][VISIBLE_COMPONENT_EVIDENCE] = evidence
+        component_source_counts.append(
+            len({s for u_idx in comp for s in units[u_idx]["sources"]})
+        )
+
+    stats = {
+        "visibleFCompBsypComponents": len(accepted),
+        "visibleFCompBsypRows": len(assigned_rows),
+        "visibleFCompBsypTwoSourceComponents": sum(c == 2 for c in component_source_counts),
+        "visibleFCompBsypThreeSourceComponents": sum(c == 3 for c in component_source_counts),
+    }
+    return annotated, {k: v for k, v in stats.items() if v}
+
+
 def annotate_safe_visible_components(
     rows: list[dict[str, Any]],
     absorption_scope: set[tuple[str, str, str, str]] | None = None,
@@ -1929,34 +2233,56 @@ def annotate_safe_visible_components(
         approved,
         absorption_scope=absorption_scope,
     )
-    annotated, bsyp_stats = _annotate_cross_source_bsyp_components(absorbed)
+    bsyped, bsyp_stats = _annotate_cross_source_bsyp_components(absorbed)
+    annotated, comp_bsyp_stats = _annotate_complementary_bsyp_components(bsyped)
     stats = dict(legacy_stats)
     stats.update(approved_stats)
     stats.update(absorption_stats)
     stats.update(bsyp_stats)
-    stats["visibleFResolvedComponents"] = (
-        legacy_stats.get("visibleFResolvedComponents", 0)
-        + approved_stats.get("visibleFApprovedComponents", 0)
-        + absorption_stats.get("visibleFAbsorbedComponents", 0)
-        + bsyp_stats.get("visibleFBsypComponents", 0)
-    )
-    stats["visibleFResolvedRows"] = (
-        legacy_stats.get("visibleFResolvedRows", 0)
-        + approved_stats.get("visibleFApprovedRows", 0)
-        + absorption_stats.get("visibleFAbsorbedPayloadRows", 0)
-        + bsyp_stats.get("visibleFBsypRows", 0)
-    )
-    stats["visibleFTwoSourceComponents"] = (
-        legacy_stats.get("visibleFTwoSourceComponents", 0)
-        + approved_stats.get("visibleFApprovedComponents", 0)
-        + absorption_stats.get("visibleFAbsorbedTwoSourceComponents", 0)
-        + bsyp_stats.get("visibleFBsypTwoSourceComponents", 0)
-    )
-    stats["visibleFThreeSourceComponents"] = (
-        legacy_stats.get("visibleFThreeSourceComponents", 0)
-        + absorption_stats.get("visibleFAbsorbedThreeSourceComponents", 0)
-        + bsyp_stats.get("visibleFBsypThreeSourceComponents", 0)
-    )
+    stats.update(comp_bsyp_stats)
+    if comp_bsyp_stats:
+        final_components: dict[str, set[str]] = {}
+        final_rows = 0
+        for row in annotated:
+            component_id = str(row.get(VISIBLE_COMPONENT_ID, "") or "").strip()
+            if not component_id:
+                continue
+            final_rows += 1
+            final_components.setdefault(component_id, set()).update(
+                atomic_source_names(row.get("数据来源"))
+            )
+        stats["visibleFResolvedComponents"] = len(final_components)
+        stats["visibleFResolvedRows"] = final_rows
+        stats["visibleFTwoSourceComponents"] = sum(
+            len(sources) == 2 for sources in final_components.values()
+        )
+        stats["visibleFThreeSourceComponents"] = sum(
+            len(sources) == 3 for sources in final_components.values()
+        )
+    else:
+        stats["visibleFResolvedComponents"] = (
+            legacy_stats.get("visibleFResolvedComponents", 0)
+            + approved_stats.get("visibleFApprovedComponents", 0)
+            + absorption_stats.get("visibleFAbsorbedComponents", 0)
+            + bsyp_stats.get("visibleFBsypComponents", 0)
+        )
+        stats["visibleFResolvedRows"] = (
+            legacy_stats.get("visibleFResolvedRows", 0)
+            + approved_stats.get("visibleFApprovedRows", 0)
+            + absorption_stats.get("visibleFAbsorbedPayloadRows", 0)
+            + bsyp_stats.get("visibleFBsypRows", 0)
+        )
+        stats["visibleFTwoSourceComponents"] = (
+            legacy_stats.get("visibleFTwoSourceComponents", 0)
+            + approved_stats.get("visibleFApprovedComponents", 0)
+            + absorption_stats.get("visibleFAbsorbedTwoSourceComponents", 0)
+            + bsyp_stats.get("visibleFBsypTwoSourceComponents", 0)
+        )
+        stats["visibleFThreeSourceComponents"] = (
+            legacy_stats.get("visibleFThreeSourceComponents", 0)
+            + absorption_stats.get("visibleFAbsorbedThreeSourceComponents", 0)
+            + bsyp_stats.get("visibleFBsypThreeSourceComponents", 0)
+        )
     return annotated, {key: value for key, value in stats.items() if value}
 
 
