@@ -71,6 +71,7 @@
     visibleColumns: new Set(),
     columnFilters: {},
     numericColumns: new Map(),
+    numericSteps: new Map(),
     rangeFilters: Object.assign({}, DEFAULT_RANGE_FILTERS),
     savedRangeFilters: {},
     featureFilters: Object.assign({}, DEFAULT_FEATURE_FILTERS),
@@ -1901,7 +1902,13 @@
           var specific = isSpecificOptionValue(column);
           var signals = rawSignals.map(function (part) {
             var text = stripSourceSegmentPrefix(part);
-            return /^(?:○|选配|选装)\s*(?:暂无价格|(?:[1-9]\d*|0)(?:\.\d+)?\s*(?:万元|元))?$/.test(text) ? "○" : text;
+            if (/^(?:○(?:\s*[（(]?\s*(?:选配|选装)\s*[)）]?)?|●\s*[（(]\s*(?:选配|选装)\s*[)）]|(?:选配|选装))(?:\s*(?:暂无价格|(?:[1-9]\d*|0)(?:\.\d+)?\s*(?:万元|元)))?$/.test(text)) {
+              return "○";
+            }
+            if (/^●\s*[（(]?\s*(?:标配|标准配置)\s*[)）]?$/.test(text)) {
+              return "●";
+            }
+            return text;
           });
           recordColumnObservation(column, value, brand, rawSignals, signals);
           if (!substantiveColumns.has(column) || !legacySubstantiveColumns.has(column)) {
@@ -3025,6 +3032,43 @@
     return state.numericColumns.get(column);
   }
 
+  function decimalPrecisionStep(decimals) {
+    if (decimals <= 0) { return "10"; }
+    if (decimals === 1) { return "1"; }
+    if (decimals === 2) { return "0.1"; }
+    return "0." + "0".repeat(decimals - 2) + "1";
+  }
+
+  function numericStepForColumn(column) {
+    if (!column) { return "any"; }
+    if (state.numericSteps.has(column)) { return state.numericSteps.get(column); }
+    var counts = new Map();
+    var total = 0;
+    state.rows.forEach(function (row) {
+      var values = numericObservations(column, row[column]);
+      if (!values || !values.length) { return; }
+      values.forEach(function (value) {
+        if (!Number.isFinite(value)) { return; }
+        var text = canonicalDecimal(String(value));
+        var dot = text.indexOf(".");
+        var decimals = dot === -1 ? 0 : text.length - dot - 1;
+        counts.set(decimals, (counts.get(decimals) || 0) + 1);
+        total += 1;
+      });
+    });
+    if (!total) { return "any"; }
+    var chosen = -1;
+    var maxObserved = 0;
+    counts.forEach(function (count, decimals) {
+      if (decimals > maxObserved) { maxObserved = decimals; }
+      if (count / total >= 0.02 && decimals > chosen) { chosen = decimals; }
+    });
+    if (chosen === -1) { chosen = maxObserved; }
+    var step = decimalPrecisionStep(chosen);
+    state.numericSteps.set(column, step);
+    return step;
+  }
+
   function hasRangeBounds(filter) {
     return rangeBoundText(filter.min) !== "" || rangeBoundText(filter.max) !== "";
   }
@@ -3772,6 +3816,9 @@
     var filter = state.columnFilters[column];
     els.fieldOperator.hidden = els.fieldValue.hidden = numeric;
     els.fieldMin.hidden = els.fieldMax.hidden = !numeric;
+    var step = numeric ? numericStepForColumn(column) : "any";
+    els.fieldMin.step = step;
+    els.fieldMax.step = step;
     var range = columnRange(filter);
     els.fieldMin.value = numeric ? rangeBoundText(range.min) : "";
     els.fieldMax.value = numeric ? rangeBoundText(range.max) : "";
@@ -3816,6 +3863,7 @@
         ["min", "max"].forEach(function (side) {
           var input = document.createElement("input");
           input.type = "number";
+          input.step = numericStepForColumn(condition.field);
           input.inputMode = "decimal";
           input.placeholder = side === "min" ? "最小" : "最大";
           input.dataset.conditionId = condition.id;
@@ -4069,7 +4117,7 @@
         input.dataset.column = column;
         if (side) {
           input.type = "number";
-          input.step = "any";
+          input.step = numericStepForColumn(column);
           input.inputMode = "decimal";
           input.dataset.columnBound = side;
         }
@@ -4725,6 +4773,7 @@
       ["min", "max"].forEach(function (side) {
         var input = document.createElement("input");
         input.type = "number";
+        input.step = numericStepForColumn(condition.field);
         input.inputMode = "decimal";
         input.placeholder = side === "min" ? "最小" : "最大";
         input.dataset.conditionId = condition.id;
@@ -6140,6 +6189,7 @@
     state.rows = normalizeRowColumns(state.rows);
     state.rows = normalizeDisplayValues(state.rows);
     state.numericColumns.clear();
+    state.numericSteps.clear();
     state.expandedSeries.clear();
     state.seriesViewSignature = "";
     state.cardLimit = 24;

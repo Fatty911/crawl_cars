@@ -435,6 +435,7 @@ function loadAppForTest() {
       renderColumnList: renderColumnList,
       renderFilters: renderFilters,
       availableFieldFilterColumns: availableFieldFilterColumns,
+      numericStepForColumn: numericStepForColumn,
       renderCenterFilters: renderCenterFilters,
       columnPath: columnPath,
       conditionTagLabel: conditionTagLabel,
@@ -3971,10 +3972,10 @@ test("turning_radius and drag_coefficient defaults apply allowMissing semantics 
   hooks.renderEverything();
   assert.deepEqual(
     Array.from(hooks.getFilteredRows(), (item) => item["车型名称"]),
-    ["小半径缺风阻", "临界半径低风阻"]
+    ["小半径缺风阻", "临界半径低风阻", "缺少转弯半径"]
   );
   const tags = elements.get("selectedTags").children.map((tag) => tag.textContent);
-  assert.ok(tags.includes("转弯半径 ≤5.5"));
+  assert.ok(tags.includes("转弯半径 ≤5.5(含空值)"));
   assert.ok(tags.includes("风阻系数 ≤0.25(含空值)"));
 });
 
@@ -4347,4 +4348,74 @@ test("field filter supports not_contains, multiple conditions, clear all, and ex
   assert.equal(optionValues().includes("车身结构"), true);
   assert.equal(hooks.getFilteredRows().length, 3);
   assert.equal(elements.get("clearFieldFilters").hidden, true);
+});
+
+test("compound option markers exclude single-brand wheel/trim option columns algorithmically", () => {
+  const { hooks } = loadAppForTest();
+  hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  assert.equal(hooks.state.config.hiddenByDefault.includes("AMG多辐合金车轮"), false);
+  assert.equal(hooks.state.config.hiddenByDefault.includes("双10辐轻合金车轮"), false);
+  hooks.initializeRows([
+    Object.assign(row("易车", 2026, "鎏金版"), {
+      "品牌": "奔驰",
+      "车系": "奔驰E级",
+      "AMG多辐合金车轮": "○ 选配|选配",
+      "双10辐轻合金车轮": "○ 选配|选配",
+      "专属运动轮圈X": "● 标配|标配",
+      "正常共有属性": "多品牌可见"
+    }),
+    Object.assign(row("懂车帝", 2026, "对比车型A"), { "品牌": "宝马", "车系": "宝马5系", "正常共有属性": "标准配置A" }),
+    Object.assign(row("汽车之家", 2026, "对比车型B"), { "品牌": "奥迪", "车系": "奥迪A6L", "正常共有属性": "标准配置B" })
+  ]);
+  assert.equal(hooks.state.columns.includes("AMG多辐合金车轮"), false);
+  assert.equal(hooks.state.columns.includes("双10辐轻合金车轮"), false);
+  assert.equal(hooks.state.columns.includes("专属运动轮圈X"), false);
+  assert.equal(hooks.state.columns.includes("正常共有属性"), true);
+});
+
+test("range inputs adapt step to 10x representative decimal precision with outlier protection", () => {
+  const { hooks, elements } = loadAppForTest();
+  hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  const rows = [];
+  for (let i = 0; i < 60; i += 1) {
+    rows.push(Object.assign(row("懂车帝", 2026, `样本${i}`), {
+      "品牌": "测试品牌",
+      "车系": "测试车系",
+      "整备质量(kg)": String(1700 + i),
+      "纯电续航(km)": String(500 + i),
+      "最小转弯半径": i % 2 === 0 ? "5.50" : "5.45",
+      "风阻系数(Cd)": i === 0 ? "0.2512" : "0.259",
+      "自定义精度(u)": "1.2"
+    }));
+  }
+  hooks.initializeRows(rows);
+  hooks.state.visibleColumns.add("最小转弯半径");
+  hooks.state.visibleColumns.add("风阻系数(Cd)");
+  hooks.state.visibleColumns.add("整备质量(kg)");
+  hooks.state.visibleColumns.add("自定义精度(u)");
+  hooks.renderEverything();
+
+  assert.equal(hooks.numericStepForColumn("整备质量(kg)"), "10");
+  assert.equal(hooks.numericStepForColumn("自定义精度(u)"), "1");
+  assert.equal(hooks.numericStepForColumn("最小转弯半径"), "0.1");
+  assert.equal(hooks.numericStepForColumn("风阻系数(Cd)"), "0.01");
+
+  const centerInputs = descendants(elements.get("centerConditionList")).filter((n) => n.type === "number");
+  const cdCenter = centerInputs.find((n) => n.dataset && n.dataset.conditionId === "drag_coefficient");
+  const radiusCenter = centerInputs.find((n) => n.dataset && n.dataset.conditionId === "turning_radius");
+  const weightCenter = centerInputs.find((n) => n.dataset && n.dataset.conditionId === "curb_weight");
+  assert.equal(cdCenter.step, "0.01");
+  assert.equal(radiusCenter.step, "0.1");
+  assert.equal(weightCenter.step, "10");
+
+  elements.get("fieldSelect").value = "自定义精度(u)";
+  elements.get("fieldSelect").dispatch("change");
+  assert.equal(elements.get("fieldMin").step, "1");
+  assert.equal(elements.get("fieldMax").step, "1");
+
+  hooks.state.mode = "table";
+  hooks.renderTableHead();
+  const tableCdInput = descendants(elements.get("tableHead"))
+    .find((n) => n.tagName === "INPUT" && n.dataset && n.dataset.column === "风阻系数(Cd)");
+  assert.equal(tableCdInput.step, "0.01");
 });
