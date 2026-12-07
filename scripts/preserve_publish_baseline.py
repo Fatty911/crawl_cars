@@ -461,6 +461,36 @@ def refine_published_autohome_evidence(
     return road_refined, sale_refined
 
 
+def _is_ordered_token_subsequence(shorter: list[str], longer: list[str]) -> bool:
+    """Return True if every token in shorter appears in longer in the same order."""
+    if len(shorter) > len(longer):
+        return False
+    it = iter(longer)
+    return all(token in it for token in shorter)
+
+
+def _autohome_native_name_compatible(
+    old_series: str, old_name: str, new_series: str, new_name: str
+) -> bool:
+    """Check whether an Autohome trim name change is a formatting or qualifier edit."""
+    norm_old_series = re.sub(r"\.\s+", ".", old_series).strip()
+    norm_new_series = re.sub(r"\.\s+", ".", new_series).strip()
+    if not norm_old_series or norm_old_series != norm_new_series:
+        return False
+    norm_old_name = re.sub(r"\.\s+", ".", old_name).strip()
+    norm_new_name = re.sub(r"\.\s+", ".", new_name).strip()
+    if norm_old_name == norm_new_name:
+        return True
+    old_tokens = norm_old_name.lower().split()
+    new_tokens = norm_new_name.lower().split()
+    if not old_tokens or not new_tokens or old_tokens[-1] != new_tokens[-1]:
+        return False
+    return (
+        _is_ordered_token_subsequence(old_tokens, new_tokens)
+        or _is_ordered_token_subsequence(new_tokens, old_tokens)
+    )
+
+
 def preserve_partial_rows(
     baseline_rows: list[dict], candidate_rows: list[dict]
 ) -> tuple[list[dict], dict[str, int]]:
@@ -468,7 +498,7 @@ def preserve_partial_rows(
     if not baseline_rows or not candidate_rows:
         raise ValueError("partial publication needs a nonempty baseline and observations")
     # Reuse the published spelling for exact native matches that differ only
-    # in spacing after a period, so enrichment preserves the published key.
+    # in spacing after a period or inserted/removed qualifier tokens, so enrichment preserves the published key.
     native_baseline: dict[str, list[dict]] = {}
     legacy_p7: dict[str, list[tuple[int, dict]]] = {}
     for index, row in enumerate(baseline_rows):
@@ -492,8 +522,8 @@ def preserve_partial_rows(
             new = [str(fresh.get(key) or "").strip() for key in fields]
             series_id = str(base.get("车系ID") or "").strip()
             if (old != new and all(old) and all(new)
-                    and [re.sub(r"\.\s+", ".", name) for name in old] ==
-                        [re.sub(r"\.\s+", ".", name) for name in new]
+                    and bool(base.get("品牌")) and base["品牌"] == fresh.get("品牌")
+                    and _autohome_native_name_compatible(old[0], old[1], new[0], new[1])
                     and series_id and series_id == str(fresh.get("车系ID") or "").strip()
                     and row_year(base) == row_year(fresh)
                     and _price_norm(base.get("官方指导价"))
