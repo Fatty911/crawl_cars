@@ -129,6 +129,32 @@ class DongchediApiPayloadTest(unittest.TestCase):
             self.module.fetch_series_entity_payload({"id": "3504"}, max_cars=1)
         self.assertEqual(len(calls), 1)
 
+    def test_trim_budget_narrows_to_on_sale_trims_before_failing(self):
+        requests_seen = []
+
+        def fake_get(url, params=None):
+            requests_seen.append((url, params))
+            if "garage" in url:
+                return {"status": 0, "data": {"list": [
+                    {"info": {"id": 1001, "sale_status": 2}},
+                    {"info": {"id": 1002, "sale_status": 2}},
+                    {"info": {"id": 1003, "sale_status": 0}},
+                    {"info": {"id": 1004, "sale_status": 0}},
+                ]}}
+            return {
+                "status": "success",
+                "message": "success",
+                "data": {"car_info": [{"car_id": 1003, "info": {}}, {"car_id": 1004, "info": {}}], "properties": []},
+            }
+
+        self.module._request_dongchedi_json = fake_get
+        payload = self.module.fetch_series_entity_payload({"id": "214", "name": "奔驰E级", "brand": "奔驰"}, max_cars=2)
+        self.assertEqual(payload["car_ids"], ["1003", "1004"])
+        self.assertEqual(len(requests_seen), 2)
+
+        with self.assertRaisesRegex(ValueError, "trim request budget"):
+            self.module.fetch_series_entity_payload({"id": "214", "name": "奔驰E级", "brand": "奔驰"}, max_cars=1)
+
     def test_extract_car_sale_status_maps_garage_info(self):
         payload = {
             "data": {
