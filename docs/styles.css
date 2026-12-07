@@ -368,9 +368,9 @@ th.col-compact-range,
 td.col-compact-range,
 th.col-compact-range:first-child,
 td.col-compact-range:first-child {
-  min-width: 58px;
+  min-width: 50px;
   max-width: 98px;
-  padding: 5px 6px;
+  padding: 4px 5px;
 }
 
 .col-compact-range .sort-button,
@@ -441,7 +441,7 @@ tbody tr:hover td {
 
 .col-header-text {
   display: inline-block;
-  white-space: normal;
+  white-space: pre-line;
   word-break: break-word;
   overflow-wrap: anywhere;
   line-height: 1.2;
