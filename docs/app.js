@@ -107,6 +107,8 @@
     dataMeta: document.getElementById("dataMeta"),
     globalSearch: document.getElementById("globalSearch"),
     resetFilters: document.getElementById("resetFilters"),
+    clearCoreFilters: document.getElementById("clearCoreFilters"),
+    restoreCoreDefaults: document.getElementById("restoreCoreDefaults"),
     saveHistory: document.getElementById("saveHistory"),
     exportCsv: document.getElementById("exportCsv"),
     exportJson: document.getElementById("exportJson"),
@@ -2840,8 +2842,43 @@
       normalizeKeylessEntryScope(next);
       normalizeSensorCounts(next);
       normalizeParenthesizedValueColumns(next);
+      synthesizeSteeringWheelFunctions(next);
       return next;
     });
+  }
+
+  var STEERING_FUNCTION_SOURCES = [
+    ["多功能方向盘", "多功能控制"],
+    ["方向盘加热", "加热"],
+    ["方向盘换挡", "换挡"],
+    ["方向盘换挡拨片", "换挡"],
+    ["方向盘记忆", "记忆"],
+    ["方向盘电动调节", "电动调节"],
+    ["方向盘离手检测", "离手检测"]
+  ];
+
+  function synthesizeSteeringWheelFunctions(row) {
+    if (hasPositiveValue(row["方向盘功能"])) { return; }
+    var labels = [];
+    STEERING_FUNCTION_SOURCES.forEach(function (pair) {
+      var col = pair[0];
+      var label = pair[1];
+      var raw = row[col];
+      if (!hasPositiveValue(raw)) { return; }
+      var parts = splitDisplaySegments(raw).map(stripSourceSegmentPrefix).filter(Boolean);
+      var hasPos = parts.some(function (seg) {
+        return hasPositiveValue(seg) && !CONFLICT_OR_MISSING_TOKEN.test(seg);
+      });
+      var hasNeg = parts.some(function (seg) {
+        return /^(?:○|选[装配]|不支持|不配备|未配备|没有|无|否|×)/.test(seg);
+      });
+      if (hasPos && !hasNeg && labels.indexOf(label) === -1) {
+        labels.push(label);
+      }
+    });
+    if (labels.length) {
+      row["方向盘功能"] = labels.join("|");
+    }
   }
 
   var PLACEHOLDER_SOURCE_COLUMNS = new Set([
@@ -4018,11 +4055,38 @@
     return width;
   }
 
+  var EXPLICIT_TWO_LINE_HEADERS = {
+    "整备质量(kg)": "整备\n质量(kg)",
+    "官方指导价": "官方\n指导价",
+    "百公里加速(s)": "百公里\n加速(s)",
+    "最小转弯半径": "最小\n转弯半径"
+  };
+
   function formatColumnHeaderText(column) {
     var text = String(column || "").trim();
+    if (Object.prototype.hasOwnProperty.call(EXPLICIT_TWO_LINE_HEADERS, text)) {
+      return EXPLICIT_TWO_LINE_HEADERS[text];
+    }
     var unitMatch = /^(.+?)([(\[（][^)）\]]+[)\]）])$/.exec(text);
     if (unitMatch && visualTextWidthPx(unitMatch[1]) <= 65) {
       return unitMatch[1] + "\n" + unitMatch[2];
+    }
+    return text;
+  }
+
+  function formatTableCellDisplayText(column, rawValue) {
+    var text = rawValue == null || rawValue === "" ? "-" : String(rawValue);
+    if (TIRE_SPEC_COLUMNS.has(column) && text !== "-" && /(?:\||\s+\/\s+|／)/.test(text)) {
+      var seen = [];
+      text.split(/\s*\|\s*|\s+\/\s+|\s*／\s*/).forEach(function (part) {
+        var trimmed = part.trim();
+        if (trimmed && seen.indexOf(trimmed) === -1) {
+          seen.push(trimmed);
+        }
+      });
+      if (seen.length > 1) {
+        return seen.join("\n");
+      }
     }
     return text;
   }
@@ -4054,6 +4118,10 @@
 
   function idealTwoLineHeaderPx(column) {
     var text = String(column || "").trim();
+    if (Object.prototype.hasOwnProperty.call(EXPLICIT_TWO_LINE_HEADERS, text)) {
+      var explicitLines = EXPLICIT_TWO_LINE_HEADERS[text].split("\n");
+      return Math.ceil(Math.max(visualTextWidthPx(explicitLines[0]), visualTextWidthPx(explicitLines[1]))) + 14;
+    }
     var unitMatch = /^(.+?)([(\[（][^)）\]]+[)\]）])$/.exec(text);
     if (unitMatch && visualTextWidthPx(unitMatch[1]) <= 65) {
       return Math.ceil(Math.max(visualTextWidthPx(unitMatch[1]), visualTextWidthPx(unitMatch[2]))) + 18;
@@ -4088,8 +4156,12 @@
           ? formatTableModelDisplayName(sample[i], visibleColumns)
           : sample[i][column];
         if (raw == null || raw === "" || raw === "-") { continue; }
-        var cellPx = visualTextWidthPx(String(raw)) + 14;
-        if (cellPx > contentPx) { contentPx = cellPx; }
+        var formatted = formatTableCellDisplayText(column, raw);
+        var cellLines = String(formatted).split("\n");
+        for (var j = 0; j < cellLines.length; j += 1) {
+          var cellPx = visualTextWidthPx(cellLines[j]) + 14;
+          if (cellPx > contentPx) { contentPx = cellPx; }
+        }
       }
       widths[column] = Math.max(minPx, Math.min(maxPx, Math.ceil(contentPx)));
     });
@@ -4281,12 +4353,17 @@
         var detailsColumn = visibleColumns.indexOf("车型名称") !== -1 ? "车型名称" : visibleColumns[0];
         visibleColumns.forEach(function (column) {
           var td = document.createElement("td");
+          var classes = [];
           var widthClass = tableColumnWidthClass(column);
-          if (widthClass) { td.className = widthClass; }
-          applyColumnWidthStyle(td, widthMap[column]);
+          if (widthClass) { classes.push(widthClass); }
           var text = column === "车型名称"
             ? formatTableModelDisplayName(row, visibleColumns)
-            : (row[column] == null || row[column] === "" ? "-" : row[column]);
+            : formatTableCellDisplayText(column, row[column]);
+          if (TIRE_SPEC_COLUMNS.has(column) && String(text).indexOf("\n") !== -1) {
+            classes.push("col-multiline-cell");
+          }
+          if (classes.length) { td.className = classes.join(" "); }
+          applyColumnWidthStyle(td, widthMap[column]);
           if (column === detailsColumn) {
             td.appendChild(skuDetails(row, String(text)));
           } else {
@@ -5734,6 +5811,24 @@
     renderEverything();
   }
 
+  function clearAllFilters() {
+    state.columnFilters = {};
+    state.rangeFilters = {};
+    state.savedRangeFilters = {};
+    state.featureFilters = {};
+    state.search = "";
+    state.brand = "";
+    state.series = "";
+    state.cardLimit = 24;
+    state.page = 1;
+    if (els.globalSearch) { els.globalSearch.value = ""; }
+    if (els.brandFilter) { els.brandFilter.value = ""; }
+    if (els.seriesFilter) { els.seriesFilter.value = ""; }
+    if (els.centerBrandFilter) { els.centerBrandFilter.value = ""; }
+    if (els.centerSeriesFilter) { els.centerSeriesFilter.value = ""; }
+    renderEverything();
+  }
+
   function bindEvents() {
 
     els.centerMode.addEventListener("click", function () { state.mode = "center"; renderEverything(); });
@@ -5846,6 +5941,8 @@
     }
 
     if (els.applyFilterRefresh) { els.applyFilterRefresh.addEventListener("click", syncFiltersFromDomAndRefresh); }
+    if (els.clearCoreFilters) { els.clearCoreFilters.addEventListener("click", clearAllFilters); }
+    if (els.restoreCoreDefaults) { els.restoreCoreDefaults.addEventListener("click", restoreDefaultFilters); }
 
     els.centerConditionList.addEventListener("change", function (event) {
       if (event.target && event.target.dataset && event.target.dataset.side) {

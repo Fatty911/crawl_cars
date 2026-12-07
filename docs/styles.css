@@ -341,9 +341,10 @@ th:first-child,
 td:first-child {
   position: sticky;
   left: 0;
-  z-index: 5;
+  z-index: 6;
   min-width: 68px;
-  background: inherit;
+  background: var(--surface);
+  box-shadow: 2px 0 4px rgba(15, 23, 42, 0.06);
 }
 
 th.col-compact-brand,
@@ -412,15 +413,31 @@ thead tr.filter-row th {
 }
 
 thead th:first-child {
-  z-index: 12;
+  background: #eef4f6;
+  z-index: 14;
+  box-shadow: 2px 0 4px rgba(15, 23, 42, 0.08);
+}
+
+thead tr.filter-row th:first-child {
+  background: #f8fbfc;
+  z-index: 14;
 }
 
 tbody tr:nth-child(even) td {
   background: #fbfdfe;
 }
 
-tbody tr:hover td {
+tbody tr:nth-child(even) td:first-child {
+  background: #fbfdfe;
+}
+
+tbody tr:hover td,
+tbody tr:hover td:first-child {
   background: var(--accent-soft);
+}
+
+td.col-multiline-cell {
+  white-space: pre-line;
 }
 
 .sort-button {
@@ -834,6 +851,9 @@ tbody tr:hover td {
 .card-meta span { padding: 4px 7px; border: 1px solid var(--border); border-radius: 999px; }
 .verified-badge { color: var(--accent-strong); font-weight: 800; }
 .center-actions, .custom-sort-actions { display: flex; justify-content: center; gap: 8px; margin-bottom: 12px; }
+.center-section-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.center-section-header h3 { margin: 0; }
+.center-section-actions { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .custom-sort-panel h2 { margin-top: 0; }
 .sort-level { padding: 10px 0; border-top: 1px solid var(--border); }
 .sort-level:first-of-type { border-top: 0; }

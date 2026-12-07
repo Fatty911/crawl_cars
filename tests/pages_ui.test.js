@@ -424,6 +424,7 @@ function loadAppForTest() {
       selectedCountForCategory: selectedCountForCategory,
       activateMobileCategory: activateMobileCategory,
       restoreDefaultFilters: restoreDefaultFilters,
+      clearAllFilters: clearAllFilters,
       formatDataTimestamp: formatDataTimestamp,
       parseAwsRawReleaseTimestamp: parseAwsRawReleaseTimestamp,
       renderDataMeta: renderDataMeta,
@@ -432,6 +433,7 @@ function loadAppForTest() {
       visibleResultColumns: visibleResultColumns,
       tableColumnWidthClass: tableColumnWidthClass,
       formatColumnHeaderText: formatColumnHeaderText,
+      formatTableCellDisplayText: formatTableCellDisplayText,
       formatTableModelDisplayName: formatTableModelDisplayName,
       computeTableColumnWidthMap: computeTableColumnWidthMap,
       syncTableHeaderOffsets: syncTableHeaderOffsets,
@@ -4642,28 +4644,38 @@ test("unit-bearing dimension headers wrap onto two lines with narrower column wi
   hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
   assert.equal(hooks.formatColumnHeaderText("长(mm)"), "长\n(mm)");
   assert.equal(hooks.formatColumnHeaderText("高(mm)"), "高\n(mm)");
-  assert.equal(hooks.formatColumnHeaderText("整备质量(kg)"), "整备质量\n(kg)");
+  assert.equal(hooks.formatColumnHeaderText("整备质量(kg)"), "整备\n质量(kg)");
+  assert.equal(hooks.formatColumnHeaderText("官方指导价"), "官方\n指导价");
+  assert.equal(hooks.formatColumnHeaderText("百公里加速(s)"), "百公里\n加速(s)");
+  assert.equal(hooks.formatColumnHeaderText("最小转弯半径"), "最小\n转弯半径");
 
   hooks.initializeRows([
     Object.assign(row("懂车帝", 2026, "尺寸样本"), {
       "长(mm)": "4820",
       "高(mm)": "1460",
       "整备质量(kg)": "1920",
+      "官方指导价": "12.69万",
+      "百公里加速(s)": "6.2",
+      "最小转弯半径": "5.5m",
     }),
   ]);
-  const cols = ["车型名称", "长(mm)", "高(mm)", "整备质量(kg)"];
+  const cols = ["车型名称", "长(mm)", "高(mm)", "整备质量(kg)", "官方指导价", "百公里加速(s)", "最小转弯半径"];
   const widthMap = hooks.computeTableColumnWidthMap(cols, hooks.state.rows);
   assert.ok(widthMap["长(mm)"] <= 56, `长(mm) width=${widthMap["长(mm)"]}`);
   assert.ok(widthMap["高(mm)"] <= 56, `高(mm) width=${widthMap["高(mm)"]}`);
-  assert.ok(widthMap["整备质量(kg)"] <= 76, `整备质量(kg) width=${widthMap["整备质量(kg)"]}`);
+  assert.ok(widthMap["整备质量(kg)"] <= 72, `整备质量(kg) width=${widthMap["整备质量(kg)"]}`);
+  assert.ok(widthMap["官方指导价"] <= 66, `官方指导价 width=${widthMap["官方指导价"]}`);
+  assert.ok(widthMap["百公里加速(s)"] <= 66, `百公里加速(s) width=${widthMap["百公里加速(s)"]}`);
+  assert.ok(widthMap["最小转弯半径"] <= 70, `最小转弯半径 width=${widthMap["最小转弯半径"]}`);
 
   hooks.state.visibleColumns = new Set(cols);
   hooks.renderTableHead();
   const headerTexts = elements.get("tableHead").children[2].children
     .map((th) => th.children[0].children[0].textContent);
-  assert.ok(headerTexts.includes("长\n(mm)"));
-  assert.ok(headerTexts.includes("高\n(mm)"));
-  assert.ok(headerTexts.includes("整备质量\n(kg)"));
+  assert.ok(headerTexts.includes("整备\n质量(kg)"));
+  assert.ok(headerTexts.includes("官方\n指导价"));
+  assert.ok(headerTexts.includes("百公里\n加速(s)"));
+  assert.ok(headerTexts.includes("最小\n转弯半径"));
 });
 
 test("consolidates warranty, V2L discharge, and rear seat folding aliases cleanly without losing distinct DC discharge", () => {
@@ -4696,4 +4708,73 @@ test("consolidates warranty, V2L discharge, and rear seat folding aliases cleanl
   assert.equal(hooks.state.columns.includes("三电系统质保"), false);
   assert.equal(hooks.state.columns.includes("对外交流放电功率(kW)"), false);
   assert.equal(hooks.state.columns.includes("后排座椅放倒比例"), false);
+});
+
+test("clearCoreFilters clears all filters in one click and restoreCoreDefaults restores defaults", () => {
+  const { elements, hooks } = loadAppForTest();
+  hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  hooks.initializeRows([
+    Object.assign(row("懂车帝", 2026, "普通燃油车"), { "能源类型": "汽油", "驱动方式": "前置前驱", "官方指导价": "45万" }),
+  ]);
+  hooks.renderEverything();
+  assert.equal(hooks.getFilteredRows().length, 0);
+  assert.ok(Object.keys(hooks.state.rangeFilters).length > 0);
+  assert.ok(Object.keys(hooks.state.featureFilters).length > 0);
+
+  elements.get("clearCoreFilters").dispatch("click");
+  assert.equal(Object.keys(hooks.state.rangeFilters).length, 0);
+  assert.equal(Object.keys(hooks.state.featureFilters).length, 0);
+  assert.equal(Object.keys(hooks.state.columnFilters).length, 0);
+  assert.equal(hooks.getFilteredRows().length, 1);
+
+  elements.get("restoreCoreDefaults").dispatch("click");
+  assert.deepEqual(Array.from(hooks.state.featureFilters.drive_mode || []), ["awd"]);
+  assert.ok(Object.keys(hooks.state.rangeFilters).length > 0);
+  assert.equal(hooks.getFilteredRows().length, 0);
+});
+
+test("multi-value tire specs wrap standard vs optional wheel sizes onto separate lines and narrow width", () => {
+  const { elements, hooks, flushFrames } = loadAppForTest();
+  hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  assert.equal(hooks.formatTableCellDisplayText("前轮胎规格", "225/60 R18"), "225/60 R18");
+  assert.equal(hooks.formatTableCellDisplayText("前轮胎规格", "225/60 R18 / 255/45 R20|225/60 R18"), "225/60 R18\n255/45 R20");
+
+  hooks.initializeRows([
+    Object.assign(row("汽车之家", 2026, "选装轮胎样本"), {
+      "前轮胎规格": "225/60 R18 / 255/45 R20|225/60 R18",
+      "后轮胎规格": "225/60 R18 / 255/45 R20",
+    }),
+  ]);
+  hooks.clearAllFilters();
+  elements.get("tableMode").dispatch("click");
+  hooks.state.visibleColumns = new Set(["车型名称", "前轮胎规格", "后轮胎规格"]);
+  hooks.renderEverything();
+  flushFrames();
+
+  const widthMap = hooks.computeTableColumnWidthMap(["车型名称", "前轮胎规格", "后轮胎规格"], hooks.state.rows);
+  assert.ok(widthMap["前轮胎规格"] <= 110, `前轮胎规格 width=${widthMap["前轮胎规格"]}`);
+  const rowCells = elements.get("tableBody").children[0].children;
+  assert.equal(rowCells[1].textContent, "225/60 R18\n255/45 R20");
+  assert.ok(String(rowCells[1].className).split(/\s+/).includes("col-multiline-cell"));
+});
+
+test("synthesizes missing 方向盘功能 from positive split features without overriding native values or optional items", () => {
+  const { hooks } = loadAppForTest();
+  hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+
+  hooks.initializeRows([
+    Object.assign(row("汽车之家", 2026, "无总功能仅分拆"), {
+      "多功能方向盘": "●",
+      "方向盘加热": "懂车帝:●|易车:●",
+      "方向盘离手检测": "标配",
+      "方向盘记忆": "○ 2000元",
+      "方向盘换挡": "不支持",
+    }),
+    Object.assign(row("懂车帝", 2026, "自带总功能"), {
+      "方向盘功能": "多功能控制|记忆",
+      "方向盘加热": "●",
+    }),
+  ]);
+  assert.equal(hooks.state.rows[0]["方向盘功能"], "多功能控制|加热|离手检测");
+  assert.equal(hooks.state.rows[1]["方向盘功能"], "多功能控制|记忆");
 });
