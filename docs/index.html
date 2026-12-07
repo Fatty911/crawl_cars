@@ -78,7 +78,13 @@
           </div>
           <div class="center-filters">
             <section>
-              <h3>核心条件</h3>
+              <div class="center-section-header">
+                <h3>核心条件</h3>
+                <div class="center-section-actions">
+                  <button class="text-button" id="clearCoreFilters" type="button" title="一键清空全部核心筛选条件与字段筛选">清空筛选条件</button>
+                  <button class="text-button" id="restoreCoreDefaults" type="button" title="恢复系统默认筛选条件">恢复默认筛选条件</button>
+                </div>
+              </div>
               <div class="center-condition-list" id="centerConditionList"></div>
             </section>
             <section class="sale-scope" id="saleScopeSection" aria-label="在售范围切换">
