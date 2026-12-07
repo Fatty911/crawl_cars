@@ -391,6 +391,31 @@ class PriorityRuntimeTests(unittest.TestCase):
         self.assertEqual(history, {"dongchedi": {"1": "2026-11-12"}})
         self.assertEqual(pipeline.accepted_priority_history(state, self.root / "run", history), history)
 
+    def test_yiche_priority_history_matches_normalized_brands_without_guessing_ambiguous(self):
+        yiche_planned = {
+            "https://car.yiche.com/tangev/peizhi/": {"serial_id": "5521", "series": "唐", "brand": "比亚迪·新能源"},
+            "https://car.yiche.com/benchieji/peizhi/": {"serial_id": "1987", "series": "奔驰E级", "brand": "北京奔驰"},
+            "https://car.yiche.com/yi1/peizhi/": {"serial_id": "8801", "series": "同名车系", "brand": "厂商甲"},
+            "https://car.yiche.com/yi2/peizhi/": {"serial_id": "8802", "series": "同名车系", "brand": "厂商乙"},
+        }
+        payload = json.dumps(yiche_planned, ensure_ascii=False).encode("utf-8")
+        folder = self.root / "run" / "yiche"
+        folder.mkdir(parents=True)
+        source = folder / "yiche-source.json"
+        source.write_text(json.dumps([
+            {"品牌": "比亚迪", "车系": "唐", "车型名称": "EV"},
+            {"品牌": "奔驰", "车系": "奔驰E级", "车型名称": "E300L"},
+            {"品牌": "全新牌子", "车系": "同名车系", "车型名称": "歧义款"},
+        ], ensure_ascii=False), encoding="utf-8")
+        state = {
+            "complete": True,
+            "period": "20261207",
+            "targets": {"yiche": {"payload": payload.decode("utf-8"), "sha256": hashlib.sha256(payload).hexdigest()}},
+            "sources": {"yiche": raw.inspect_asset(source, "yiche")},
+        }
+        history = pipeline.accepted_priority_history(state, self.root / "run", {})
+        self.assertEqual(history, {"yiche": {"5521": "2026-12-07", "1987": "2026-12-07"}})
+
 
 class FakeActions:
     def __init__(self, *, post_error=False, conclusion="success", head=PRODUCER):
@@ -2028,6 +2053,41 @@ class FollowRefFailedRunReconciliationTests(unittest.TestCase):
                     pipeline.advance_processing(state, plan, actions, lambda: None, page)
                 self.assertFalse(state.get("complete", False))
                 self.assertEqual(state["dispatch"]["run_id"], 42)
+
+    def test_dongchedi_collector_defers_oversized_series_and_fails_only_if_none_fit(self):
+        from scripts import refresh_aws_dongchedi as refresh_dcd
+
+        t_big = {"id": "214", "name": "奔驰E级", "brand": "奔驰"}
+        t_mid = {"id": "37", "name": "MG7", "brand": "MG"}
+        t_end = {"id": "5952", "name": "海鸥", "brand": "比亚迪"}
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "out-defer"
+            out_dir.mkdir()
+            dcd_cache = Path(tmp) / "cache"
+            dcd_cache.mkdir()
+
+            def fake_fetch(target, max_cars=None):
+                if target["id"] == "214":
+                    raise ValueError("Dongchedi series exceeds the remaining trim request budget")
+                return {"source": "dongchedi_entity_api", "series_info": target, "car_ids": ["c1", "c2"]}
+
+            fake_dcd = types.SimpleNamespace(
+                dcd_json_dir=str(dcd_cache),
+                fetch_series_entity_payload=fake_fetch,
+                parse_config_pages=lambda targets: ([{"车系": t["name"], "车型名称": "款1"} for t in targets], None),
+                require_non_empty_rows=lambda rows, label: None,
+                normalize_car_fields=lambda row: row,
+            )
+            with patch.dict(sys.modules, {"scripts.crawl_dongchedi": fake_dcd}):
+                refresh_dcd.collect(out_dir, [t_big, t_mid, t_end], max_trims=5)
+            written = json.loads((out_dir / refresh_dcd.SOURCE_FILE).read_text(encoding="utf-8"))
+            self.assertEqual([r["车系"] for r in written], ["MG7", "海鸥"])
+
+            out_fail = Path(tmp) / "out-all-big"
+            out_fail.mkdir()
+            with patch.dict(sys.modules, {"scripts.crawl_dongchedi": fake_dcd}):
+                with self.assertRaisesRegex(ValueError, "remaining trim request budget"):
+                    refresh_dcd.collect(out_fail, [t_big], max_trims=5)
 
 
 if __name__ == "__main__":

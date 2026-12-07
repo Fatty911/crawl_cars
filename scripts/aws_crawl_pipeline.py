@@ -1079,12 +1079,39 @@ def accepted_priority_history(state, run_dir, history):
             raise PipelineError("completed source differs from its priority history receipt")
         rows = json.loads(path.read_bytes())
         if source == "yiche":
-            groups = {}
+            exact_groups = {}
+            by_series = {}
             for target in planned.values():
-                key = (target["brand"], target["series"])
-                groups.setdefault(key, set()).add(target["serial_id"])
-            identities = [groups.get((row.get("品牌"), row.get("车系")), set()) for row in rows]
-            observed = {next(iter(ids)) for ids in identities if len(ids) == 1}
+                serial_id = str(target.get("serial_id") or "")
+                series_name = str(target.get("series") or "").strip()
+                brand_name = str(target.get("brand") or "").strip()
+                if not serial_id or not series_name:
+                    continue
+                exact_groups.setdefault((brand_name, series_name), set()).add(serial_id)
+                by_series.setdefault(series_name, []).append((brand_name, serial_id))
+
+            observed = set()
+            for row in rows:
+                r_brand = str(row.get("品牌") or "").strip()
+                r_series = str(row.get("车系") or "").strip()
+                if not r_series:
+                    continue
+                exact_ids = exact_groups.get((r_brand, r_series), set())
+                if len(exact_ids) == 1:
+                    observed.update(exact_ids)
+                    continue
+                candidates = by_series.get(r_series, [])
+                if r_brand:
+                    sub_ids = {
+                        sid for b_name, sid in candidates
+                        if b_name and (r_brand in b_name or b_name in r_brand)
+                    }
+                    if len(sub_ids) == 1:
+                        observed.update(sub_ids)
+                        continue
+                all_ids = {sid for _, sid in candidates}
+                if len(all_ids) == 1:
+                    observed.update(all_ids)
         else:
             field = "car_id" if source == "autohome" else "id"
             requested = {target[field] for target in planned}
