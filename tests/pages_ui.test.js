@@ -431,6 +431,9 @@ function loadAppForTest() {
       renderTableHead: renderTableHead,
       visibleResultColumns: visibleResultColumns,
       tableColumnWidthClass: tableColumnWidthClass,
+      formatColumnHeaderText: formatColumnHeaderText,
+      formatTableModelDisplayName: formatTableModelDisplayName,
+      computeTableColumnWidthMap: computeTableColumnWidthMap,
       syncTableHeaderOffsets: syncTableHeaderOffsets,
       renderColumnList: renderColumnList,
       renderFilters: renderFilters,
@@ -1359,8 +1362,14 @@ test("live Pages data satisfies the acceptance invariants (not a frozen snapshot
   // 展示层的契约不是"总数==输入行数"：`initializeRows` 会先 `mergeVerifiedRows`（跨源同一条目的合并）
   // 再按 `keepDisplayYear` 收窄年份（近五年口径）。我第一版就是断在"总数==输入行数"上，
   // 红了之后去读 `docs/app.js:2540-2545` 才发现是**我的判据自造契约**，不是应用丢行。
-  assert.ok(total > 0 && visible > 0 && visible <= total,
+  assert.ok(total > 0 && visible >= 0 && visible <= total,
     `可见 ${visible} / 总 ${total} 不自洽`);
+  delete hooks.state.featureFilters.drive_mode;
+  hooks.renderResultsOnly();
+  const visibleWithoutAwd = Number(String(elements.get("visibleCount").textContent).replace(/\D/g, ""));
+  assert.ok(visibleWithoutAwd > 0 && visibleWithoutAwd <= total,
+    `取消四驱后可见 ${visibleWithoutAwd} / 总 ${total} 不自洽`);
+  hooks.restoreDefaultFilters();
   assert.equal(total, hooks.state.rows.length,
     "展示层自报的总数与它自己手里的行数不一致 ⇒ 标签与口径不同源");
   assert.ok(hooks.state.rows.length <= rows.length,
@@ -1989,6 +1998,7 @@ test("Pages first load renders and applies acceleration, speed, and EV range def
       "整备质量(kg)": String(weight),
       "最小转弯半径": "5.2",
       "能源类型": "纯电动",
+      "驱动方式": "双电机四驱",
       "长x宽x高(mm)": "4900x1900x1450"
     });
     config.conditions.filter((condition) => ["feature", "pagesFeature"].includes(condition.type)).forEach((condition) => {
@@ -2374,7 +2384,7 @@ test("all table headers, column chooser and field filters share category/section
   assert.equal(header[2].children.length, tableCols.length);
   assert.equal(header[0].children.reduce((n,c)=>n+c.colSpan,0), tableCols.length);
   assert.equal(header[1].children.reduce((n,c)=>n+c.colSpan,0), tableCols.length);
-  assert.deepEqual(header[2].children.map(c=>c.children[0].children[0].textContent), tableCols);
+  assert.deepEqual(header[2].children.map(c=>c.children[0].children[0].textContent), tableCols.map((c) => hooks.formatColumnHeaderText(c)));
   assert.ok(tableCols.indexOf("能源类型") < tableCols.indexOf("6万公里保养总成本预估"));
   const options=descendants(elements.get("fieldSelect")).filter(e=>e.tagName==="OPTION");
   const expectedFieldOptions = Array.from(hooks.availableFieldFilterColumns());
@@ -3572,6 +3582,7 @@ test("curb_weight core condition defaults to <= 2000 kg and filters multi-source
       "纯电续航(km)": "500",
       "最小转弯半径": "5.2",
       "能源类型": "纯电动",
+      "驱动方式": "双电机四驱",
       "长x宽x高(mm)": "4800x1900x1450"
     });
     if (weight !== undefined) { item["整备质量(kg)"] = weight; }
@@ -3952,6 +3963,7 @@ test("turning_radius and drag_coefficient defaults apply allowMissing semantics 
       "纯电续航(km)": "500",
       "整备质量(kg)": "1900",
       "能源类型": "纯电动",
+      "驱动方式": "双电机四驱",
       "长x宽x高(mm)": "4800x1900x1450"
     });
     if (radius !== undefined) { item["最小转弯半径"] = radius; }
@@ -4033,6 +4045,7 @@ test("range filters update results on every repeated toggle and applyFilterRefre
     "最小转弯半径": radius,
     "风阻系数(Cd)": "0.23",
     "能源类型": "纯电动",
+    "驱动方式": "双电机四驱",
     "NOA城市领航": "支持",
     "远程启动": "支持",
     "手机App远程控制": "车门控制",
@@ -4418,4 +4431,269 @@ test("range inputs adapt step to 10x representative decimal precision with outli
   const tableCdInput = descendants(elements.get("tableHead"))
     .find((n) => n.tagName === "INPUT" && n.dataset && n.dataset.column === "风阻系数(Cd)");
   assert.equal(tableCdInput.step, "0.01");
+});
+
+test("drive_mode core condition defaults to awd, toggles cleanly without empty-array leak, and prioritizes 驱动方式 column", () => {
+  const { elements, hooks } = loadAppForTest();
+  const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  hooks.state.config = config;
+  hooks.restoreDefaultFilters();
+  assert.deepEqual(Array.from(hooks.state.featureFilters.drive_mode || []), ["awd"]);
+
+  hooks.initializeRows([
+    Object.assign(row("懂车帝", 2026, "四驱款"), { "能源类型": "纯电动", "驱动方式": "双电机四驱" }),
+    Object.assign(row("易车", 2026, "别名四驱款"), { "能源类型": "纯电动", "驱动形式": "前置四驱" }),
+    Object.assign(row("汽车之家", 2026, "前驱款"), { "能源类型": "纯电动", "驱动方式": "前置前驱" }),
+    Object.assign(row("懂车帝", 2026, "后驱款"), { "能源类型": "纯电动", "驱动方式": "后置后驱" }),
+    Object.assign(row("汽车之家", 2026, "跨源冲突款"), { "能源类型": "纯电动", "驱动方式": "汽车之家:前置四驱|懂车帝:前置前驱" }),
+  ]);
+  // Relax other defaults after initializeRows so we isolate drive_mode behavior cleanly
+  hooks.state.rangeFilters = {};
+  for (const c of config.conditions) {
+    if (c.type !== "pagesChoice") {
+      delete hooks.state.featureFilters[c.id];
+    }
+  }
+  hooks.renderEverything();
+
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["四驱款", "别名四驱款"]);
+  const tags = elements.get("selectedTags").children.map((tag) => tag.textContent);
+  assert.ok(tags.includes("驱动形式 四驱"));
+
+  const visibleCols = hooks.visibleResultColumns();
+  const energyIdx = visibleCols.indexOf("能源类型");
+  const driveIdx = visibleCols.indexOf("驱动方式");
+  assert.ok(energyIdx !== -1 && driveIdx === energyIdx + 1, `驱动方式应在能源类型之后前置: ${visibleCols.slice(0, 12)}`);
+
+  const allNodes = descendants(elements.get("centerConditionList"));
+  const awdCb = allNodes.find((n) => n.type === "checkbox" && n.dataset && n.dataset.conditionId === "drive_mode" && n.dataset.conditionChoice === "awd");
+  const fwdCb = allNodes.find((n) => n.type === "checkbox" && n.dataset && n.dataset.conditionId === "drive_mode" && n.dataset.conditionChoice === "fwd");
+  assert.ok(awdCb && fwdCb);
+  assert.equal(awdCb.checked, true);
+  assert.equal(fwdCb.checked, false);
+
+  // Uncheck awd -> drive_mode removed, all 5 rows visible, tag removed
+  awdCb.checked = false;
+  elements.get("centerConditionList").dispatch("change", { target: awdCb });
+  assert.equal("drive_mode" in hooks.state.featureFilters, false);
+  assert.equal(hooks.getFilteredRows().length, 5);
+  assert.equal(elements.get("selectedTags").children.some((t) => t.textContent.startsWith("驱动形式")), false);
+
+  // Check fwd via applyFilterRefresh -> only 前驱款 matches
+  const fwdCb2 = descendants(elements.get("centerConditionList")).find(
+    (n) => n.type === "checkbox" && n.dataset && n.dataset.conditionId === "drive_mode" && n.dataset.conditionChoice === "fwd"
+  );
+  fwdCb2.checked = true;
+  elements.get("applyFilterRefresh").dispatch("click");
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["前驱款"]);
+
+  // Uncheck fwd so all 5 rows return, then verify customOrder on 驱动方式 ("四驱, 后驱, 前驱")
+  const fwdCb3 = descendants(elements.get("centerConditionList")).find(
+    (n) => n.type === "checkbox" && n.dataset && n.dataset.conditionId === "drive_mode" && n.dataset.conditionChoice === "fwd"
+  );
+  fwdCb3.checked = false;
+  elements.get("centerConditionList").dispatch("change", { target: fwdCb3 });
+  hooks.state.sortLevels = [
+    { field: "驱动方式", dir: "asc", customOrder: "四驱, 后驱, 前驱" },
+    { field: "车型名称", dir: "asc", customOrder: "" },
+  ];
+  assert.deepEqual(
+    Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]),
+    ["别名四驱款", "四驱款", "后驱款", "前驱款", "跨源冲突款"]
+  );
+});
+
+test("drivetrain and differential hierarchy places LSD outside 4WD and consolidates 限滑差速器_差速锁", () => {
+  const { elements, hooks } = loadAppForTest();
+  const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  hooks.state.config = config;
+
+  assert.deepEqual(config.columnAliases["限滑差速器/差速锁"], ["限滑差速器_差速锁"]);
+  assert.deepEqual(config.columnHierarchy["驱动方式"], ["四驱形式"]);
+  assert.deepEqual(config.columnHierarchy["四驱形式"], ["中央差速器结构", "低速四驱"]);
+  assert.deepEqual(config.columnHierarchy["中央差速器结构"], ["中央差速器锁止功能"]);
+  assert.deepEqual(config.columnHierarchy["限滑差速器/差速锁"], ["前桥限滑方式", "后桥限滑方式", "限滑差速器", "差速锁"]);
+
+  hooks.initializeRows([
+    Object.assign(row("懂车帝", 2026, "性能前驱车"), {
+      "驱动方式": "前置前驱",
+      "限滑差速器_差速锁": "限滑差速器",
+      "前桥限滑方式": "托森式限滑差速器",
+    }),
+    Object.assign(row("懂车帝", 2026, "硬派四驱车"), {
+      "驱动方式": "前置四驱",
+      "四驱形式": "分时四驱",
+      "中央差速器结构": "多片离合器",
+      "中央差速器锁止功能": "标配",
+      "低速四驱": "支持",
+    }),
+  ]);
+  hooks.renderColumnList();
+  const labelMap = new Map(
+    descendants(elements.get("columnList"))
+      .filter((n) => n.tagName === "LABEL")
+      .map((lbl) => [lbl.children[1].textContent, lbl])
+  );
+  assert.equal(labelMap.has("限滑差速器_差速锁"), false);
+  assert.equal(labelMap.get("限滑差速器/差速锁").dataset.hierarchyDepth, undefined);
+  assert.equal(labelMap.get("前桥限滑方式").dataset.hierarchyDepth, "1");
+  assert.equal(labelMap.get("四驱形式").dataset.hierarchyDepth, "1");
+  assert.equal(labelMap.get("中央差速器结构").dataset.hierarchyDepth, "2");
+  assert.equal(labelMap.get("中央差速器锁止功能").dataset.hierarchyDepth, "3");
+  assert.equal(labelMap.get("低速四驱").dataset.hierarchyDepth, "2");
+});
+
+test("lower center screen columns consolidate 类型 into 材质, simplify ● markers, and preserve depth while keeping [px] hidden", () => {
+  const { elements, hooks } = loadAppForTest();
+  const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  hooks.state.config = config;
+
+  assert.deepEqual(config.columnAliases["中控下屏幕材质"], ["中控下屏幕类型"]);
+  assert.deepEqual(config.columnHierarchy["中控下屏幕尺寸"], ["中控下屏幕材质", "中控下屏幕分辨率"]);
+  assert.deepEqual(config.columnHierarchy["中控下屏幕分辨率"], ["中控下屏幕像素密度"]);
+
+  hooks.initializeRows([
+    Object.assign(row("懂车帝", 2026, "双中控屏样车"), {
+      "品牌": "品牌A",
+      "车系": "车系A",
+      "中控下屏幕尺寸(英寸)": "10.25",
+      "中控下屏幕类型": "懂车帝:●|易车:AMOLED",
+      "中控下屏幕分辨率": "懂车帝:1500x1640|易车:●",
+      "中控下屏幕分辨率[px]": "●",
+      "中控下屏幕像素密度(PPI)": "212PPI",
+    }),
+  ]);
+  assert.equal(hooks.state.rows[0]["中控下屏幕材质"], "AMOLED");
+  assert.equal(hooks.state.rows[0]["中控下屏幕分辨率"], "1500x1640");
+  assert.equal(hooks.state.columns.includes("中控下屏幕类型"), false);
+  assert.equal(hooks.state.columns.includes("中控下屏幕分辨率[px]"), false);
+
+  hooks.renderColumnList();
+  const labelMap = new Map(
+    descendants(elements.get("columnList"))
+      .filter((n) => n.tagName === "LABEL")
+      .map((lbl) => [lbl.children[1].textContent, lbl])
+  );
+  assert.equal(labelMap.get("中控下屏幕尺寸").dataset.hierarchyDepth, undefined);
+  assert.equal(labelMap.get("中控下屏幕材质").dataset.hierarchyDepth, "1");
+  assert.equal(labelMap.get("中控下屏幕分辨率").dataset.hierarchyDepth, "1");
+  assert.equal(labelMap.get("中控下屏幕像素密度").dataset.hierarchyDepth, "2");
+});
+
+test("SKU table merges 品牌/车系/年款 into 车型名称 without duplicates, drops 级别/交叉核验, and keeps KPI/card data", () => {
+  const { elements, hooks, flushFrames } = loadAppForTest();
+  const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  hooks.state.config = config;
+  hooks.initializeRows([
+    {
+      ...row("懂车帝", 2026, "530km 乐享型"),
+      "品牌": "东风风神",
+      "车系": "风神L7 EV",
+      "级别": "紧凑型SUV",
+      "能源类型": "纯电动",
+      "驱动方式": "双电机四驱",
+      "车款ID": "1001"
+    },
+    {
+      ...row("汽车之家", 2026, "2026款 650 Max"),
+      "品牌": "红旗",
+      "车系": "红旗天工05",
+      "级别": "中型车",
+      "能源类型": "纯电动",
+      "驱动方式": "双电机四驱",
+      "车款ID": "2002"
+    }
+  ]);
+  // Merge a verified dual-source twin to ensure verifiedCount keeps working even when 交叉核验 column is hidden
+  hooks.state.rows[0]["交叉核验"] = "双源核验";
+  hooks.state.rangeFilters = {};
+  for (const c of config.conditions) {
+    if (c.type !== "pagesChoice") { delete hooks.state.featureFilters[c.id]; }
+  }
+  elements.get("tableMode").dispatch("click");
+  hooks.renderEverything();
+  flushFrames();
+
+  const visCols = hooks.visibleResultColumns();
+  assert.equal(visCols[0], "车型名称");
+  for (const removed of ["品牌", "车系", "年款", "级别", "交叉核验"]) {
+    assert.equal(visCols.includes(removed), false, `${removed} should not appear in default visible SKU columns`);
+  }
+  assert.equal(hooks.state.columns.includes("级别"), false);
+  assert.equal(hooks.state.columns.includes("交叉核验"), false);
+  assert.equal(elements.get("verifiedCount").textContent, "1");
+  assert.equal(hooks.state.rows[0]["级别"], "紧凑型SUV");
+
+  const summaries = descendants(elements.get("tableBody"))
+    .filter((n) => n.tagName === "SUMMARY")
+    .map((n) => n.textContent);
+  assert.deepEqual(summaries, ["东风风神 风神L7 EV 2026款 530km 乐享型", "红旗天工05 2026款 650 Max"]);
+
+  // Header filter on 车型名称 matches brand / series / year even when merged
+  const nameFilterInput = descendants(elements.get("tableHead"))
+    .find((n) => n.tagName === "INPUT" && n.dataset && n.dataset.column === "车型名称");
+  nameFilterInput.value = "东风风神";
+  elements.get("tableHead").dispatch("input", { target: nameFilterInput });
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车系"]), ["风神L7 EV"]);
+});
+
+test("unit-bearing dimension headers wrap onto two lines with narrower column widths", () => {
+  const { elements, hooks } = loadAppForTest();
+  hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  assert.equal(hooks.formatColumnHeaderText("长(mm)"), "长\n(mm)");
+  assert.equal(hooks.formatColumnHeaderText("高(mm)"), "高\n(mm)");
+  assert.equal(hooks.formatColumnHeaderText("整备质量(kg)"), "整备质量\n(kg)");
+
+  hooks.initializeRows([
+    Object.assign(row("懂车帝", 2026, "尺寸样本"), {
+      "长(mm)": "4820",
+      "高(mm)": "1460",
+      "整备质量(kg)": "1920",
+    }),
+  ]);
+  const cols = ["车型名称", "长(mm)", "高(mm)", "整备质量(kg)"];
+  const widthMap = hooks.computeTableColumnWidthMap(cols, hooks.state.rows);
+  assert.ok(widthMap["长(mm)"] <= 56, `长(mm) width=${widthMap["长(mm)"]}`);
+  assert.ok(widthMap["高(mm)"] <= 56, `高(mm) width=${widthMap["高(mm)"]}`);
+  assert.ok(widthMap["整备质量(kg)"] <= 76, `整备质量(kg) width=${widthMap["整备质量(kg)"]}`);
+
+  hooks.state.visibleColumns = new Set(cols);
+  hooks.renderTableHead();
+  const headerTexts = elements.get("tableHead").children[2].children
+    .map((th) => th.children[0].children[0].textContent);
+  assert.ok(headerTexts.includes("长\n(mm)"));
+  assert.ok(headerTexts.includes("高\n(mm)"));
+  assert.ok(headerTexts.includes("整备质量\n(kg)"));
+});
+
+test("consolidates warranty, V2L discharge, and rear seat folding aliases cleanly without losing distinct DC discharge", () => {
+  const { hooks } = loadAppForTest();
+  hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+
+  hooks.initializeRows([
+    Object.assign(row("汽车之家", 2026, "电池三电"), {
+      "三电系统质保": "八年或16万公里",
+      "对外交流放电功率(kW)": "懂车帝:6|易车:6kW",
+      "VTOL最大对外放电功率": "易车:●",
+      "对外直流放电功率(kW)": "3.5",
+      "后排座椅放倒": "汽车之家:比例放倒",
+      "后排座椅放倒比例": "懂车帝:40:60",
+      "后排座椅放倒方式": "易车:●",
+    }),
+    Object.assign(row("汽车之家", 2026, "首任三电"), {
+      "三电首任车主质保政策": "终身质保/非营运",
+    }),
+    Object.assign(row("易车", 2026, "首任电池"), {
+      "首任车主电池组质保": "不限年限/不限里程",
+    }),
+  ]);
+  assert.equal(hooks.state.rows[0]["电池组质保"], "八年或16万公里");
+  assert.equal(hooks.state.rows[1]["电池组质保"], "终身质保/非营运");
+  assert.equal(hooks.state.rows[2]["电池组质保"], "不限年限/不限里程");
+  assert.equal(hooks.state.rows[0]["VTOL最大对外放电功率"], "6kW");
+  assert.equal(hooks.state.rows[0]["对外直流放电功率(kW)"], "3.5");
+  assert.equal(hooks.state.rows[0]["后排座椅放倒"], "40:60");
+  assert.equal(hooks.state.columns.includes("三电系统质保"), false);
+  assert.equal(hooks.state.columns.includes("对外交流放电功率(kW)"), false);
+  assert.equal(hooks.state.columns.includes("后排座椅放倒比例"), false);
 });
