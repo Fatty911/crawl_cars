@@ -57,7 +57,7 @@
     defaultDataset: "latest",
     hiddenByDefault: ["数据来源", "ABS防抱死", "制动防抱死", "刹车防抱死"],
     dropIfUniformPositive: ["ABS防抱死", "制动防抱死", "刹车防抱死"],
-    defaultVisibleColumns: ["品牌", "车系", "车型名称", "年款", "级别", "能源类型", "官方指导价", "上市时间", "交叉核验", "百公里加速(s)", "纯电续航(km)", "最高车速(km/h)", "长(mm)", "高(mm)", "整备质量(kg)", "最小转弯半径", "风阻系数(Cd)", "前悬挂形式", "后悬挂形式", "车门数(个)", "驱动方式", "辅助驾驶级别", "OTA升级", "驱动电机数"],
+    defaultVisibleColumns: ["车型名称", "能源类型", "官方指导价", "上市时间", "百公里加速(s)", "纯电续航(km)", "最高车速(km/h)", "长(mm)", "高(mm)", "整备质量(kg)", "最小转弯半径", "风阻系数(Cd)", "前悬挂形式", "后悬挂形式", "车门数(个)", "驱动方式", "辅助驾驶级别", "OTA升级", "驱动电机数"],
     conditions: [],
     centerConditionGroups: []
   };
@@ -3627,19 +3627,21 @@
       rows = rows.filter(function (row) { return conditionMatches(row, condition); });
     });
 
-    Object.keys(state.columnFilters).forEach(function (column) {
+    var activeColumnFilterKeys = Object.keys(state.columnFilters).filter(function (column) {
+      return isActiveColumnFilter(state.columnFilters[column]);
+    });
+    var visibleColsForFilter = activeColumnFilterKeys.indexOf("车型名称") !== -1 ? visibleResultColumns() : null;
+    activeColumnFilterKeys.forEach(function (column) {
       var filter = state.columnFilters[column];
-      if (!isActiveColumnFilter(filter)) {
-        return;
-      }
       rows = rows.filter(function (row) {
         if (filter.operator === "present") { return columnObservedTerms(row[column]).length > 0; }
         if (filter.operator === "range") {
           return withinNumericBounds(numericObservations(column, row[column]), filter);
         }
-        var text = normalizeText(row[column]);
+        var rawCellText = column === "车型名称" ? formatTableModelDisplayName(row, visibleColsForFilter) : row[column];
+        var text = normalizeText(rawCellText);
         var value = normalizeText(filter.value);
-        var number = firstNumber(row[column]);
+        var number = firstNumber(rawCellText);
         if (filter.operator === "contains") {
           return text.indexOf(value) !== -1;
         }
@@ -3946,7 +3948,7 @@
     els.tableHead.setAttribute("data-measured", "true");
   }
 
-  var IDENTITY_RESULT_COLUMNS = new Set(["品牌", "车系", "车型名称", "年款", "级别", "交叉核验"]);
+  var IDENTITY_RESULT_COLUMNS = new Set(["品牌", "车系", "车型名称", "年款"]);
 
   function booleanConditionColumnSet() {
     var cols = new Set();
@@ -4016,8 +4018,46 @@
     return width;
   }
 
+  function formatColumnHeaderText(column) {
+    var text = String(column || "").trim();
+    var unitMatch = /^(.+?)([(\[（][^)）\]]+[)\]）])$/.exec(text);
+    if (unitMatch && visualTextWidthPx(unitMatch[1]) <= 65) {
+      return unitMatch[1] + "\n" + unitMatch[2];
+    }
+    return text;
+  }
+
+  function formatTableModelDisplayName(row, visibleColumns) {
+    var vis = visibleColumns instanceof Set
+      ? visibleColumns
+      : new Set(Array.isArray(visibleColumns) ? visibleColumns : []);
+    var brand = String(row["品牌"] || "").trim();
+    var series = String(row["车系"] || "").trim();
+    var year = String(row["年款"] || "").trim();
+    var model = String(row["车型名称"] || "").trim();
+    var parts = [];
+    if (!vis.has("品牌") && brand && brand !== "-" &&
+        (!series || series.indexOf(brand) === -1) && (!model || model.indexOf(brand) === -1)) {
+      parts.push(brand);
+    }
+    if (!vis.has("车系") && series && series !== "-" && (!model || model.indexOf(series) === -1)) {
+      parts.push(series);
+    }
+    if (!vis.has("年款") && year && year !== "-" && (!model || model.indexOf(year) === -1)) {
+      parts.push(/^\d{4}$/.test(year) ? year + "款" : year);
+    }
+    if (model && model !== "-") {
+      parts.push(model);
+    }
+    return parts.join(" ") || "-";
+  }
+
   function idealTwoLineHeaderPx(column) {
     var text = String(column || "").trim();
+    var unitMatch = /^(.+?)([(\[（][^)）\]]+[)\]）])$/.exec(text);
+    if (unitMatch && visualTextWidthPx(unitMatch[1]) <= 65) {
+      return Math.ceil(Math.max(visualTextWidthPx(unitMatch[1]), visualTextWidthPx(unitMatch[2]))) + 18;
+    }
     var total = visualTextWidthPx(text);
     if (total <= 86) { return Math.ceil(total) + 22; }
     var half = total / 2;
@@ -4040,11 +4080,13 @@
     var sample = (rows || []).slice(0, 120);
     var widths = {};
     visibleColumns.forEach(function (column) {
-      var minPx = isNumericColumn(column) ? 58 : 52;
-      var maxPx = column === "车型名称" ? 235 : 185;
+      var minPx = isNumericColumn(column) ? 50 : 52;
+      var maxPx = column === "车型名称" ? 250 : 185;
       var contentPx = idealTwoLineHeaderPx(column);
       for (var i = 0; i < sample.length; i += 1) {
-        var raw = sample[i][column];
+        var raw = column === "车型名称"
+          ? formatTableModelDisplayName(sample[i], visibleColumns)
+          : sample[i][column];
         if (raw == null || raw === "" || raw === "-") { continue; }
         var cellPx = visualTextWidthPx(String(raw)) + 14;
         if (cellPx > contentPx) { contentPx = cellPx; }
@@ -4129,7 +4171,7 @@
       button.title = columnPath(column).major + " / " + columnPath(column).minor + " / " + column + " · 点击排序";
       var name = document.createElement("span");
       name.className = "col-header-text";
-      name.textContent = column;
+      name.textContent = formatColumnHeaderText(column);
       var mark = document.createElement("span");
       mark.textContent = sortMark(column);
       button.appendChild(name);
@@ -4242,7 +4284,9 @@
           var widthClass = tableColumnWidthClass(column);
           if (widthClass) { td.className = widthClass; }
           applyColumnWidthStyle(td, widthMap[column]);
-          var text = row[column] == null || row[column] === "" ? "-" : row[column];
+          var text = column === "车型名称"
+            ? formatTableModelDisplayName(row, visibleColumns)
+            : (row[column] == null || row[column] === "" ? "-" : row[column]);
           if (column === detailsColumn) {
             td.appendChild(skuDetails(row, String(text)));
           } else {
