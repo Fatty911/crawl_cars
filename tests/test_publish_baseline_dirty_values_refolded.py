@@ -296,3 +296,67 @@ def test_partial_aws_exact_autohome_observation_retires_stale_on_sale_status():
         rows, stats = PB.preserve_partial_rows([base], [altered])
         assert rows[0] == base
         assert "candidate_autohome_sale_status_refined" not in stats
+
+
+def test_partial_aws_reuses_published_name_when_autohome_inserts_or_drops_qualifier(monkeypatch):
+    RP = _load("remerge_published_data")
+    VPS = _load("verify_publish_superset")
+    monkeypatch.setattr(RP, "MIN_ROWS", 1)
+
+    base = _row(
+        品牌="吉利汽车",
+        车系="星越L",
+        车系ID="6004",
+        年款="2026",
+        车型名称="星越L 2026款 i-HEV智擎混动 凌云版",
+        数据来源="汽车之家+懂车帝(车系级)",
+        车款ID="77300",
+        车款ID_汽车之家="77300",
+        官方指导价="14.57万",
+    )
+    fresh_with_qualifier = dict(
+        base,
+        数据来源="仅汽车之家",
+        车型名称="星越L 2026款 i-HEV智擎混动 1.5TD 凌云版",
+        发动机="1.5T L4",
+    )
+
+    out, stats = PB.preserve_partial_rows([base], [fresh_with_qualifier])
+    assert len(out) == 1
+    assert stats["candidate_added"] == 0
+    assert stats["candidate_enriched"] == 1
+    assert out[0]["车型名称"] == base["车型名称"]
+    assert out[0]["发动机"] == "1.5T L4"
+
+    repeated, repeat_stats = PB.preserve_partial_rows(out, [fresh_with_qualifier])
+    assert repeated == out
+    assert repeat_stats["candidate_added"] == 0
+    assert repeat_stats["candidate_enriched"] == 0
+
+    remerged = RP.remerge(out)
+    superset_stats = VPS.verify_superset([base], remerged, strict_identities=True)
+    assert superset_stats["missing_rows"] == 0
+
+    # Symmetric qualifier removal on the same native ID also preserves published name
+    qualified_base = dict(base, 车型名称="星越L 2026款 i-HEV智擎混动 1.5TD 凌云版")
+    fresh_short = dict(qualified_base, 数据来源="仅汽车之家", 车型名称="星越L 2026款 i-HEV智擎混动 凌云版", 变速箱="DHT")
+    short_out, short_stats = PB.preserve_partial_rows([qualified_base], [fresh_short])
+    assert len(short_out) == 1
+    assert short_stats["candidate_added"] == 0
+    assert short_out[0]["车型名称"] == qualified_base["车型名称"]
+    assert short_out[0]["变速箱"] == "DHT"
+
+    # Negative guards: incompatible final trim token, brand, series ID, year, price, or variant conflict must not rewrite
+    for mutated in (
+        dict(fresh_with_qualifier, 车型名称="星越L 2026款 i-HEV智擎混动 1.5TD 星汉版"),
+        dict(fresh_with_qualifier, 品牌="其他品牌"),
+        dict(fresh_with_qualifier, 车系ID="4857"),
+        dict(fresh_with_qualifier, 年款="2025"),
+        dict(fresh_with_qualifier, 官方指导价="15.37万"),
+        dict(fresh_with_qualifier, 车型名称="星越L 2026款 i-HEV智擎混动 四驱 凌云版", 驱动方式="四驱"),
+    ):
+        alt_base = dict(base, 驱动方式="前驱") if "驱动方式" in mutated else base
+        guard_out, guard_stats = PB.preserve_partial_rows([alt_base], [mutated])
+        assert guard_stats["candidate_added"] == 1
+        assert guard_out[-1]["车型名称"] == mutated["车型名称"]
+
