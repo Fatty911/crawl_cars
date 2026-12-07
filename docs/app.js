@@ -298,11 +298,19 @@
     return Boolean(condition) && (condition.type === "feature" || condition.type === "pagesFeature" || condition.type === "pagesEquipment");
   }
 
+  function hasActiveFeatureFilter(id) {
+    var value = state.featureFilters[id];
+    return Array.isArray(value) ? value.length > 0 : Boolean(value);
+  }
+
   function cloneDefaultFeatureFilters() {
     var result = {};
     (state.config.conditions || []).forEach(function (condition) {
       if (condition.type === "pagesChoice") {
-        result[condition.id] = (condition.defaultValues || []).slice();
+        var defaults = (condition.defaultValues || []).slice();
+        if (defaults.length) {
+          result[condition.id] = defaults;
+        }
       } else if (isFeatureCondition(condition) && condition.defaultEnabled !== false) {
         result[condition.id] = true;
       }
@@ -346,6 +354,19 @@
     var value = String(text == null ? "" : text);
     for (var i = 0; i < ENERGY_CLASS_RULES.length; i += 1) {
       if (ENERGY_CLASS_RULES[i].pattern.test(value)) { return ENERGY_CLASS_RULES[i].cls; }
+    }
+    return "";
+  }
+
+  var DRIVE_CLASS_RULES = [
+    { pattern: /四驱/, cls: "awd" },
+    { pattern: /前驱/, cls: "fwd" },
+    { pattern: /后驱/, cls: "rwd" }
+  ];
+  function driveClassOf(text) {
+    var value = String(text == null ? "" : text);
+    for (var i = 0; i < DRIVE_CLASS_RULES.length; i += 1) {
+      if (DRIVE_CLASS_RULES[i].pattern.test(value)) { return DRIVE_CLASS_RULES[i].cls; }
     }
     return "";
   }
@@ -533,7 +554,7 @@
   var CONFLICT_OR_MISSING_TOKEN = /^(?:○(?:\s|$)|选配(?:\s|$)|选装(?:\s|$)|不支持$|无$|未配备$|没有$|否$|待查$|未知$|暂无(?:报价)?$|未公布$|未提供$|[-－—]+$|×$)|○|选[装配]|\d+\s*元/;
   var TIRE_SPEC_COLUMNS = new Set(["前轮胎规格", "后轮胎规格"]);
   var CONCRETE_SPEC_COLUMNS = new Set(
-    "前轮胎规格|后轮胎规格|前制动器类型|后制动器类型|轮圈材质|方向盘材质|座椅材质|备胎|扬声器数量|中控屏幕尺寸|中控屏幕分辨率|中控屏幕材质|仪表屏幕材质|近光灯|远光灯|天窗类型|座椅布局|音响品牌|语音助手唤醒词|辅助驾驶系统|辅助驾驶芯片|激光雷达品牌|激光雷达型号|激光雷达数量|功放最大输出功率(W)|车机系统存储(GB)|车机系统内存(GB)|副驾屏幕尺寸(英寸)|行车电脑显示屏|内后视镜功能|换挡形式|驾驶辅助级别|驾驶辅助影像|巡航系统|感应雨刷功能|胎压监测系统|车内氛围灯|行李舱电源接口".split("|")
+    "前轮胎规格|后轮胎规格|前制动器类型|后制动器类型|轮圈材质|方向盘材质|座椅材质|备胎|扬声器数量|中控屏幕尺寸|中控屏幕分辨率|中控屏幕材质|中控下屏幕尺寸|中控下屏幕分辨率|中控下屏幕材质|仪表屏幕材质|近光灯|远光灯|天窗类型|座椅布局|音响品牌|语音助手唤醒词|辅助驾驶系统|辅助驾驶芯片|激光雷达品牌|激光雷达型号|激光雷达数量|功放最大输出功率(W)|车机系统存储(GB)|车机系统内存(GB)|副驾屏幕尺寸(英寸)|行车电脑显示屏|内后视镜功能|换挡形式|驾驶辅助级别|驾驶辅助影像|巡航系统|感应雨刷功能|胎压监测系统|车内氛围灯|行李舱电源接口|VTOL最大对外放电功率|最大快充功率(kw)|后排座椅放倒".split("|")
   );
 
   function canonicalGeneralSegment(column, body) {
@@ -572,6 +593,18 @@
         var price = canonicalDecimal(match[1]);
         return { key: price, display: price + "万" };
       }
+    } else if (column === "VTOL最大对外放电功率") {
+      match = /^(\d+(?:\.\d+)?)\s*(?:kw)?$/i.exec(body);
+      if (match) {
+        var discharge = canonicalDecimal(match[1]);
+        return { key: discharge, display: discharge + "kW" };
+      }
+    } else if (column === "最大快充功率(kw)") {
+      match = /^(\d+(?:\.\d+)?)\s*(?:kw)?$/i.exec(body);
+      if (match) {
+        var charge = canonicalDecimal(match[1]);
+        return { key: charge, display: charge };
+      }
     }
     return null;
   }
@@ -600,6 +633,10 @@
       }
     }
 
+    if (column === "后排座椅放倒" && entries.some(function (entry) { return /\d+:\d+/.test(entry.body); })) {
+      entries = entries.filter(function (entry) { return !/^比例放倒$/.test(entry.body); });
+    }
+
     var hasConflictMarker = entries.some(function (entry) {
       return CONFLICT_OR_MISSING_TOKEN.test(entry.body);
     });
@@ -613,7 +650,7 @@
       }).join("|");
     }
 
-    if (entries.length > 1 && (column === "最小转弯半径" || column === "扬声器数量" || column === "经销商参考价")) {
+    if (entries.length > 1 && (column === "最小转弯半径" || column === "扬声器数量" || column === "经销商参考价" || column === "VTOL最大对外放电功率" || column === "最大快充功率(kw)")) {
       var unitKeys = entries.map(function (entry) { return numericUnitEquivalenceKey(column, entry.body); });
       if (unitKeys.every(Boolean)) {
         var firstKey = unitKeys[0].key;
@@ -3092,12 +3129,13 @@
     if (condition.type === "pagesChoice") {
       var choices = state.featureFilters[condition.id];
       if (!Array.isArray(choices) || !choices.length) { return true; }
-      var energy = splitDisplaySegments(row[condition.field]).flatMap(function (part) {
+      var classifier = condition.id === "drive_mode" ? driveClassOf : energyClassOf;
+      var matchedClasses = splitDisplaySegments(row[condition.field]).flatMap(function (part) {
         return stripSourceSegmentPrefix(part).split(/[/／]/).map(function (value) {
-          return energyClassOf(value) || "other";
+          return classifier(value) || "other";
         });
       });
-      return energy.length > 0 && energy.every(function (value) { return choices.indexOf(value) !== -1; });
+      return matchedClasses.length > 0 && matchedClasses.every(function (value) { return choices.indexOf(value) !== -1; });
     }
     if (condition.type === "range") {
       var filter = state.rangeFilters[condition.id] || {};
@@ -3309,10 +3347,11 @@
 
   function customOrderToken(value, field) {
     var text = normalizeText(value);
-    if (field === "能源类型") {
+    if (field === "能源类型" || field === "驱动方式") {
+      var classifier = field === "驱动方式" ? driveClassOf : energyClassOf;
       var classes = [];
       splitDisplaySegments(text).forEach(function (part) {
-        var token = energyClassOf(part) || stripSourceSegmentPrefix(part);
+        var token = classifier(part) || stripSourceSegmentPrefix(part);
         if (token && classes.indexOf(token) === -1) { classes.push(token); }
       });
       return classes.sort().join("|");
@@ -3323,10 +3362,11 @@
   function customOrderIndex(value, orderText, field) {
     var valueText = customOrderToken(value, field);
     var order = parseCustomOrder(orderText);
+    var isClassField = field === "能源类型" || field === "驱动方式";
     for (var i = 0; i < order.length; i += 1) {
-      var keyword = field === "能源类型" ? customOrderToken(order[i], field) : order[i];
-      // Energy classes are exact identities: "hev" is not a substring match for "phev".
-      if (field === "能源类型" ? valueText === keyword : valueText.indexOf(keyword) !== -1) {
+      var keyword = isClassField ? customOrderToken(order[i], field) : order[i];
+      // Energy and drive classes are exact identities: "hev" is not a substring match for "phev".
+      if (isClassField ? valueText === keyword : valueText.indexOf(keyword) !== -1) {
         return i;
       }
     }
@@ -3578,11 +3618,10 @@
 
     (state.config.conditions || []).forEach(function (condition) {
       var activeRange = state.rangeFilters[condition.id];
-      var activeFeature = state.featureFilters[condition.id];
       if (condition.type === "range" && !activeRange) {
         return;
       }
-      if (isFeatureCondition(condition) && !activeFeature) {
+      if ((isFeatureCondition(condition) || condition.type === "pagesChoice") && !hasActiveFeatureFilter(condition.id)) {
         return;
       }
       rows = rows.filter(function (row) { return conditionMatches(row, condition); });
@@ -4578,7 +4617,7 @@
     var count = 0;
     (category.sections || []).forEach(function (section) {
       (section.conditionIds || []).forEach(function (id) {
-        if (state.rangeFilters[id] || state.featureFilters[id]) { count += 1; }
+        if (state.rangeFilters[id] || hasActiveFeatureFilter(id)) { count += 1; }
       });
     });
     return count;
@@ -4863,7 +4902,7 @@
       els.selectedTags.appendChild(tag);
     });
     (state.config.conditions || []).forEach(function (condition) {
-      if (state.featureFilters[condition.id] || state.rangeFilters[condition.id]) {
+      if (hasActiveFeatureFilter(condition.id) || state.rangeFilters[condition.id]) {
         var tag = document.createElement("span");
         tag.textContent = conditionTagLabel(condition);
         els.selectedTags.appendChild(tag);
@@ -5587,7 +5626,7 @@
     var snapshot = snapshotFilters();
     var activeNames = [];
     (state.config.conditions || []).forEach(function (condition) {
-      if (state.featureFilters[condition.id] || state.rangeFilters[condition.id]) {
+      if (hasActiveFeatureFilter(condition.id) || state.rangeFilters[condition.id]) {
         activeNames.push(condition.label);
       }
     });
