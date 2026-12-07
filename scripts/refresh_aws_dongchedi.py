@@ -85,8 +85,9 @@ def collect(output: Path, targets: list[dict[str, str]], max_trims: int) -> None
                 try:
                     payload = dcd.fetch_series_entity_payload(target, max_cars=remaining)
                 except ValueError as err:
-                    if total > 0 and "remaining trim request budget" in str(err):
-                        break
+                    if "remaining trim request budget" in str(err):
+                        print(f"AWS Dongchedi deferred series {target['id']}: exceeds {remaining} remaining")
+                        continue
                     raise
                 write_json(path, payload)
             if payload.get("source") != "dongchedi_entity_api" or payload.get("series_info") != target:
@@ -95,6 +96,8 @@ def collect(output: Path, targets: list[dict[str, str]], max_trims: int) -> None
             if max_trims and total > max_trims:
                 raise ValueError("checkpoint exceeds the trim request budget")
             collected_targets.append(target)
+        if not collected_targets:
+            raise ValueError("Dongchedi series exceeds the remaining trim request budget")
         expected = {f"{target['id']}.json" for target in collected_targets}
         cached_names = {path.name for path in Path(dcd.dcd_json_dir).iterdir()
                         if not path.name.startswith(".refresh-")}

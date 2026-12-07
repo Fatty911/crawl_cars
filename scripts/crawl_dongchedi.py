@@ -926,7 +926,11 @@ def fetch_series_entity_payload(series, *, max_cars=None):
     car_sale_status = _extract_car_sale_status(garage_payload)
     car_ids = _extract_car_ids(garage_payload.get("data", garage_payload))
     if max_cars is not None and len(car_ids) > max_cars:
-        raise ValueError("Dongchedi series exceeds the remaining trim request budget")
+        on_sale_ids = [cid for cid in car_ids if car_sale_status.get(cid) == "在售"]
+        if 0 < len(on_sale_ids) <= max_cars:
+            car_ids = on_sale_ids
+        else:
+            raise ValueError("Dongchedi series exceeds the remaining trim request budget")
     if not car_ids:
         return {
             "source": "dongchedi_entity_api",
