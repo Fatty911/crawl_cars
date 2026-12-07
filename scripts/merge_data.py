@@ -15581,7 +15581,7 @@ def report_source_coverage(analysis_dir, today, rows, filtered_rows):
 # `yiche_publish_identity_valid` 要求 `易车上市状态 == "approved"`，而 `narrow_pages_rows`
 # 只保留本列出的列 ⇒ 以前这里少了该列，门禁永远读到空串，
 # **每一轮都把整源（实测 5069 行含易车标签）从 filtered 面删掉且没有任何计数**。
-PAGES_IDENTITY_COLUMNS = ("品牌", "车系", "车型名称", "年款", "车系ID", "数据来源", "车款ID",
+PAGES_IDENTITY_COLUMNS = ("品牌", "车系", "车型名称", "年款", "级别", "车系ID", "数据来源", "车款ID",
                           "易车上市状态", *SOURCE_LISTING_STATUS_FIELDS, *PROVIDER_SKU_COLUMNS,
                           "懂车帝车型ID", "汽车之家车款ID", "易车车型ID", "易车车型链接")
 
