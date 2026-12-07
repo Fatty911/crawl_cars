@@ -2842,8 +2842,43 @@
       normalizeKeylessEntryScope(next);
       normalizeSensorCounts(next);
       normalizeParenthesizedValueColumns(next);
+      synthesizeSteeringWheelFunctions(next);
       return next;
     });
+  }
+
+  var STEERING_FUNCTION_SOURCES = [
+    ["多功能方向盘", "多功能控制"],
+    ["方向盘加热", "加热"],
+    ["方向盘换挡", "换挡"],
+    ["方向盘换挡拨片", "换挡"],
+    ["方向盘记忆", "记忆"],
+    ["方向盘电动调节", "电动调节"],
+    ["方向盘离手检测", "离手检测"]
+  ];
+
+  function synthesizeSteeringWheelFunctions(row) {
+    if (hasPositiveValue(row["方向盘功能"])) { return; }
+    var labels = [];
+    STEERING_FUNCTION_SOURCES.forEach(function (pair) {
+      var col = pair[0];
+      var label = pair[1];
+      var raw = row[col];
+      if (!hasPositiveValue(raw)) { return; }
+      var parts = splitDisplaySegments(raw).map(stripSourceSegmentPrefix).filter(Boolean);
+      var hasPos = parts.some(function (seg) {
+        return hasPositiveValue(seg) && !CONFLICT_OR_MISSING_TOKEN.test(seg);
+      });
+      var hasNeg = parts.some(function (seg) {
+        return /^(?:○|选[装配]|不支持|不配备|未配备|没有|无|否|×)/.test(seg);
+      });
+      if (hasPos && !hasNeg && labels.indexOf(label) === -1) {
+        labels.push(label);
+      }
+    });
+    if (labels.length) {
+      row["方向盘功能"] = labels.join("|");
+    }
   }
 
   var PLACEHOLDER_SOURCE_COLUMNS = new Set([
