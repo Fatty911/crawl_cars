@@ -553,10 +553,11 @@
     "综合续航(km)": true, "综合油耗(L/100km)": true, "最低荷电状态油耗(L/100km)": true
   };
   var STANDARD_POSITIVE_TOKEN = /^(?:●|标配|标准配置|支持)$/;
+  var UNKNOWN_PLACEHOLDER_TOKEN = /^(?:待查|未知|暂无(?:报价)?|未公布|未提供|[-－—]+)$/;
   var CONFLICT_OR_MISSING_TOKEN = /^(?:○(?:\s|$)|选配(?:\s|$)|选装(?:\s|$)|不支持$|无$|未配备$|没有$|否$|待查$|未知$|暂无(?:报价)?$|未公布$|未提供$|[-－—]+$|×$)|○|选[装配]|\d+\s*元/;
   var TIRE_SPEC_COLUMNS = new Set(["前轮胎规格", "后轮胎规格"]);
   var CONCRETE_SPEC_COLUMNS = new Set(
-    "前轮胎规格|后轮胎规格|前制动器类型|后制动器类型|轮圈材质|方向盘材质|座椅材质|备胎|扬声器数量|中控屏幕尺寸|中控屏幕分辨率|中控屏幕材质|中控下屏幕尺寸|中控下屏幕分辨率|中控下屏幕材质|仪表屏幕材质|近光灯|远光灯|天窗类型|座椅布局|音响品牌|语音助手唤醒词|辅助驾驶系统|辅助驾驶芯片|激光雷达品牌|激光雷达型号|激光雷达数量|功放最大输出功率(W)|车机系统存储(GB)|车机系统内存(GB)|副驾屏幕尺寸(英寸)|行车电脑显示屏|内后视镜功能|换挡形式|驾驶辅助级别|驾驶辅助影像|巡航系统|感应雨刷功能|胎压监测系统|车内氛围灯|行李舱电源接口|VTOL最大对外放电功率|最大快充功率(kw)|后排座椅放倒".split("|")
+    "前轮胎规格|后轮胎规格|前制动器类型|后制动器类型|轮圈材质|方向盘材质|座椅材质|备胎|扬声器数量|中控屏幕尺寸|中控屏幕分辨率|中控屏幕材质|中控下屏幕尺寸|中控下屏幕分辨率|中控下屏幕材质|仪表屏幕材质|近光灯|远光灯|天窗类型|座椅布局|音响品牌|语音助手唤醒词|辅助驾驶系统|辅助驾驶级别|辅助驾驶芯片|辅助驾驶芯片算力(TOPS)|激光雷达品牌|激光雷达型号|激光雷达数量|功放最大输出功率(W)|车机系统存储(GB)|车机系统内存(GB)|副驾屏幕尺寸(英寸)|行车电脑显示屏|内后视镜功能|换挡形式|驾驶辅助级别|驾驶辅助影像|巡航系统|感应雨刷功能|胎压监测系统|车内氛围灯|行李舱电源接口|VTOL最大对外放电功率|最大快充功率(kw)|后排座椅放倒".split("|")
   );
 
   function canonicalGeneralSegment(column, body) {
@@ -564,6 +565,25 @@
     if (!text) { return ""; }
     if (column === "前悬挂形式" || column === "后悬挂形式") {
       return text.replace(/悬挂/g, "悬架");
+    }
+    if (column === "辅助驾驶级别" || column === "驾驶辅助级别") {
+      var levelMatch = /^L(\d)\s*(?:级)?$/i.exec(text);
+      if (levelMatch) { return "L" + levelMatch[1]; }
+    }
+    if (column === "辅助驾驶芯片算力(TOPS)") {
+      var normalizedTops = text.replace(/(\d+(?:\.\d+)?)\s*TOPS\b/gi, function (_m, num) {
+        return canonicalDecimal(num);
+      }).trim();
+      var bareTops = /^(\d+(?:\.\d+)?)$/.exec(normalizedTops);
+      return bareTops ? canonicalDecimal(bareTops[1]) : normalizedTops;
+    }
+    if (column === "最小转弯半径") {
+      var radiusMatch = /^(\d+(?:\.\d+)?)\s*m?$/i.exec(text);
+      if (radiusMatch) { return canonicalDecimal(radiusMatch[1]) + "m"; }
+    }
+    if (column === "VTOL最大对外放电功率") {
+      var dischargeMatch = /^(\d+(?:\.\d+)?)\s*(?:kw)?$/i.exec(text);
+      if (dischargeMatch) { return canonicalDecimal(dischargeMatch[1]) + "kW"; }
     }
     if (column === "换挡形式") {
       if (/^(?:旋转式电子怀挡|旋钮式怀挡)$/.test(text)) { return "旋钮式电子怀挡"; }
@@ -637,6 +657,10 @@
 
     if (column === "后排座椅放倒" && entries.some(function (entry) { return /\d+:\d+/.test(entry.body); })) {
       entries = entries.filter(function (entry) { return !/^比例放倒$/.test(entry.body); });
+    }
+
+    if (entries.length > 1 && entries.some(function (entry) { return !UNKNOWN_PLACEHOLDER_TOKEN.test(entry.body); })) {
+      entries = entries.filter(function (entry) { return !UNKNOWN_PLACEHOLDER_TOKEN.test(entry.body); });
     }
 
     var hasConflictMarker = entries.some(function (entry) {
