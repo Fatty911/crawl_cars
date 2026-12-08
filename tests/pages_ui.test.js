@@ -4850,3 +4850,30 @@ test("normalizes VTOL discharge, L2 levels, TOPS compute + 2-line header, turnin
     .map((th) => th.children[0].children[0].textContent);
   assert.ok(headerTexts.includes("辅助驾驶芯片\n算力(TOPS)"));
 });
+
+test("ignores legacy series-polluted raw sensor counts when canonical unit count is already a clean single value", () => {
+  const { hooks } = loadAppForTest();
+  hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+
+  hooks.initializeRows([
+    Object.assign(row("仅懂车帝", 2026, "北京越野BJ30"), {
+      "毫米波雷达数量": "待查|2|3|5",
+      "毫米波雷达数量(个)": "2",
+      "超声波雷达数量": "待查|4|8|10",
+      "超声波雷达数量(个)": "4",
+    }),
+    Object.assign(row("仅懂车帝", 2026, "捷途旅行者C-DM"), {
+      "毫米波雷达数量": "待查|3",
+      "毫米波雷达数量(个)": "2",
+    }),
+    Object.assign(row("汽车之家+懂车帝", 2026, "跨源冲突保留"), {
+      "毫米波雷达数量": "汽车之家:1个|懂车帝:3",
+      "毫米波雷达数量(个)": "2",
+    }),
+  ]);
+
+  assert.equal(hooks.state.rows[0]["毫米波雷达数量(个)"], "2");
+  assert.equal(hooks.state.rows[0]["超声波雷达数量(个)"], "4");
+  assert.equal(hooks.state.rows[1]["毫米波雷达数量(个)"], "2");
+  assert.equal(hooks.state.rows[2]["毫米波雷达数量(个)"], "2|汽车之家:1|懂车帝:3");
+});
