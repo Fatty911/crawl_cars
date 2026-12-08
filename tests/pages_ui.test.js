@@ -4778,3 +4778,75 @@ test("synthesizes missing 方向盘功能 from positive split features without o
   assert.equal(hooks.state.rows[0]["方向盘功能"], "多功能控制|加热|离手检测");
   assert.equal(hooks.state.rows[1]["方向盘功能"], "多功能控制|记忆");
 });
+
+test("normalizes VTOL discharge, L2 levels, TOPS compute + 2-line header, turning radius units, and trunk 12V confirmation", () => {
+  const { hooks, elements } = loadAppForTest();
+  hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+
+  assert.equal(hooks.formatColumnHeaderText("辅助驾驶芯片算力(TOPS)"), "辅助驾驶芯片\n算力(TOPS)");
+
+  hooks.initializeRows([
+    Object.assign(row("懂车帝", 2026, "归一主样"), {
+      "VTOL最大对外放电功率": "6KW|6",
+      "辅助驾驶级别": "L2级|L2",
+      "辅助驾驶芯片算力(TOPS)": "待查|1500 TOPS",
+      "最小转弯半径": "5.50",
+      "行李舱电源接口": "●",
+      "行李舱12V电源接口": "●",
+    }),
+    Object.assign(row("汽车之家", 2026, "单值与TOPS样"), {
+      "VTOL最大对外放电功率": "6",
+      "辅助驾驶级别": "●|L2级",
+      "辅助驾驶芯片算力(TOPS)": "254TOPS",
+      "最小转弯半径": "5.5",
+      "行李舱电源接口": "●",
+    }),
+    Object.assign(row("易车", 2026, "未归并混合样"), {
+      "VTOL最大对外放电功率": "6KW",
+      "辅助驾驶级别": "L2级",
+      "辅助驾驶芯片算力(TOPS)": "1500|1500TOPS",
+      "最小转弯半径": "5.5|5.5m",
+      "行李舱电源接口": "220V",
+    }),
+    Object.assign(row("懂车帝", 2026, "纯待查与算力样"), {
+      "辅助驾驶芯片算力(TOPS)": "待查",
+      "行李舱电源接口": "●",
+      "行李舱12V电源接口": "○ 暂无价格",
+    }),
+    Object.assign(row("懂车帝", 2026, "芯片算力合并样"), {
+      "辅助驾驶芯片算力(TOPS)": "●|254 TOPS",
+    }),
+  ]);
+
+  assert.equal(hooks.state.rows[0]["VTOL最大对外放电功率"], "6kW");
+  assert.equal(hooks.state.rows[1]["VTOL最大对外放电功率"], "6kW");
+  assert.equal(hooks.state.rows[2]["VTOL最大对外放电功率"], "6kW");
+
+  assert.equal(hooks.state.rows[0]["辅助驾驶级别"], "L2");
+  assert.equal(hooks.state.rows[1]["辅助驾驶级别"], "L2");
+  assert.equal(hooks.state.rows[2]["辅助驾驶级别"], "L2");
+
+  assert.equal(hooks.state.rows[0]["辅助驾驶芯片算力(TOPS)"], "1500");
+  assert.equal(hooks.state.rows[1]["辅助驾驶芯片算力(TOPS)"], "254");
+  assert.equal(hooks.state.rows[2]["辅助驾驶芯片算力(TOPS)"], "1500");
+  assert.equal(hooks.state.rows[3]["辅助驾驶芯片算力(TOPS)"], "待查");
+  assert.equal(hooks.state.rows[4]["辅助驾驶芯片算力(TOPS)"], "254");
+
+  assert.equal(hooks.state.rows[0]["最小转弯半径"], "5.5m");
+  assert.equal(hooks.state.rows[1]["最小转弯半径"], "5.5m");
+  assert.equal(hooks.state.rows[2]["最小转弯半径"], "5.5m");
+
+  assert.equal(hooks.state.rows[0]["行李舱电源接口"], "12V");
+  assert.equal(hooks.state.rows[1]["行李舱电源接口"], "●");
+  assert.equal(hooks.state.rows[2]["行李舱电源接口"], "220V");
+  assert.equal(hooks.state.rows[3]["行李舱电源接口"], "●");
+
+  const widthMap = hooks.computeTableColumnWidthMap(["车型名称", "辅助驾驶芯片算力(TOPS)"], hooks.state.rows);
+  assert.ok(widthMap["辅助驾驶芯片算力(TOPS)"] <= 96, `TOPS width=${widthMap["辅助驾驶芯片算力(TOPS)"]}`);
+
+  hooks.state.visibleColumns = new Set(["车型名称", "辅助驾驶芯片算力(TOPS)"]);
+  hooks.renderTableHead();
+  const headerTexts = elements.get("tableHead").children[2].children
+    .map((th) => th.children[0].children[0].textContent);
+  assert.ok(headerTexts.includes("辅助驾驶芯片\n算力(TOPS)"));
+});
