@@ -52,6 +52,58 @@ def missing_value(value: object) -> bool:
     return value is None or str(value).strip() in {"", "-"}
 
 
+SCALAR_COUNT_FIELDS = frozenset({
+    "毫米波雷达数量", "毫米波雷达数量(个)",
+    "超声波雷达数量", "超声波雷达数量(个)",
+    "激光雷达数量", "激光雷达数量(个)",
+    "车外摄像头数量", "车外摄像头数量(个)",
+    "车内摄像头数量", "车内摄像头数量(个)",
+    "摄像头数量",
+    "扬声器数量",
+})
+
+PAIRED_SENSOR_COUNT_FIELDS = (
+    ("毫米波雷达数量", "毫米波雷达数量(个)"),
+    ("超声波雷达数量", "超声波雷达数量(个)"),
+    ("激光雷达数量", "激光雷达数量(个)"),
+    ("车外摄像头数量", "车外摄像头数量(个)"),
+    ("车内摄像头数量", "车内摄像头数量(个)"),
+)
+
+_COUNT_TOKEN_RE = re.compile(r"^(\d+)(?:\.0+)?\s*(?:个|喇叭)?$")
+_UNKNOWN_COUNT_TOKEN_RE = re.compile(r"^(?:待查|未知|暂无|[-－—]+)$")
+_POLLUTED_DISQUALIFIER_RE = re.compile(r"(?:汽车之家|懂车帝|易车)\s*[:：]|○|选[装配]")
+_OPTIONAL_SOURCE_PREFIX_RE = re.compile(r"^(?:汽车之家|懂车帝|易车)\s*[:：]\s*")
+
+
+def _is_legacy_polluted_scalar_count(value: object) -> bool:
+    """Return True for unprefixed series-polluted multi-value count strings."""
+    if not isinstance(value, str) or "|" not in value or _POLLUTED_DISQUALIFIER_RE.search(value):
+        return False
+    parts = [part.strip() for part in value.split("|") if part.strip()]
+    if len(parts) < 2:
+        return False
+    has_numeric = False
+    for part in parts:
+        if _COUNT_TOKEN_RE.fullmatch(part):
+            has_numeric = True
+        elif not _UNKNOWN_COUNT_TOKEN_RE.fullmatch(part):
+            return False
+    return has_numeric
+
+
+def _clean_single_scalar_count(value: object) -> str:
+    """Extract a canonical single integer count string, or '' if ambiguous/missing."""
+    if missing_value(value):
+        return ""
+    text = str(value).strip()
+    if any(sep in text for sep in ("|", "/", "／")) or "○" in text or "选配" in text or "选装" in text:
+        return ""
+    text = _OPTIONAL_SOURCE_PREFIX_RE.sub("", text).strip()
+    match = _COUNT_TOKEN_RE.fullmatch(text)
+    return match.group(1) if match else ""
+
+
 def refold_source_segments(value: str) -> str:
     """把存量脏值重折成「每源一段」：复用 merge_data 的源段切分器。
 
@@ -123,9 +175,26 @@ def enrich_baseline_row(
                 enriched[field] = observed
                 changed = True
             continue
+        if field in SCALAR_COUNT_FIELDS and _is_legacy_polluted_scalar_count(existing):
+            clean_val = _clean_single_scalar_count(value)
+            if clean_val:
+                enriched[field] = clean_val
+                changed = True
+                continue
         if missing_value(existing) and not missing_value(value):
             enriched[field] = value
             changed = True
+    for raw_col, unit_col in PAIRED_SENSOR_COUNT_FIELDS:
+        if _is_legacy_polluted_scalar_count(enriched.get(raw_col)):
+            unit_clean = _clean_single_scalar_count(enriched.get(unit_col))
+            if unit_clean:
+                enriched[raw_col] = unit_clean
+                changed = True
+        if _is_legacy_polluted_scalar_count(enriched.get(unit_col)):
+            raw_clean = _clean_single_scalar_count(candidate.get(raw_col))
+            if raw_clean:
+                enriched[unit_col] = raw_clean
+                changed = True
     return enriched, changed
 
 

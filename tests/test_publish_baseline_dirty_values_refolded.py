@@ -360,3 +360,83 @@ def test_partial_aws_reuses_published_name_when_autohome_inserts_or_drops_qualif
         assert guard_stats["candidate_added"] == 1
         assert guard_out[-1]["车型名称"] == mutated["车型名称"]
 
+
+def test_partial_aws_replaces_legacy_polluted_scalar_sensor_counts_with_clean_single_values():
+    base = _row(
+        数据来源="仅懂车帝",
+        品牌="北京越野",
+        车系="北京越野BJ30",
+        车系ID="4567",
+        年款="2026",
+        车型名称="旅行家 1.5T DHT混动两驱版",
+        官方指导价="12.19万",
+        懂车帝车型ID="251175",
+        毫米波雷达数量="待查|2|3|5",
+        超声波雷达数量="待查|4|8|10",
+        扬声器数量="8|23",
+        **{"毫米波雷达数量(个)": "3|5", "超声波雷达数量(个)": "4"},
+    )
+    fresh = _row(
+        数据来源="仅懂车帝",
+        品牌="北京越野",
+        车系="北京越野BJ30",
+        车系ID="4567",
+        年款="2026",
+        车型名称="旅行家 1.5T DHT混动两驱版",
+        官方指导价="12.19万",
+        懂车帝车型ID="251175",
+        毫米波雷达数量="2",
+        超声波雷达数量="4",
+        扬声器数量="23",
+        **{"毫米波雷达数量(个)": "2"},
+    )
+
+    out, stats = PB.preserve_partial_rows([base], [fresh])
+    assert len(out) == 1
+    assert stats["candidate_added"] == 0
+    assert stats["candidate_enriched"] == 1
+    assert out[0]["毫米波雷达数量"] == "2"
+    assert out[0]["毫米波雷达数量(个)"] == "2"
+    assert out[0]["超声波雷达数量"] == "4"
+    assert out[0]["超声波雷达数量(个)"] == "4"
+    assert out[0]["扬声器数量"] == "23"
+
+    # Idempotency on repeat
+    repeated, repeat_stats = PB.preserve_partial_rows(out, [fresh])
+    assert repeated == out
+    assert repeat_stats["candidate_enriched"] == 0
+
+    # Paired (个) -> raw cleanup even when fresh only supplies 懂车帝 (个) or unrelated field
+    paired_base = _row(
+        数据来源="仅懂车帝",
+        懂车帝车型ID="251176",
+        毫米波雷达数量="待查|2|3|5",
+        **{"毫米波雷达数量(个)": "2"},
+    )
+    paired_fresh = _row(数据来源="仅懂车帝", 懂车帝车型ID="251176")
+    paired_out, paired_stats = PB.preserve_partial_rows([paired_base], [paired_fresh])
+    assert paired_out[0]["毫米波雷达数量"] == "2"
+    assert paired_stats["candidate_enriched"] == 1
+
+    # Negative guards: source-prefixed cross-source conflict, optional counts, or existing clean single values are preserved
+    prefixed_base = _row(
+        数据来源="汽车之家+懂车帝",
+        车款ID="260001",
+        懂车帝车型ID="260001",
+        毫米波雷达数量="汽车之家:1|懂车帝:3",
+        超声波雷达数量="1个|○ 3个",
+        扬声器数量="8",
+    )
+    prefixed_fresh = _row(
+        数据来源="仅懂车帝",
+        懂车帝车型ID="260001",
+        毫米波雷达数量="3",
+        超声波雷达数量="3",
+        扬声器数量="12",
+    )
+    preserved_out, _ = PB.preserve_partial_rows([prefixed_base], [prefixed_fresh])
+    assert preserved_out[0]["毫米波雷达数量"] == "汽车之家:1|懂车帝:3"
+    assert preserved_out[0]["超声波雷达数量"] == "1个|○ 3个"
+    assert preserved_out[0]["扬声器数量"] == "8"
+
+
