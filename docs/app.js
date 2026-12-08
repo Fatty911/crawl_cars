@@ -2867,8 +2867,25 @@
       normalizeSensorCounts(next);
       normalizeParenthesizedValueColumns(next);
       synthesizeSteeringWheelFunctions(next);
+      normalizeTrunkPowerInterface(next);
       return next;
     });
+  }
+
+  function normalizeTrunkPowerInterface(row) {
+    if (!row || !Object.prototype.hasOwnProperty.call(row, "行李舱电源接口")) { return; }
+    var trunkParts = splitDisplaySegments(row["行李舱电源接口"]).map(stripSourceSegmentPrefix).filter(Boolean);
+    if (!trunkParts.length || !trunkParts.every(function (part) { return STANDARD_POSITIVE_TOKEN.test(part); })) {
+      return;
+    }
+    var twelveVoltParts = splitDisplaySegments(row["行李舱12V电源接口"]).map(stripSourceSegmentPrefix).filter(Boolean);
+    if (
+      twelveVoltParts.length &&
+      twelveVoltParts.some(function (part) { return STANDARD_POSITIVE_TOKEN.test(part); }) &&
+      twelveVoltParts.every(function (part) { return !CONFLICT_OR_MISSING_TOKEN.test(part); })
+    ) {
+      row["行李舱电源接口"] = "12V";
+    }
   }
 
   var STEERING_FUNCTION_SOURCES = [
@@ -4083,7 +4100,8 @@
     "整备质量(kg)": "整备\n质量(kg)",
     "官方指导价": "官方\n指导价",
     "百公里加速(s)": "百公里\n加速(s)",
-    "最小转弯半径": "最小\n转弯半径"
+    "最小转弯半径": "最小\n转弯半径",
+    "辅助驾驶芯片算力(TOPS)": "辅助驾驶芯片\n算力(TOPS)"
   };
 
   function formatColumnHeaderText(column) {
