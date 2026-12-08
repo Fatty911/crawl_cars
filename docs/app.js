@@ -2384,11 +2384,35 @@
 
   var SENSOR_COUNT_FIELDS = ["车内摄像头数量", "车外摄像头数量", "激光雷达数量", "毫米波雷达数量", "超声波雷达数量"];
 
+  function isLegacyPollutedSensorSeries(value) {
+    if (typeof value !== "string" || value.indexOf("|") === -1) { return false; }
+    if (/(?:汽车之家|懂车帝|易车)\s*[:：]|○|选[装配]/.test(value)) { return false; }
+    var parts = value.split("|").map(function (part) { return part.trim(); }).filter(Boolean);
+    if (parts.length < 2) { return false; }
+    var hasNum = false;
+    for (var i = 0; i < parts.length; i += 1) {
+      if (/^\d+(?:\.0+)?\s*个?$/.test(parts[i])) { hasNum = true; }
+      else if (!UNKNOWN_PLACEHOLDER_TOKEN.test(parts[i])) { return false; }
+    }
+    return hasNum;
+  }
+
+  function singleCleanSensorCount(value) {
+    if (value == null) { return ""; }
+    var text = String(value).trim();
+    if (!text || /[|\/／]|^(?:汽车之家|懂车帝|易车)\s*[:：]/.test(text)) { return ""; }
+    var match = /^(\d+)(?:\.0+)?\s*个?$/.exec(text);
+    return match ? canonicalDecimal(match[1]) : "";
+  }
+
   function normalizeSensorCounts(row) {
     SENSOR_COUNT_FIELDS.forEach(function (field) {
       var canonical = field + "(个)";
       if (!Object.prototype.hasOwnProperty.call(row, field) &&
           !Object.prototype.hasOwnProperty.call(row, canonical)) { return; }
+      if (singleCleanSensorCount(row[canonical]) && isLegacyPollutedSensorSeries(row[field])) {
+        delete row[field];
+      }
 
       var counts = new Set();
       var presence = [];
