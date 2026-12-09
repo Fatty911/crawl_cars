@@ -287,10 +287,14 @@
     var result = {};
     (state.config.conditions || []).forEach(function (condition) {
       if (condition.type === "range") {
-        result[condition.id] = {
-          min: condition.defaultMin != null ? String(condition.defaultMin) : "",
-          max: condition.defaultMax != null ? String(condition.defaultMax) : ""
-        };
+        var norm = normalizeRangeBounds(
+          condition.defaultMin != null ? String(condition.defaultMin) : "",
+          condition.defaultMax != null ? String(condition.defaultMax) : "",
+          "",
+          conditionHardMax(condition),
+          true
+        );
+        result[condition.id] = { min: norm.min, max: norm.max };
       }
     });
     return result;
@@ -3960,11 +3964,13 @@
     els.fieldOperator.hidden = els.fieldValue.hidden = numeric;
     els.fieldMin.hidden = els.fieldMax.hidden = !numeric;
     var step = numeric ? numericStepForColumn(column) : "any";
-    els.fieldMin.step = step;
-    els.fieldMax.step = step;
+    var hardMax = numeric ? conditionHardMax(column) : null;
+    els.fieldMin.step = els.fieldMax.step = step;
+    els.fieldMin.max = els.fieldMax.max = hardMax != null ? String(hardMax) : "";
     var range = columnRange(filter);
     els.fieldMin.value = numeric ? rangeBoundText(range.min) : "";
     els.fieldMax.value = numeric ? rangeBoundText(range.max) : "";
+    if (numeric) { syncRangeInputAttrs(els.fieldMin, els.fieldMax, hardMax, { min: els.fieldMin.value, max: els.fieldMax.value }); }
     var textFilter = !numeric && filter && filter.operator !== "present";
     els.fieldValue.value = textFilter ? rangeBoundText(filter.value) : "";
     els.fieldOperator.value = textFilter ? filter.operator : "contains";
@@ -4003,18 +4009,23 @@
       if (condition.type === "range") {
         var controls = document.createElement("div");
         controls.className = "range-controls";
+        var active = state.rangeFilters[condition.id] || {};
+        var hardMax = conditionHardMax(condition);
+        var minIn = null, maxIn = null;
         ["min", "max"].forEach(function (side) {
           var input = document.createElement("input");
           input.type = "number";
           input.step = numericStepForColumn(condition.field);
+          if (hardMax != null) { input.max = String(hardMax); }
           input.inputMode = "decimal";
           input.placeholder = side === "min" ? "最小" : "最大";
           input.dataset.conditionId = condition.id;
           input.dataset.side = side;
-          var active = state.rangeFilters[condition.id] || {};
           input.value = active[side] != null ? active[side] : (condition[side] != null ? condition[side] : "");
+          if (side === "min") { minIn = input; } else { maxIn = input; }
           controls.appendChild(input);
         });
+        syncRangeInputAttrs(minIn, maxIn, hardMax, { min: minIn.value, max: maxIn.value });
         var button = document.createElement("button");
         button.type = "button";
         button.dataset.conditionId = condition.id;
@@ -4330,6 +4341,8 @@
       var controls = numeric ? document.createElement("div") : th;
       if (numeric) { controls.className = "table-filter-range"; }
       var range = columnRange(filter);
+      var hardMax = numeric ? conditionHardMax(column) : null;
+      var inputs = [];
       (numeric ? ["min", "max"] : [""]).forEach(function (side) {
         var input = document.createElement("input");
         input.className = "filter-input";
@@ -4337,14 +4350,17 @@
         if (side) {
           input.type = "number";
           input.step = numericStepForColumn(column);
+          if (hardMax != null) { input.max = String(hardMax); }
           input.inputMode = "decimal";
           input.dataset.columnBound = side;
         }
         input.value = rangeBoundText(side ? range[side] : filter && filter.value);
         input.placeholder = side ? (side === "min" ? "最小" : "最大") : (widthClass ? "筛选" : "筛选 " + column);
         input.setAttribute("aria-label", column + (side ? " " + input.placeholder : " 筛选"));
+        inputs.push(input);
         controls.appendChild(input);
       });
+      if (numeric) { syncRangeInputAttrs(inputs[0], inputs[1], hardMax, { min: inputs[0].value, max: inputs[1].value }); }
       if (numeric) { th.appendChild(controls); }
       filterRow.appendChild(th);
     });
@@ -4570,8 +4586,9 @@
       return "";
     }
     if (filter.operator === "range") {
-      return column + [filter.min === "" || filter.min == null ? "" : " ≥" + filter.min,
-        filter.max === "" || filter.max == null ? "" : " ≤" + filter.max].join("");
+      var minText = rangeBoundText(filter.min), maxText = rangeBoundText(filter.max);
+      if (minText && maxText) { return minText + " ≤ " + column + " ≤ " + maxText; }
+      return column + (minText ? " ≥" + minText : "") + (maxText ? " ≤" + maxText : "");
     }
     if (filter.operator === "present") { return column + " · 有有效值"; }
     if (filter.operator === "contains") {
@@ -4996,18 +5013,23 @@
       wrapper.appendChild(label);
       var rangeInputs = document.createElement("div");
       rangeInputs.className = "center-range-inputs";
+      var active = state.rangeFilters[condition.id] || {};
+      var hardMax = conditionHardMax(condition);
+      var minIn = null, maxIn = null;
       ["min", "max"].forEach(function (side) {
         var input = document.createElement("input");
         input.type = "number";
         input.step = numericStepForColumn(condition.field);
+        if (hardMax != null) { input.max = String(hardMax); }
         input.inputMode = "decimal";
         input.placeholder = side === "min" ? "最小" : "最大";
         input.dataset.conditionId = condition.id;
         input.dataset.side = side;
-        var active = state.rangeFilters[condition.id] || {};
         input.value = active[side] != null && active[side] !== "" ? active[side] : "";
+        if (side === "min") { minIn = input; } else { maxIn = input; }
         rangeInputs.appendChild(input);
       });
+      syncRangeInputAttrs(minIn, maxIn, hardMax, { min: minIn.value, max: maxIn.value });
       wrapper.appendChild(rangeInputs);
     } else if (condition.type === "pagesChoice") {
       var title = document.createElement("span");
@@ -5046,6 +5068,102 @@
     return String(value == null ? "" : value).trim();
   }
 
+  function parseFiniteBound(value) {
+    var text = rangeBoundText(value);
+    if (!text) { return null; }
+    var num = Number(text);
+    return Number.isFinite(num) ? num : null;
+  }
+
+  function coerceBound(value, hardMax, commit) {
+    var text = rangeBoundText(value);
+    if (!text) { return { text: "", num: null, invalid: false }; }
+    var rawNum = Number(text);
+    if (Number.isFinite(rawNum)) {
+      if (hardMax != null && rawNum > hardMax) {
+        return { text: String(hardMax), num: hardMax, invalid: false };
+      }
+      return { text: text, num: rawNum, invalid: false };
+    }
+    if (rawNum === Infinity && hardMax != null) {
+      return { text: String(hardMax), num: hardMax, invalid: false };
+    }
+    if (commit) {
+      return { text: "", num: null, invalid: false };
+    }
+    return { text: text, num: null, invalid: true };
+  }
+
+  function conditionHardMax(target) {
+    var isAccel = target && typeof target === "object"
+      ? (target.id === "zero_to_hundred" || target.field === "百公里加速(s)")
+      : String(target || "") === "百公里加速(s)";
+    var cap = null;
+    if (target && typeof target === "object") {
+      if (target.hardMax != null && Number.isFinite(Number(target.hardMax))) {
+        cap = Number(target.hardMax);
+      }
+    } else {
+      var col = String(target || "");
+      var cond = (state.config.conditions || []).find(function (item) {
+        if (item.type !== "range" || item.field !== col) { return false; }
+        if (item.id === "zero_to_hundred") { isAccel = true; }
+        return item.hardMax != null && Number.isFinite(Number(item.hardMax));
+      });
+      if (cond) { cap = Number(cond.hardMax); }
+    }
+    if (isAccel) { return cap != null ? Math.min(10, cap) : 10; }
+    return cap;
+  }
+
+  function normalizeRangeBounds(minText, maxText, editedSide, hardMax, commit) {
+    var minPart = coerceBound(minText, hardMax, commit);
+    var maxPart = coerceBound(maxText, hardMax, commit);
+    var min = minPart.text, max = maxPart.text;
+    var minN = minPart.num, maxN = maxPart.num, inverted = false;
+    if (minN != null && maxN != null && minN > maxN) {
+      if (editedSide === "min" && (commit || (minN >= 0 && maxN >= 0))) { min = max; }
+      else if (commit) { max = min; }
+      else { inverted = true; }
+    }
+    return {
+      min: min, max: max, inverted: inverted,
+      minInvalid: minPart.invalid, maxInvalid: maxPart.invalid
+    };
+  }
+
+  function syncRangeInputAttrs(minEl, maxEl, hardMax, bounds) {
+    if (minEl) {
+      var minUpper = bounds.max && !bounds.maxInvalid && hardMax != null ? String(Math.min(Number(bounds.max), hardMax))
+        : (!bounds.maxInvalid && bounds.max ? bounds.max : (hardMax != null ? String(hardMax) : ""));
+      minEl.max = minUpper;
+      if (typeof minEl.setCustomValidity === "function") {
+        minEl.setCustomValidity(bounds.minInvalid ? "请输入有效数值" : "");
+      }
+    }
+    if (maxEl) {
+      maxEl.min = !bounds.minInvalid && bounds.min ? bounds.min : "";
+      maxEl.max = hardMax != null ? String(hardMax) : "";
+      if (typeof maxEl.setCustomValidity === "function") {
+        maxEl.setCustomValidity(bounds.maxInvalid ? "请输入有效数值" : (bounds.inverted ? ("上限不能小于下限 " + bounds.min) : ""));
+      }
+    }
+  }
+
+  function applyNormalizedRangeInputs(minEl, maxEl, minVal, maxVal, side, hardMax, commit) {
+    var minRaw = minEl ? rangeBoundText(minEl.value) : rangeBoundText(minVal);
+    var maxRaw = maxEl ? rangeBoundText(maxEl.value) : rangeBoundText(maxVal);
+    var res = normalizeRangeBounds(minRaw, maxRaw, side, hardMax, commit);
+    if (minEl && !res.minInvalid && res.min !== minRaw) { minEl.value = res.min; }
+    if (maxEl && !res.inverted && !res.maxInvalid && res.max !== maxRaw) { maxEl.value = res.max; }
+    syncRangeInputAttrs(minEl, maxEl, hardMax, res);
+    return {
+      min: res.minInvalid ? "" : res.min,
+      max: (res.inverted || res.maxInvalid) ? "" : res.max,
+      inverted: res.inverted
+    };
+  }
+
   function isZeroBound(value) {
     var text = rangeBoundText(value);
     return text !== "" && Number(text) === 0;
@@ -5064,12 +5182,12 @@
     var filter = state.rangeFilters[condition.id] || {};
     var min = rangeBoundText(filter.min);
     var max = rangeBoundText(filter.max);
-    // 下限 0 是没有信息量的边界（"≥0" 恒真），不往标签上写；上限 0 是真条件，照旧显示。
+    // 既有契约：下限 0 等价于“未设有效正/负下限”不写入标签（仍按“百公里加速 ≤7”显示）；
+    // 仅当存在非零下限且同时有上限时，按“4 ≤ 百公里加速 ≤ 7”双边格式展示。
     if (isZeroBound(min)) { min = ""; }
     var suffix = condition.allowMissing ? "(含空值)" : "";
     if (min && max) {
-      // 正下限 + 上限：两边都写，语义与改动前一致，只是不再出现 `≥0`。
-      return condition.label + " ≥" + min + " ≤" + max + suffix;
+      return min + " ≤ " + condition.label + " ≤ " + max + suffix;
     }
     if (max) {
       return condition.label + " ≤" + max + suffix;
@@ -5591,7 +5709,25 @@
     state.brand = snapshot.brand || "";
     state.series = snapshot.series || "";
     state.columnFilters = restoreColumnFilters(snapshot.columnFilters);
-    state.rangeFilters = snapshot.rangeFilters || {};
+    Object.keys(state.columnFilters).forEach(function (column) {
+      var f = state.columnFilters[column];
+      if (!f || f.operator !== "range") { return; }
+      var norm = normalizeRangeBounds(f.min, f.max, "", conditionHardMax(column), true);
+      if (norm.min || norm.max) {
+        state.columnFilters[column] = { operator: "range", min: norm.min, max: norm.max };
+      } else {
+        delete state.columnFilters[column];
+      }
+    });
+    var nextRanges = {};
+    Object.keys(snapshot.rangeFilters || {}).forEach(function (id) {
+      var raw = snapshot.rangeFilters[id];
+      if (!raw || typeof raw !== "object") { return; }
+      var cond = (state.config.conditions || []).find(function (item) { return item.id === id; });
+      var norm = normalizeRangeBounds(raw.min, raw.max, "", conditionHardMax(cond || { id: id }), true);
+      nextRanges[id] = { min: norm.min, max: norm.max };
+    });
+    state.rangeFilters = nextRanges;
     state.savedRangeFilters = {};
     state.featureFilters = Object.assign({}, snapshot.featureFilters || {});
     if (Object.prototype.hasOwnProperty.call(state.featureFilters, "app_remote_control")) {
@@ -5951,6 +6087,7 @@
     }
 
     function toggleRangeConditionState(condition, checked, dom) {
+      var hardMax = conditionHardMax(condition);
       var domMin = dom.minInput ? rangeBoundText(dom.minInput.value) : "";
       var domMax = dom.maxInput ? rangeBoundText(dom.maxInput.value) : "";
       if (checked) {
@@ -5959,10 +6096,13 @@
           : (saved && (rangeBoundText(saved.min) !== "" || rangeBoundText(saved.max) !== ""))
             ? { min: rangeBoundText(saved.min), max: rangeBoundText(saved.max) }
             : { min: condition.defaultMin != null ? String(condition.defaultMin) : "", max: condition.defaultMax != null ? String(condition.defaultMax) : "" };
+        var norm = normalizeRangeBounds(bounds.min, bounds.max, "", hardMax, true);
+        bounds = { min: norm.min, max: norm.max };
         state.rangeFilters[condition.id] = bounds;
         state.savedRangeFilters[condition.id] = { min: bounds.min, max: bounds.max };
-        if (dom.minInput && !dom.minInput.value) { dom.minInput.value = bounds.min; }
-        if (dom.maxInput && !dom.maxInput.value) { dom.maxInput.value = bounds.max; }
+        if (dom.minInput && (!dom.minInput.value || dom.minInput.value !== bounds.min)) { dom.minInput.value = bounds.min; }
+        if (dom.maxInput && (!dom.maxInput.value || dom.maxInput.value !== bounds.max)) { dom.maxInput.value = bounds.max; }
+        syncRangeInputAttrs(dom.minInput, dom.maxInput, hardMax, norm);
         return;
       }
       var cur = (domMin !== "" || domMax !== "") ? { min: domMin, max: domMax } : state.rangeFilters[condition.id];
@@ -5972,17 +6112,17 @@
       delete state.rangeFilters[condition.id];
     }
 
-    function applyRangeInputChange(conditionId, editedTarget) {
+    function applyRangeInputChange(conditionId, editedTarget, commit) {
       var condition = (state.config.conditions || []).find(function (item) { return item.id === conditionId; });
       if (!condition) { return; }
       var dom = findConditionControls(conditionId);
       var active = state.rangeFilters[conditionId] || {};
-      var minVal = dom.minInput ? String(dom.minInput.value == null ? "" : dom.minInput.value) : (active.min || "");
-      var maxVal = dom.maxInput ? String(dom.maxInput.value == null ? "" : dom.maxInput.value) : (active.max || "");
-      if (editedTarget && editedTarget.dataset && editedTarget.dataset.side === "min") { minVal = String(editedTarget.value == null ? "" : editedTarget.value); }
-      else if (editedTarget && editedTarget.dataset && editedTarget.dataset.side === "max") { maxVal = String(editedTarget.value == null ? "" : editedTarget.value); }
-      state.rangeFilters[conditionId] = { min: minVal, max: maxVal };
-      state.savedRangeFilters[conditionId] = { min: minVal, max: maxVal };
+      var side = editedTarget && editedTarget.dataset ? editedTarget.dataset.side : "";
+      var minEl = side === "min" ? editedTarget : dom.minInput;
+      var maxEl = side === "max" ? editedTarget : dom.maxInput;
+      var next = applyNormalizedRangeInputs(minEl, maxEl, active.min || "", active.max || "", side, conditionHardMax(condition), Boolean(commit));
+      state.rangeFilters[conditionId] = { min: next.min, max: next.max };
+      state.savedRangeFilters[conditionId] = { min: next.min, max: next.max };
       if (dom.checkbox) { dom.checkbox.checked = true; }
       state.page = 1; state.cardLimit = 24; renderMobileCategoryBadges(); renderTableHead(); renderResultsOnly();
     }
@@ -6012,7 +6152,7 @@
 
     els.centerConditionList.addEventListener("change", function (event) {
       if (event.target && event.target.dataset && event.target.dataset.side) {
-        applyRangeInputChange(event.target.dataset.conditionId, event.target);
+        applyRangeInputChange(event.target.dataset.conditionId, event.target, true);
         return;
       }
       if (event.target.type !== "checkbox") { return; }
@@ -6036,7 +6176,12 @@
     });
     els.centerConditionList.addEventListener("input", function (event) {
       if (!event.target.dataset.side) { return; }
-      applyRangeInputChange(event.target.dataset.conditionId, event.target);
+      applyRangeInputChange(event.target.dataset.conditionId, event.target, false);
+    });
+    els.centerConditionList.addEventListener("keydown", function (event) {
+      if (event.key === "Enter" && event.target && event.target.dataset && event.target.dataset.side) {
+        applyRangeInputChange(event.target.dataset.conditionId, event.target, true);
+      }
     });
     els.cardList.addEventListener("click", function (event) {
       var toggle = event.target.closest(".series-card-toggle");
@@ -6157,12 +6302,16 @@
       renderResultsOnly();
     });
 
-    function updateHeaderFilter(input) {
+    function updateHeaderFilter(input, commit) {
       var column = input.dataset.column;
       var side = input.dataset.columnBound;
       if (side) {
-        var range = Object.assign({ min: "", max: "" }, columnRange(state.columnFilters[column]), { operator: "range" });
-        range[side] = input.value;
+        var siblings = Array.from((input.parentNode && input.parentNode.children) || []);
+        var minEl = side === "min" ? input : siblings.find(function (el) { return el.dataset && el.dataset.columnBound === "min"; });
+        var maxEl = side === "max" ? input : siblings.find(function (el) { return el.dataset && el.dataset.columnBound === "max"; });
+        var prev = columnRange(state.columnFilters[column]);
+        var next = applyNormalizedRangeInputs(minEl, maxEl, prev.min || "", prev.max || "", side, conditionHardMax(column), Boolean(commit));
+        var range = { operator: "range", min: next.min, max: next.max };
         if (hasRangeBounds(range)) { state.columnFilters[column] = range; }
         else { delete state.columnFilters[column]; }
       } else {
@@ -6178,13 +6327,23 @@
         return;
       }
       state.composing = false;
-      updateHeaderFilter(event.target);
+      updateHeaderFilter(event.target, false);
     });
     els.tableHead.addEventListener("input", function (event) {
       if (!event.target.classList.contains("filter-input") || state.composing) {
         return;
       }
-      updateHeaderFilter(event.target);
+      updateHeaderFilter(event.target, false);
+    });
+    els.tableHead.addEventListener("change", function (event) {
+      if (event.target.classList.contains("filter-input") && event.target.dataset.columnBound) {
+        updateHeaderFilter(event.target, true);
+      }
+    });
+    els.tableHead.addEventListener("keydown", function (event) {
+      if (event.key === "Enter" && event.target.classList.contains("filter-input") && event.target.dataset.columnBound) {
+        updateHeaderFilter(event.target, true);
+      }
     });
 
     els.conditionList.addEventListener("change", function (event) {
@@ -6206,12 +6365,14 @@
         return;
       }
       var id = event.target.dataset.conditionId;
+      var condition = (state.config.conditions || []).find(function (item) { return item.id === id; });
       var inputs = els.conditionList.querySelectorAll('input[data-condition-id="' + id + '"][data-side]');
-      var value = {};
+      var minEl = null, maxEl = null;
       inputs.forEach(function (input) {
-        value[input.dataset.side] = input.value;
+        if (input.dataset.side === "min") { minEl = input; } else if (input.dataset.side === "max") { maxEl = input; }
       });
-      state.rangeFilters[id] = value;
+      var next = applyNormalizedRangeInputs(minEl, maxEl, "", "", "", conditionHardMax(condition), true);
+      state.rangeFilters[id] = { min: next.min, max: next.max };
       state.page = 1;
       renderCenterFilters();
       renderSelectedTags();
@@ -6246,11 +6407,23 @@
         finishFieldFilter(column);
       });
     }
+    function syncFieldRangeInputs(side, commit) {
+      return applyNormalizedRangeInputs(els.fieldMin, els.fieldMax, els.fieldMin.value, els.fieldMax.value, side, conditionHardMax(els.fieldSelect.value), commit);
+    }
+    [["fieldMin", "min"], ["fieldMax", "max"]].forEach(function (pair) {
+      var input = els[pair[0]];
+      if (!input) { return; }
+      input.addEventListener("input", function () { syncFieldRangeInputs(pair[1], false); });
+      input.addEventListener("change", function () { syncFieldRangeInputs(pair[1], true); });
+      input.addEventListener("keydown", function (event) { if (event.key === "Enter") { syncFieldRangeInputs(pair[1], true); } });
+    });
+
     els.applyFieldFilter.addEventListener("click", function () {
       var column = els.fieldSelect.value;
       if (!column) { return; }
       if (isNumericColumn(column)) {
-        var range = { operator: "range", min: els.fieldMin.value, max: els.fieldMax.value };
+        var next = syncFieldRangeInputs("", true);
+        var range = { operator: "range", min: next.min, max: next.max };
         if (hasRangeBounds(range)) { state.columnFilters[column] = range; }
         else { delete state.columnFilters[column]; }
       } else {
