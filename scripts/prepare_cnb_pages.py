@@ -173,7 +173,7 @@ def prepare(archive, expected_manifest, site, *, minimum_baseline_rows=None):
     print(f"verified CNB site: {len(members)} archive members, {len(assets)} references")
 
 
-def verify(site, page_url, attempts=12, interval=10, verify_data=False, *, verify_frontend=False):
+def verify(site, page_url, attempts=30, interval=10, verify_data=False, *, verify_frontend=False):
     site = Path(site)
     expected = (site / "data" / "manifest.json").read_bytes()
     manifest = checked_publication_manifest(expected)
