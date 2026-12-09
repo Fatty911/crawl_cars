@@ -71,6 +71,15 @@ class ReadbackPermissionDenied(PipelineError):
     pass
 
 
+class QuarantineBatch(Exception):
+    """Raised when an exact processing run exhausted retries and should be quarantined."""
+
+    def __init__(self, run_id, reason):
+        super().__init__(reason)
+        self.run_id = run_id
+        self.reason = reason
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -264,6 +273,19 @@ def validate_plan(path, repo=ROOT):
     elif (process.get("commit") != producer
             or process.get("workflow_sha256") != files[".github/workflows/" + WORKFLOW]):
         raise PipelineError("processing consumer/ref/Pages identity differs from approved source")
+    max_retries = process.get("max_retries", 0)
+    if type(max_retries) is not int or not 0 <= max_retries <= 3:
+        raise PipelineError("processing max_retries must be an integer between 0 and 3")
+    if max_retries > 0 and not follow_proc:
+        raise PipelineError("processing max_retries requires follow_ref processing")
+    quarantine_on_failure = process.get("quarantine_on_failure", False)
+    if type(quarantine_on_failure) is not bool:
+        raise PipelineError("processing quarantine_on_failure must be a boolean")
+    if quarantine_on_failure and not follow_proc:
+        raise PipelineError("processing quarantine_on_failure requires follow_ref processing")
+    max_consecutive = process.get("max_consecutive_quarantines", 2)
+    if type(max_consecutive) is not int or not 1 <= max_consecutive <= 5:
+        raise PipelineError("processing max_consecutive_quarantines must be an integer between 1 and 5")
     schedule = plan.get("schedule")
     if schedule is not None:
         validate_schedule(schedule)
@@ -558,6 +580,45 @@ def _ensure_backfill_cooldown_and_cycle(directory, schedule, ctx, prior_state):
     return f"BF-{ctx['period']}-{seq:02d}", None
 
 
+def _dispatch_processing_run(state, plan, actions, save, get_page, *, retry_count=0, failed_run_ids=()):
+    process = plan["processing"]
+    follow_proc = process.get("follow_ref") is True
+    tag, producer = state["tag"], plan["producer_commit"]
+    dispatch = state.setdefault("dispatch", {})
+    main_sha = actions.api("GET", "/git/ref/heads/main")["object"]["sha"]
+    if follow_proc:
+        if not isinstance(main_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", main_sha):
+            raise PipelineError("processing main ref has an invalid commit")
+    elif main_sha != process["commit"]:
+        raise PipelineError("processing main advanced; the frozen plan cannot dispatch")
+    if actions.api("GET", "/git/ref/tags/" + tag)["object"]["sha"] != producer:
+        raise PipelineError("raw tag moved away from the producer")
+    manifest_url = process["pages_base"] + "data/manifest.json"
+    baseline_payload = get_page(manifest_url, 1024 * 1024)
+    baseline_manifest = json.loads(baseline_payload)
+    if baseline_manifest.get("provenance", {}).get("awsRawRelease") == tag:
+        raise Pending("live Pages already includes this raw tag; reconcile its existing dispatch")
+    baseline_tag, baseline_sha = verified_archive(actions, baseline_manifest, baseline_payload)
+    runs = actions.api("GET", "/actions/workflows/" + WORKFLOW + "/runs?event=workflow_dispatch&per_page=100")
+    if get_page(manifest_url, 1024 * 1024) != baseline_payload:
+        raise Pending("live Pages advanced during dispatch preflight")
+    dispatch.clear()
+    dispatch.update(status="pending", before_ids=[x["id"] for x in runs["workflow_runs"]],
+                    ref="main", head_sha=main_sha if follow_proc else process["commit"], raw_tag=tag,
+                    baseline_tag=baseline_tag, baseline_manifest_sha256=baseline_sha)
+    if retry_count:
+        dispatch["retry_count"] = retry_count
+    if failed_run_ids:
+        dispatch["failed_run_ids"] = list(failed_run_ids)
+    save()  # Commit intent before POST; retries never blindly send it again.
+    response = actions.api("POST", "/actions/workflows/" + WORKFLOW + "/dispatches",
+                           {"ref": "main", "inputs": {"aws_raw_release": tag, "release_tag": baseline_tag}})
+    if not response or type(response.get("workflow_run_id")) is not int:
+        raise Pending("dispatch response has no run ID; reconcile recorded before/after IDs without redispatch")
+    dispatch["run_id"] = response["workflow_run_id"]
+    save()
+
+
 def advance_processing(state, plan, actions, save, get_page=page_get):
     process = plan["processing"]
     follow_proc = process.get("follow_ref") is True
@@ -572,33 +633,7 @@ def advance_processing(state, plan, actions, save, get_page=page_get):
     if native_followup and dispatch.get("status") == "accepted":
         return
     if not dispatch:
-        main_sha = actions.api("GET", "/git/ref/heads/main")["object"]["sha"]
-        if follow_proc:
-            if not isinstance(main_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", main_sha):
-                raise PipelineError("processing main ref has an invalid commit")
-        elif main_sha != process["commit"]:
-            raise PipelineError("processing main advanced; the frozen plan cannot dispatch")
-        if actions.api("GET", "/git/ref/tags/" + tag)["object"]["sha"] != producer:
-            raise PipelineError("raw tag moved away from the producer")
-        manifest_url = process["pages_base"] + "data/manifest.json"
-        baseline_payload = get_page(manifest_url, 1024 * 1024)
-        baseline_manifest = json.loads(baseline_payload)
-        if baseline_manifest.get("provenance", {}).get("awsRawRelease") == tag:
-            raise Pending("live Pages already includes this raw tag; reconcile its existing dispatch")
-        baseline_tag, baseline_sha = verified_archive(actions, baseline_manifest, baseline_payload)
-        runs = actions.api("GET", "/actions/workflows/" + WORKFLOW + "/runs?event=workflow_dispatch&per_page=100")
-        if get_page(manifest_url, 1024 * 1024) != baseline_payload:
-            raise Pending("live Pages advanced during dispatch preflight")
-        dispatch.update(status="pending", before_ids=[x["id"] for x in runs["workflow_runs"]],
-                        ref="main", head_sha=main_sha if follow_proc else process["commit"], raw_tag=tag,
-                        baseline_tag=baseline_tag, baseline_manifest_sha256=baseline_sha)
-        save()  # Commit intent before POST; retries never blindly send it again.
-        response = actions.api("POST", "/actions/workflows/" + WORKFLOW + "/dispatches",
-                               {"ref": "main", "inputs": {"aws_raw_release": tag, "release_tag": baseline_tag}})
-        if not response or type(response.get("workflow_run_id")) is not int:
-            raise Pending("dispatch response has no run ID; reconcile recorded before/after IDs without redispatch")
-        dispatch["run_id"] = response["workflow_run_id"]
-        save()
+        _dispatch_processing_run(state, plan, actions, save, get_page)
     if "run_id" not in dispatch:
         runs = actions.api("GET", "/actions/workflows/" + WORKFLOW + "/runs?event=workflow_dispatch&per_page=100")
         dispatch["after_ids"] = [x["id"] for x in runs["workflow_runs"]]
@@ -668,6 +703,18 @@ def advance_processing(state, plan, actions, save, get_page=page_get):
                 ):
                     reconciled_run = rec_run
         if reconciled_run is None:
+            failed_run_id = dispatch["run_id"]
+            retry_count = int(dispatch.get("retry_count", 0))
+            max_retries = int(process.get("max_retries", 0))
+            if follow_proc and retry_count < max_retries:
+                failed_run_ids = list(dispatch.get("failed_run_ids") or []) + [failed_run_id]
+                _dispatch_processing_run(
+                    state, plan, actions, save, get_page,
+                    retry_count=retry_count + 1, failed_run_ids=failed_run_ids,
+                )
+                raise Pending("re-dispatched processing run after failure")
+            if follow_proc and process.get("quarantine_on_failure") is True:
+                raise QuarantineBatch(failed_run_id, "exact processing run failed after retries")
             raise PipelineError("exact processing run failed; cursor was not advanced")
         dispatch["superseded_failed_run_id"] = dispatch["run_id"]
         dispatch["run_id"] = reconciled_run["id"]
@@ -1123,6 +1170,55 @@ def accepted_priority_history(state, run_dir, history):
     return updated
 
 
+def _ensure_quarantine_circuit_open(directory, plan):
+    """Fail closed before starting a new batch if consecutive quarantines hit limit."""
+    schedule_path = directory / "schedule.json"
+    record = private_json(schedule_path) if schedule_path.exists() else {}
+    if not isinstance(record, dict):
+        raise PipelineError("schedule state file is invalid")
+    consecutive = int(record.get("consecutive_quarantines", 0))
+    max_consecutive = int(plan["processing"].get("max_consecutive_quarantines", 2))
+    if consecutive >= max_consecutive:
+        raise PipelineError(
+            f"consecutive processing failures reached circuit-breaker limit ({max_consecutive}); cursor was not advanced"
+        )
+    return schedule_path, record, consecutive
+
+
+def _quarantine_batch_and_schedule(state, directory, history_path, history, schedule, ctx, error, max_consecutive):
+    schedule_path, record, consecutive = _ensure_quarantine_circuit_open(directory, {"processing": {"max_consecutive_quarantines": max_consecutive}})
+    state["quarantined"] = True
+    state["quarantined_at"] = datetime.now(timezone.utc).isoformat()
+    state["quarantine_reason"] = error.reason
+    state["quarantined_run_id"] = error.run_id
+    state["complete"] = True
+    atomic_json(directory / "state.json", state)
+    atomic_json(directory / (state["tag"] + ".quarantined.json"), state)
+    finalize_priority_history(state, directory, history_path, history)
+    cooldown_mins = schedule.get("backfill_cooldown_minutes", 45)
+    next_at = ctx["now_local"] + timedelta(minutes=cooldown_mins)
+    record["consecutive_quarantines"] = consecutive + 1
+    record["backfill_after_tag"] = state["tag"]
+    record["backfill_next_at"] = next_at.isoformat()
+    atomic_json(schedule_path, record)
+    return {
+        "status": "QUARANTINED",
+        "tag": state["tag"],
+        "failed_run_id": error.run_id,
+        "consecutive_quarantines": consecutive + 1,
+    }
+
+
+def _reset_consecutive_quarantines(directory):
+    schedule_path = directory / "schedule.json"
+    if not schedule_path.exists():
+        return
+    record = private_json(schedule_path)
+    if isinstance(record, dict) and record.get("consecutive_quarantines"):
+        record["consecutive_quarantines"] = 0
+        atomic_json(schedule_path, record)
+
+
 def finalize_priority_history(state, directory, history_path, history):
     if state.get("priority_history_committed") or not any("payload" in item for item in state.get("targets", {}).values()):
         return history
@@ -1208,6 +1304,8 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
                 if not ctx["in_window"]:
                     return {"status": "OUTSIDE_CRAWL_WINDOW", "cycle": cycle, "local_time": ctx["now_local"].isoformat()}
                 if ctx["backfill_active"]:
+                    if plan["processing"].get("quarantine_on_failure") is True:
+                        _ensure_quarantine_circuit_open(directory, plan)
                     cycle, wait_result = _ensure_backfill_cooldown_and_cycle(directory, schedule, ctx, state)
                     if wait_result is not None:
                         return wait_result
@@ -1215,7 +1313,7 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
                     scheduled_start = _ensure_cycle_start(directory, schedule, ctx)
                     if ctx["now_local"] < scheduled_start:
                         return {"status": "WAITING_FOR_CYCLE_START", "cycle": cycle, "scheduled_start": scheduled_start.isoformat()}
-            if state.get("complete"):
+            if state.get("complete") and not state.get("quarantined"):
                 atomic_json(directory / (state["tag"] + ".receipt.json"), state)
             refresh_priority_rankings(plan, directory, today, repo)
             targets = plan_run_targets(plan, today, history)
@@ -1304,7 +1402,15 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
             raise PipelineError("not all configured raw mirrors verified")
         if validate_plan(plan_path, repo)[1] != fingerprint:
             raise PipelineError("source drift before processing dispatch")
-        advance_processing(state, plan, Actions(plan["platforms"]["github"]["repo"]), save)
+        try:
+            advance_processing(state, plan, Actions(plan["platforms"]["github"]["repo"]), save)
+        except QuarantineBatch as error:
+            if schedule is None or not backfill_active:
+                raise PipelineError(f"{error.reason}; cursor was not advanced") from None
+            max_consecutive = int(plan["processing"].get("max_consecutive_quarantines", 2))
+            return _quarantine_batch_and_schedule(
+                state, directory, history_path, history, schedule, ctx, error, max_consecutive
+            )
         gitlab = plan["platforms"]["gitlab"]
         if gitlab.get("pages") is not None:
             token = tokens["gitlab"]
@@ -1320,6 +1426,7 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
         state["complete"] = True
         save()
         finalize_priority_history(state, directory, history_path, history)
+        _reset_consecutive_quarantines(directory)
         atomic_json(directory / "cursor.json", {"tag": state["tag"], "run_id": state["dispatch"]["run_id"],
                     "producer_commit": plan["producer_commit"], "raw_manifest_sha256": state["raw_manifest_sha256"]})
         return {"status": "ACCEPTED", "tag": state["tag"], "run_id": state["dispatch"]["run_id"]}
