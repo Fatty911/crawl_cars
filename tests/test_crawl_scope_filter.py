@@ -81,3 +81,14 @@ def test_offroad_body_structure_is_not_collaterally_excluded() -> None:
 
 def test_legacy_commercial_keyword_name_still_resolves() -> None:
     assert MD.YICHE_COMMERCIAL_LEVEL_KEYWORDS
+
+
+def test_acceleration_over_10s_is_excluded_while_missing_and_boundary_rows_survive() -> None:
+    """明确 0-100km/h 加速 > 10s 的车型在数据处理阶段过滤，缺失及 <=10.0s 的保留。"""
+    for val in ("10.1", "12.7", "10.5-11.2", "汽车之家:10.5|懂车帝:11.0"):
+        assert MD.excluded_by_crawl_scope(_row("中型SUV", **{"百公里加速(s)": val})) is True
+    assert MD.excluded_by_crawl_scope(_row("", **{"官方百公里加速时间(s)": "10.3"})) is True
+
+    for val in ("", "-", "待查", "0", "-12.7", "−12.7", "汽车之家:-12.7", "10", "10.0", "7.5", "9.5-10.5", "9.8|10.2"):
+        assert MD.excluded_by_crawl_scope(_row("中型SUV", **{"百公里加速(s)": val})) is False
+    assert MD.excluded_by_crawl_scope(_row("微型车", **{"官方0-50km/h加速(s)": "11.5"})) is False
