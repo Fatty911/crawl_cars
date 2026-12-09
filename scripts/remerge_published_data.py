@@ -69,6 +69,52 @@ def sku_ids(rows: list) -> set:
     return {str(r.get("车款ID", "") or "").strip() for r in rows} - {"", "-"}
 
 
+def scope_excluded_identity_keys(raw_rows: list, merged_rows: list | None = None) -> set:
+    """Return identity keys excluded by crawl scope (including 0-100km/h > 10s)."""
+    excluded: set = set()
+    for row in raw_rows:
+        if MD.excluded_by_crawl_scope(row):
+            excluded.update(_identity_keys(row))
+    for row in merged_rows or ():
+        if MD.excluded_by_crawl_scope(row):
+            excluded.update(_identity_keys(row))
+    return excluded
+
+
+def _dedupe_and_scope_partition(rows: list, max_drop_pct: float = MAX_DROP_PCT) -> tuple[list, set]:
+    """Dedupe rows strictly, verify SKU identity conservation, then apply publish scope."""
+    before = len(rows)
+    ids_before = sku_ids(rows)
+    merged = MD.dedupe_merged_rows([dict(r) for r in rows], declared_conflict_strict=True)
+    # 幂等自检：归并本身必须稳定，否则说明键依赖了会变的东西
+    again = MD.dedupe_merged_rows([dict(r) for r in merged], declared_conflict_strict=True)
+    if len(again) != len(merged):
+        raise SystemExit(
+            "❌ dedupe_merged_rows 不幂等（一遍 %d 行 vs 二遍 %d 行），拒绝发布"
+            % (len(merged), len(again)))
+    # 身份不变式在 scope 过滤前校验归并本身：折叠只该让行数变少，不该改变任何 车款ID。
+    ids_after = sku_ids(merged)
+    lost, added = ids_before - ids_after, ids_after - ids_before
+    if lost or added:
+        raise SystemExit(
+            "❌ 折叠改变了 车款ID 身份集合：丢失=%d 新增=%d（样例 丢失%s 新增%s），拒绝发布"
+            % (len(lost), len(added), sorted(lost)[:5], sorted(added)[:5]))
+    excluded_keys = scope_excluded_identity_keys(rows, merged)
+    merged = [row for row in merged if MD.keep_pages_year(row) and not MD.excluded_by_crawl_scope(row)]
+    after = len(merged)
+    if after < MIN_ROWS:
+        raise SystemExit("❌ 重合并后只有 %d 行（< %d），拒绝发布" % (after, MIN_ROWS))
+    drop_pct = (before - after) * 100.0 / before if before else 0.0
+    if drop_pct > max_drop_pct:
+        raise SystemExit(
+            "❌ 重合并减少 %.2f%%（%d -> %d），超过阈值 %.2f%%，疑似归并键过宽，拒绝发布"
+            % (drop_pct, before, after, max_drop_pct))
+    if max_drop_pct > MAX_DROP_PCT:
+        print("   档位抬到 %.2f%%（调试轮）：凭据是上面无条件通过的身份不变式（车款ID %d 个前后相等）"
+              % (max_drop_pct, len(ids_before)), file=sys.stderr)
+    return merged, excluded_keys
+
+
 def remerge(rows: list, max_drop_pct: float = MAX_DROP_PCT) -> list:
     """对已发布的合并产物补跑修好的归并段（幂等）。
 
@@ -80,36 +126,7 @@ def remerge(rows: list, max_drop_pct: float = MAX_DROP_PCT) -> list:
     curated 冲突轴没覆盖的列，由 _declared_pair_conflict 按"两侧都声明了互不相交的值"
     补齐判据；缺数据（一侧空）永远不算冲突。
     """
-    before = len(rows)
-    ids_before = sku_ids(rows)
-    merged = MD.dedupe_merged_rows([dict(r) for r in rows], declared_conflict_strict=True)
-    # 幂等自检：归并本身必须稳定，否则说明键依赖了会变的东西
-    again = MD.dedupe_merged_rows([dict(r) for r in merged], declared_conflict_strict=True)
-    if len(again) != len(merged):
-        raise SystemExit(
-            "❌ dedupe_merged_rows 不幂等（一遍 %d 行 vs 二遍 %d 行），拒绝发布"
-            % (len(merged), len(again)))
-    # 年款过滤在这里是幂等的（输入已过滤），保留以保证与流水线口径一致
-    merged = [row for row in merged if MD.keep_pages_year(row)]
-    after = len(merged)
-    if after < MIN_ROWS:
-        raise SystemExit("❌ 重合并后只有 %d 行（< %d），拒绝发布" % (after, MIN_ROWS))
-    drop_pct = (before - after) * 100.0 / before if before else 0.0
-    if drop_pct > max_drop_pct:
-        raise SystemExit(
-            "❌ 重合并减少 %.2f%%（%d -> %d），超过阈值 %.2f%%，疑似归并键过宽，拒绝发布"
-            % (drop_pct, before, after, max_drop_pct))
-    # 身份不变式**无条件**执行：折叠只该让行数变少，不该让任何非空 车款ID 从面上消失或凭空多出。
-    # （评审 B2：以前只在抬高阈值时才查，默认 8% 档下"删了 ID 但没超阈值"就无人过问。）
-    ids_after = sku_ids(merged)
-    lost, added = ids_before - ids_after, ids_after - ids_before
-    if lost or added:
-        raise SystemExit(
-            "❌ 折叠改变了 车款ID 身份集合：丢失=%d 新增=%d（样例 丢失%s 新增%s），拒绝发布"
-            % (len(lost), len(added), sorted(lost)[:5], sorted(added)[:5]))
-    if max_drop_pct > MAX_DROP_PCT:
-        print("   档位抬到 %.2f%%（调试轮）：凭据是上面无条件通过的身份不变式（车款ID %d 个前后相等）"
-              % (max_drop_pct, len(ids_before)), file=sys.stderr)
+    merged, _excluded_keys = _dedupe_and_scope_partition(rows, max_drop_pct)
     return merged
 
 
@@ -271,7 +288,7 @@ def main() -> int:
         rows, changes = reconcile(rows, identity_evidence)
         identity_changes["merged"] = len(changes)
     before_groups, before_rows = dup_id_groups(rows)
-    merged = remerge(rows, args.max_drop_pct)
+    merged, excluded_keys = _dedupe_and_scope_partition(rows, args.max_drop_pct)
     after_groups, after_rows = dup_id_groups(merged)
 
     if args.filtered:
@@ -287,10 +304,14 @@ def main() -> int:
         # union_filtered 的注释记着同一教训的 103 行实测），合掉之后保留逻辑还要
         # 面对"同身份多目标"无从归属。已发布行原样进并集当保留源，
         # "已发布身份一个不丢"（下面 sku_ids 的断言）口径不变。
-        inherited = [dict(row) for row in old_filtered]
+        inherited = [
+            dict(row) for row in old_filtered
+            if not MD.excluded_by_crawl_scope(row)
+            and not any(k in excluded_keys for k in _identity_keys(row))
+        ]
         rebuilt = build_filtered(merged)
         # 折前基准：同一套 filter+narrow，但没跑折叠——用来分清"被宽面折掉"与"被重算丢掉"。
-        raw_rebuilt = build_filtered(rows)
+        raw_rebuilt = build_filtered([row for row in rows if not MD.excluded_by_crawl_scope(row)])
         filtered = union_filtered(inherited, rebuilt, raw_rebuilt)
         lost = sku_ids(inherited) - sku_ids(filtered)
         if lost:

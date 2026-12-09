@@ -985,3 +985,15 @@ def test_complementary_bsyp_absorbs_third_source_into_existing_component_idempot
     assert ann[0]["跨源归并ID"].startswith("visible-f-v5:")
     assert len({r.get("跨源归并ID") for r in ann}) == 1
     assert stats["visibleFCompBsypTwoSourceComponents"] == 1
+
+
+def test_prepare_rows_drops_explicit_acceleration_over_10s_and_keeps_missing_or_fast():
+    base = {"数据来源": "仅懂车帝", "品牌": "甲", "车系": "甲车系", "车型名称": "甲 2026款", "年款": "2026", "官方指导价": "15万", "上市时间": "2026-01-01"}
+    rows = [
+        dict(base, 车型名称="慢车 2026款", **{"百公里加速(s)": "10.5"}),
+        dict(base, 车型名称="压线车 2026款", **{"百公里加速(s)": "10.0"}),
+        dict(base, 车型名称="缺加速车 2026款"),
+    ]
+    prepared, stats = MODULE.prepare_rows_with_stats(rows, 2022)
+    assert [r["车型名称"] for r in prepared] == ["压线车 2026款", "缺加速车 2026款"]
+    assert stats["droppedAccelerationOver10s"] == 1

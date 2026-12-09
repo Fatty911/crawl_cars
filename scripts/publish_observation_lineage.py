@@ -135,7 +135,7 @@ def filtered_observation_coverage(baseline_rows, wide_rows, candidate_rows, *, i
     from prepare_debug_merge_inputs import identity_key
     from prepare_pages_payload import prepare_rows_with_stats
     from reconcile_source_identities import reconcile
-    from remerge_published_data import build_filtered, sku_ids, union_filtered
+    from remerge_published_data import _identity_keys, build_filtered, scope_excluded_identity_keys, sku_ids, union_filtered
 
     for rows in (baseline_rows, wide_rows, candidate_rows):
         if not isinstance(rows, list) or not rows or any(not isinstance(r, dict) for r in rows):
@@ -152,13 +152,22 @@ def filtered_observation_coverage(baseline_rows, wide_rows, candidate_rows, *, i
         again = merge_data.dedupe_merged_rows(deepcopy(merged), declared_conflict_strict=True)
         if len(again) != len(merged) or sku_ids(rows) != sku_ids(merged):
             raise ValueError("observed merger changed SKU IDs or failed its existing idempotence contract")
-        kept = [(r, o) for r, o in zip(merged, origins) if merge_data.keep_pages_year(r)]
-        return [r for r, _ in kept], [o for _, o in kept]
+        kept = [
+            (r, o) for r, o in zip(merged, origins)
+            if merge_data.keep_pages_year(r) and not merge_data.excluded_by_crawl_scope(r)
+        ]
+        return [r for r, _ in kept], [o for _, o in kept], merged
 
-    wide_merged, wide_origins = checked_merge(corrected_wide)
+    wide_merged, wide_origins, all_wide_merged = checked_merge(corrected_wide)
+    excluded_keys = scope_excluded_identity_keys(corrected_wide, all_wide_merged)
+    in_scope_baseline = [
+        r for r in corrected_baseline
+        if not merge_data.excluded_by_crawl_scope(r) and not any(k in excluded_keys for k in _identity_keys(r))
+    ]
+    in_scope_wide = [r for r in corrected_wide if not merge_data.excluded_by_crawl_scope(r)]
     # 与链侧同形：filtered 面 = 宽面折叠的重算 ∪ **未再折的**已发布行
     # （窄面 remerge 已撤——窄面缺冲突闸要看的整列，是瞎子判卷）。
-    expected = union_filtered(corrected_baseline, build_filtered(wide_merged), build_filtered(deepcopy(corrected_wide)))
+    expected = union_filtered(in_scope_baseline, build_filtered(wide_merged), build_filtered(deepcopy(in_scope_wide)))
     # Raw evidence is checked before either real merge, never against a
     # composite keeper whose observed display name may come from another source.
     # All three inputs to this union already descend from checked raw rows.
@@ -167,7 +176,7 @@ def filtered_observation_coverage(baseline_rows, wide_rows, candidate_rows, *, i
     actual_counts = Counter(_fact_bytes(r) for r in candidate_rows)
     missing_facts = sum((expected_counts - actual_counts).values())
     added_facts = sum((actual_counts - expected_counts).values())
-    retained_field_gaps = _missing_retained_configured_fields(corrected_baseline, candidate_rows)
+    retained_field_gaps = _missing_retained_configured_fields(in_scope_baseline, candidate_rows)
     facts_equal = not missing_facts and not added_facts and not retained_field_gaps
 
     def key(row):
@@ -195,6 +204,9 @@ def filtered_observation_coverage(baseline_rows, wide_rows, candidate_rows, *, i
             continue
         old_key = key(original)
         if old_key is None or old_key in actual_keys:
+            continue
+        if merge_data.excluded_by_crawl_scope(original) or any(k in excluded_keys for k in _identity_keys(original)):
+            allowed.add(old_key)
             continue
         source_fields = {k: v for k, v in original.items() if k not in DERIVED_COMPONENT_FIELDS}
         matched = set()

@@ -24,6 +24,7 @@ from publish_value_domains import clean_vehicle_level
 try:
     from publish_identity import (
         autohome_publish_identity_valid,
+        excluded_by_acceleration_limit,
         is_autohome_row,
         is_yiche_row,
         has_valid_listing_time,
@@ -35,6 +36,7 @@ try:
 except ModuleNotFoundError:
     from scripts.publish_identity import (
         autohome_publish_identity_valid,
+        excluded_by_acceleration_limit,
         is_autohome_row,
         is_yiche_row,
         has_valid_listing_time,
@@ -2817,6 +2819,7 @@ def prepare_rows_with_stats(
         "droppedAutohomeIdentity": 0,
         "droppedOutOfBoundary": 0,
         "droppedBelowMinYear": 0,
+        "droppedAccelerationOver10s": 0,
         "droppedYicheSeries": 0,
         "droppedYicheNotApproved": 0,
     }
@@ -2863,6 +2866,9 @@ def prepare_rows_with_stats(
         year = int(year_text)
         if year is None or year < min_year:
             drop("droppedBelowMinYear", row)
+            continue
+        if excluded_by_acceleration_limit(row):
+            drop("droppedAccelerationOver10s", row)
             continue
         if "易车" in str(row.get("数据来源", "") or ""):
             series = str(row.get("车系") or "").strip()
