@@ -11,6 +11,60 @@ from typing import Any
 YEAR_RE = re.compile(r"(?:19|20)\d{2}")
 CAR_ID_FIELDS = ("车款ID", "易车车型ID", "车型ID", "spec_id", "specId")
 INVALID_PRICE_VALUES = {"", "-", "--", "None", "null", "暂无", "暂无报价"}
+MAX_PUBLISH_ACCELERATION_SECONDS = 10.0
+ACCELERATION_0_100_COLUMNS = (
+    "百公里加速(s)",
+    "官方百公里加速时间(s)",
+    "官方百公里加速(s)",
+    "官方0-100km/h加速(s)",
+    "官方0-100km_h加速_s_",
+    "0-100km/h加速(s)",
+    "0-100km/h加速时间(s)",
+    "0-100km_h加速时间_s_",
+    "百公里加速时间",
+    "实测0-100km/h加速(s)",
+    "实测0-100km_h加速(s)",
+)
+_ACCEL_0_100_LABEL_RE = re.compile(r"0\s*[-~～—–]\s*100\s*(?:km/h)?", re.IGNORECASE)
+_ACCEL_SOURCE_PREFIX_RE = re.compile(r"^\s*(?:汽车之家|懂车帝|易车)\s*[:：]\s*")
+_ACCEL_UNKNOWN_TOKENS = {
+    "", "-", "--", "—", "－", "待查", "暂无", "未知", "未公布", "未提供", "none", "null", "nan", "n/a"
+}
+
+
+def extract_acceleration_seconds(row: dict[str, Any]) -> list[float]:
+    """Extract explicit positive 0-100 km/h acceleration readings (in seconds)."""
+    if not isinstance(row, dict):
+        return []
+    readings: list[float] = []
+    for col in ACCELERATION_0_100_COLUMNS:
+        raw = row.get(col)
+        if raw is None or isinstance(raw, bool):
+            continue
+        text = str(raw).strip()
+        if not text or text.lower() in _ACCEL_UNKNOWN_TOKENS:
+            continue
+        for part in re.split(r"[|/／;；,，]+", text):
+            cleaned = _ACCEL_SOURCE_PREFIX_RE.sub("", part).strip()
+            if not cleaned or cleaned.lower() in _ACCEL_UNKNOWN_TOKENS:
+                continue
+            cleaned = _ACCEL_0_100_LABEL_RE.sub(" ", cleaned)
+            cleaned = cleaned.replace("−", "-").replace("－", "-")
+            cleaned = re.sub(r"(?<=\d)\s*[-~～—–]\s*(?=\d)", " ", cleaned)
+            for num in re.findall(r"[-+]?\d+(?:\.\d+)?", cleaned):
+                val = float(num)
+                if val > 0:
+                    readings.append(val)
+    return readings
+
+
+def excluded_by_acceleration_limit(
+    row: dict[str, Any],
+    max_seconds: float = MAX_PUBLISH_ACCELERATION_SECONDS,
+) -> bool:
+    """Drop rows whose explicit 0-100 km/h acceleration readings are all > max_seconds."""
+    readings = extract_acceleration_seconds(row)
+    return bool(readings) and all(val > max_seconds for val in readings)
 
 
 def value(row: dict[str, Any], field: str) -> str:

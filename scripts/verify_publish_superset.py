@@ -8,7 +8,7 @@ import json
 import sys
 from pathlib import Path
 
-from merge_data import dedupe_merged_rows, keep_pages_year, partition_publishable_rows
+from merge_data import dedupe_merged_rows, excluded_by_crawl_scope, keep_pages_year, partition_publishable_rows
 from prepare_debug_merge_inputs import filter_valid_identity_rows, identity_key, load_json_rows
 from reconcile_source_identities import reconcile
 from publish_observation_lineage import filtered_observation_coverage
@@ -40,7 +40,7 @@ def verify_superset(baseline_rows: list[dict], candidate_rows: list[dict], *,
             baseline_rows, wide_baseline_rows, candidate_rows, identity_evidence=identity_evidence)
         if not coverage.fact_rows_equal:
             raise ValueError("candidate differs from the complete canonical source-fact row multiset")
-    baseline_rows = [row for row in baseline_rows if keep_pages_year(row)]
+    baseline_rows = [row for row in baseline_rows if keep_pages_year(row) and not excluded_by_crawl_scope(row)]
     transitions = []
     if identity_evidence is not None:
         baseline_rows, transitions = reconcile(baseline_rows, identity_evidence)
@@ -56,7 +56,7 @@ def verify_superset(baseline_rows: list[dict], candidate_rows: list[dict], *,
     # Dedupe can merge rows with different source identity completeness;
     # filter before building identity keys to avoid identity_key() raising.
     baseline_rows = _identity_safe_rows(baseline_rows)
-    candidate_rows = [row for row in candidate_rows if keep_pages_year(row)]
+    candidate_rows = [row for row in candidate_rows if keep_pages_year(row) and not excluded_by_crawl_scope(row)]
     if not baseline_rows or not candidate_rows:
         raise ValueError("2022+ baseline and candidate must both be non-empty")
     baseline_keys = {identity_key(row) for row in baseline_rows}

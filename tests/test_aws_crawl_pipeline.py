@@ -1787,6 +1787,136 @@ class FollowRefAndSemiMonthlyTests(unittest.TestCase):
             self.assertEqual(res["status"], "WAITING_FOR_CYCLE_START")
             self.assertEqual(res["cycle"], "202612-H2")
 
+    def test_quarantine_on_failure_preserves_cursor_advances_next_batch_and_resets_counter(self):
+        today = pipeline.datetime(2026, 12, 8, 12, 0, tzinfo=pipeline.timezone(pipeline.timedelta(hours=8))).astimezone(pipeline.timezone.utc).date().isoformat()
+        catalog = self.root / "q-catalog.json"
+        rankings = self.root / "q-rankings.json"
+        targets = [{"id": str(i), "name": f"样本{i}", "brand": "样本"} for i in (1, 2)]
+        digest = write_private(catalog, {"source": "dongchedi", "targets": [
+            {"target": target, "trim_cost": 1} for target in targets
+        ]})
+        write_private(rankings, {"heat": {"observed_on": today, "ranks": {"1": 1, "2": 2}}})
+        self.plan["targets"]["dongchedi"] = {"row_limit": 1, "priority": {
+            "catalog_path": str(catalog), "catalog_sha256": digest, "rankings_path": str(rankings)
+        }}
+        self.plan["processing"]["follow_ref"] = True
+        self.plan["processing"].pop("commit", None)
+        self.plan["processing"].pop("workflow_sha256", None)
+        self.plan["processing"]["quarantine_on_failure"] = True
+        self.plan["processing"]["max_consecutive_quarantines"] = 2
+        self.plan["schedule"]["backfill_until"] = "2026-12-20"
+        self.plan["schedule"]["backfill_cooldown_minutes"] = 15
+        self.save_plan()
+
+        state_root = self.root / "state-quarantine"
+        directory = state_root / self.plan["plan_id"]
+        cst = pipeline.timezone(pipeline.timedelta(hours=8))
+        current_utc = [pipeline.datetime(2026, 12, 8, 12, 0, tzinfo=cst).astimezone(pipeline.timezone.utc)]
+        original_run = subprocess.run
+        batch_outcomes = ["quarantine", "accept"]
+
+        class FrozenDatetime(pipeline.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                value = current_utc[0]
+                return value.astimezone(tz) if tz is not None else value.replace(tzinfo=None)
+
+        def run(command, *args, **kwargs):
+            if command[:3] == [sys.executable, "-m", "scripts.refresh_aws_dongchedi"]:
+                output = Path(command[command.index("--output") + 1])
+                output.mkdir(parents=True)
+                target_file = Path(command[command.index("--targets") + 1])
+                chosen = json.loads(target_file.read_text(encoding="utf-8"))[0]
+                (output / "dongchedi-source.json").write_text(
+                    json.dumps([{"车系": chosen["name"], "车型名称": "款1", "车系ID": chosen["id"]}], ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                return subprocess.CompletedProcess(command, 0)
+            return original_run(command, *args, **kwargs)
+
+        def fake_processing(state, plan, actions, save):
+            mode = batch_outcomes.pop(0)
+            if mode == "quarantine":
+                raise pipeline.QuarantineBatch(901, "exact processing run failed after retries")
+            state["complete"] = True
+            state["dispatch"] = {"run_id": 902}
+            save()
+
+        with patch.object(pipeline, "PLAN", self.plan_path), patch.object(pipeline, "assert_aws"), \
+             patch.object(pipeline, "datetime", FrozenDatetime), \
+             patch.object(pipeline.subprocess, "run", side_effect=run), \
+             patch.object(raw, "publish_github"), patch.object(mirrors, "credential", return_value="fixture"), \
+             patch.object(mirrors, "Api"), patch.object(mirrors, "mirror_cnb", return_value={"verified": True}), \
+             patch.object(mirrors, "mirror_gitlab", return_value={"verified": True}), \
+             patch.object(pipeline, "advance_processing", side_effect=fake_processing), \
+             patch.object(pipeline, "advance_gitlab_pages", return_value=None), \
+             patch.object(pipeline, "advance_cnb_acceptance", return_value=None):
+            res1 = pipeline.execute(self.plan_path, apply=True, repo=self.repo, state_root=state_root)
+            self.assertEqual(res1["status"], "QUARANTINED")
+            self.assertEqual(res1["failed_run_id"], 901)
+            self.assertEqual(res1["consecutive_quarantines"], 1)
+            self.assertFalse((directory / "cursor.json").exists())
+            self.assertTrue((directory / (res1["tag"] + ".quarantined.json")).is_file())
+            history_doc = json.loads((directory / "priority-history.json").read_text(encoding="utf-8"))
+            self.assertIn("1", history_doc.get("dongchedi", {}))
+
+            current_utc[0] = pipeline.datetime(2026, 12, 8, 12, 20, tzinfo=cst).astimezone(pipeline.timezone.utc)
+            res2 = pipeline.execute(self.plan_path, apply=True, repo=self.repo, state_root=state_root)
+            self.assertEqual(res2["status"], "ACCEPTED")
+            self.assertEqual(res2["run_id"], 902)
+            self.assertTrue((directory / "cursor.json").is_file())
+            sched_doc = json.loads((directory / "schedule.json").read_text(encoding="utf-8"))
+            self.assertEqual(sched_doc["consecutive_quarantines"], 0)
+            history_doc2 = json.loads((directory / "priority-history.json").read_text(encoding="utf-8"))
+            self.assertEqual(set(history_doc2["dongchedi"].keys()), {"1", "2"})
+
+    def test_quarantine_circuit_breaker_stops_after_max_consecutive_failures(self):
+        self.plan["processing"]["follow_ref"] = True
+        self.plan["processing"].pop("commit", None)
+        self.plan["processing"].pop("workflow_sha256", None)
+        self.plan["processing"]["quarantine_on_failure"] = True
+        self.plan["processing"]["max_consecutive_quarantines"] = 1
+        self.plan["schedule"]["backfill_until"] = "2026-12-20"
+        self.plan["schedule"]["backfill_cooldown_minutes"] = 15
+        self.save_plan()
+
+        state_root = self.root / "state-breaker"
+        collected = []
+        cst = pipeline.timezone(pipeline.timedelta(hours=8))
+        current_utc = [pipeline.datetime(2026, 12, 8, 12, 0, tzinfo=cst).astimezone(pipeline.timezone.utc)]
+        original_run = subprocess.run
+
+        class FrozenDatetime(pipeline.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                value = current_utc[0]
+                return value.astimezone(tz) if tz is not None else value.replace(tzinfo=None)
+
+        def run(command, *args, **kwargs):
+            if command[:3] == [sys.executable, "-m", "scripts.refresh_aws_dongchedi"]:
+                output = Path(command[command.index("--output") + 1])
+                output.mkdir(parents=True)
+                (output / "dongchedi-source.json").write_text('[{"车系":"样本","车型名称":"款1"}]', encoding="utf-8")
+                collected.append(len(collected) + 1)
+                return subprocess.CompletedProcess(command, 0)
+            return original_run(command, *args, **kwargs)
+
+        with patch.object(pipeline, "PLAN", self.plan_path), patch.object(pipeline, "assert_aws"), \
+             patch.object(pipeline, "datetime", FrozenDatetime), \
+             patch.object(pipeline.subprocess, "run", side_effect=run), \
+             patch.object(raw, "publish_github"), patch.object(mirrors, "credential", return_value="fixture"), \
+             patch.object(mirrors, "Api"), patch.object(mirrors, "mirror_cnb", return_value={"verified": True}), \
+             patch.object(mirrors, "mirror_gitlab", return_value={"verified": True}), \
+             patch.object(pipeline, "advance_processing", side_effect=pipeline.QuarantineBatch(999, "boom")):
+            res1 = pipeline.execute(self.plan_path, apply=True, repo=self.repo, state_root=state_root)
+            self.assertEqual(res1["status"], "QUARANTINED")
+            self.assertEqual(len(collected), 1)
+
+            current_utc[0] = pipeline.datetime(2026, 12, 8, 12, 20, tzinfo=cst).astimezone(pipeline.timezone.utc)
+            with self.assertRaisesRegex(pipeline.PipelineError, "circuit-breaker limit"):
+                pipeline.execute(self.plan_path, apply=True, repo=self.repo, state_root=state_root)
+            self.assertEqual(len(collected), 1)
+
     def test_production_mode_allows_up_to_120_trims_and_dongchedi_stops_gracefully_on_budget(self):
         from scripts import refresh_aws_dongchedi as refresh_dcd
 
@@ -2053,6 +2183,95 @@ class FollowRefFailedRunReconciliationTests(unittest.TestCase):
                     pipeline.advance_processing(state, plan, actions, lambda: None, page)
                 self.assertFalse(state.get("complete", False))
                 self.assertEqual(state["dispatch"]["run_id"], 42)
+
+    def test_follow_ref_max_retries_redispatches_once_and_succeeds(self):
+        state, plan, actions, page, head_43 = self._fixture(rec_conclusion="success")
+        plan["processing"]["max_retries"] = 1
+        head_main = head_43
+        other_manifest = json.dumps({
+            "date": "20261206", "rowCount": 1, "filteredRowCount": 1,
+            "files": {"latestJsonChunks": [{"path": "data/latest.0.json", "size": 1, "sha256": "b" * 64}]},
+            "provenance": {"awsRawRelease": "aws-raw-prev", "workflowRunId": "40", "workflowRunAttempt": "1"},
+        }).encode()
+        baseline_release = {
+            "tag_name": "cnb-data-20261206-remerged-verified-r40a1",
+            "draft": False, "prerelease": False, "immutable": True,
+            "assets": [
+                {"name": "manifest.json", "state": "uploaded",
+                 "size": len(other_manifest), "digest": "sha256:" + hashlib.sha256(other_manifest).hexdigest()},
+                {"name": "verified-site.zip", "state": "uploaded", "size": 10, "digest": "sha256:" + "d" * 64},
+            ],
+        }
+        run_44 = {
+            "id": 44, "event": "workflow_dispatch", "head_sha": head_main, "head_branch": "main",
+            "path": ".github/workflows/" + pipeline.WORKFLOW, "status": "completed",
+            "conclusion": "failure", "run_attempt": 1,
+        }
+        calls = []
+
+        def api_retry(method, path, body=None):
+            calls.append((method, path, body))
+            if path == "/actions/runs/42":
+                return {
+                    "id": 42, "event": "workflow_dispatch", "head_sha": state["dispatch"]["head_sha"],
+                    "head_branch": "main", "path": ".github/workflows/" + pipeline.WORKFLOW,
+                    "status": "completed", "conclusion": "failure", "run_attempt": 1,
+                }
+            if path == "/git/ref/heads/main":
+                return {"object": {"sha": head_main}}
+            if path == "/git/ref/tags/" + state["tag"]:
+                return {"object": {"sha": plan["producer_commit"]}}
+            if path == "/releases/tags/cnb-data-20261206-remerged-verified-r40a1":
+                return baseline_release
+            if path.startswith("/actions/workflows/") and method == "GET":
+                return {"workflow_runs": [{"id": 42}]}
+            if path.endswith("/dispatches") and method == "POST":
+                return {"workflow_run_id": 44}
+            if path == "/actions/runs/44":
+                return run_44
+            raise AssertionError(f"unexpected call: {method} {path}")
+
+        def page_retry(url, bound):
+            if url.endswith("data/manifest.json"):
+                return other_manifest
+            return b"{}"
+
+        actions.api = api_retry
+        with self.assertRaisesRegex(pipeline.Pending, "re-dispatched"):
+            pipeline.advance_processing(state, plan, actions, lambda: None, page_retry)
+        self.assertEqual(state["dispatch"]["run_id"], 44)
+        self.assertEqual(state["dispatch"]["retry_count"], 1)
+        self.assertEqual(state["dispatch"]["failed_run_ids"], [42])
+
+        # Second failure after retry_count == max_retries raises QuarantineBatch if enabled, or PipelineError otherwise
+        with self.assertRaisesRegex(pipeline.PipelineError, "exact processing run failed; cursor was not advanced"):
+            pipeline.advance_processing(state, plan, actions, lambda: None, page_retry)
+
+        plan["processing"]["quarantine_on_failure"] = True
+        with self.assertRaises(pipeline.QuarantineBatch):
+            pipeline.advance_processing(state, plan, actions, lambda: None, page_retry)
+
+        # Retry dispatch must STILL fail closed if live Pages already serves the same raw_tag
+        same_tag_state, same_tag_plan, same_tag_actions, _, _ = self._fixture(rec_conclusion="success")
+        same_tag_plan["processing"]["max_retries"] = 1
+        same_tag_manifest = json.dumps({
+            "date": "20261206", "rowCount": 1, "filteredRowCount": 1,
+            "files": {"latestJsonChunks": [{"path": "data/latest.0.json", "size": 1, "sha256": "b" * 64}]},
+            "provenance": {"awsRawRelease": same_tag_state["tag"], "workflowRunId": "99", "workflowRunAttempt": "1"},
+        }).encode()
+        same_tag_calls = []
+        same_tag_actions.api = lambda m, p, b=None: (same_tag_calls.append((m, p)) or (
+            {
+                "id": 42, "event": "workflow_dispatch", "head_sha": same_tag_state["dispatch"]["head_sha"],
+                "head_branch": "main", "path": ".github/workflows/" + pipeline.WORKFLOW,
+                "status": "completed", "conclusion": "failure", "run_attempt": 1,
+            } if p == "/actions/runs/42" else (
+                {"object": {"sha": head_43}} if p == "/git/ref/heads/main" else {"object": {"sha": same_tag_plan["producer_commit"]}}
+            )
+        ))
+        with self.assertRaisesRegex(pipeline.Pending, "live Pages already includes this raw tag"):
+            pipeline.advance_processing(same_tag_state, same_tag_plan, same_tag_actions, lambda: None, lambda u, b: same_tag_manifest)
+        self.assertFalse(any(m == "POST" for m, _ in same_tag_calls))
 
     def test_dongchedi_collector_defers_oversized_series_and_fails_only_if_none_fit(self):
         from scripts import refresh_aws_dongchedi as refresh_dcd

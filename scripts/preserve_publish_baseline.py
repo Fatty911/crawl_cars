@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 from merge_data import (
+    _declared_pair_conflict,
     _preserved_value_parts,
     _price_norm,
     IDENTITY_FIELDS,
@@ -530,34 +531,25 @@ def refine_published_autohome_evidence(
     return road_refined, sale_refined
 
 
-def _is_ordered_token_subsequence(shorter: list[str], longer: list[str]) -> bool:
-    """Return True if every token in shorter appears in longer in the same order."""
-    if len(shorter) > len(longer):
+def _can_reuse_published_autohome_name(base: dict, fresh: dict) -> bool:
+    """Verify same series/brand/series_id/year/price and zero variant/spec conflict."""
+    old_series = re.sub(r"\.\s+", ".", str(base.get("车系") or "")).strip()
+    new_series = re.sub(r"\.\s+", ".", str(fresh.get("车系") or "")).strip()
+    if not old_series or old_series != new_series:
         return False
-    it = iter(longer)
-    return all(token in it for token in shorter)
-
-
-def _autohome_native_name_compatible(
-    old_series: str, old_name: str, new_series: str, new_name: str
-) -> bool:
-    """Check whether an Autohome trim name change is a formatting or qualifier edit."""
-    norm_old_series = re.sub(r"\.\s+", ".", old_series).strip()
-    norm_new_series = re.sub(r"\.\s+", ".", new_series).strip()
-    if not norm_old_series or norm_old_series != norm_new_series:
+    series_id = str(base.get("车系ID") or "").strip()
+    if not series_id or series_id != str(fresh.get("车系ID") or "").strip():
         return False
-    norm_old_name = re.sub(r"\.\s+", ".", old_name).strip()
-    norm_new_name = re.sub(r"\.\s+", ".", new_name).strip()
-    if norm_old_name == norm_new_name:
-        return True
-    old_tokens = norm_old_name.lower().split()
-    new_tokens = norm_new_name.lower().split()
-    if not old_tokens or not new_tokens or old_tokens[-1] != new_tokens[-1]:
+    if not base.get("品牌") or base["品牌"] != fresh.get("品牌"):
         return False
-    return (
-        _is_ordered_token_subsequence(old_tokens, new_tokens)
-        or _is_ordered_token_subsequence(new_tokens, old_tokens)
-    )
+    if row_year(base) != row_year(fresh):
+        return False
+    old_price = _price_norm(base.get("官方指导价"))
+    if not old_price or old_price != _price_norm(fresh.get("官方指导价")):
+        return False
+    if model_variant_conflict_reason(base, fresh) or _declared_pair_conflict(base, fresh):
+        return False
+    return True
 
 
 def preserve_partial_rows(
@@ -566,8 +558,8 @@ def preserve_partial_rows(
     """Supplement a verified baseline from a partial snapshot; absence is not retirement."""
     if not baseline_rows or not candidate_rows:
         raise ValueError("partial publication needs a nonempty baseline and observations")
-    # Reuse the published spelling for exact native matches that differ only
-    # in spacing after a period or inserted/removed qualifier tokens, so enrichment preserves the published key.
+    # Reuse the published spelling for exact native matches whose trim label was
+    # edited upstream without changing SKU identity or specs, preserving published keys.
     native_baseline: dict[str, list[dict]] = {}
     legacy_p7: dict[str, list[tuple[int, dict]]] = {}
     for index, row in enumerate(baseline_rows):
@@ -584,21 +576,28 @@ def preserve_partial_rows(
     for fresh in candidate_rows:
         native = autohome_trim_id(fresh)
         matches = native_baseline.get(native, [])
+        fields = ("车系", "车型名称")
         if len(matches) == 1 and native_counts[native] == 1 and set(atomic_source_names(fresh.get("数据来源"))) == {"汽车之家"}:
             base = matches[0]
-            fields = ("车系", "车型名称")
             old = [str(base.get(key) or "").strip() for key in fields]
             new = [str(fresh.get(key) or "").strip() for key in fields]
-            series_id = str(base.get("车系ID") or "").strip()
-            if (old != new and all(old) and all(new)
-                    and bool(base.get("品牌")) and base["品牌"] == fresh.get("品牌")
-                    and _autohome_native_name_compatible(old[0], old[1], new[0], new[1])
-                    and series_id and series_id == str(fresh.get("车系ID") or "").strip()
-                    and row_year(base) == row_year(fresh)
-                    and _price_norm(base.get("官方指导价"))
-                    and _price_norm(base.get("官方指导价")) == _price_norm(fresh.get("官方指导价"))
-                    and not model_variant_conflict_reason(base, fresh)):
+            if old != new and all(old) and all(new) and _can_reuse_published_autohome_name(base, fresh):
                 fresh = {**fresh, **dict(zip(fields, old))}
+        elif not matches and native and native_counts[native] == 1 and set(atomic_source_names(fresh.get("数据来源"))) == {"汽车之家"}:
+            legacy_exact = legacy_p7.get(native, [])
+            if len(legacy_exact) == 1:
+                base = legacy_exact[0][1]
+                old = [str(base.get(key) or "").strip() for key in fields]
+                new = [str(fresh.get(key) or "").strip() for key in fields]
+                if (old != new and all(old) and all(new)
+                        and set(atomic_source_names(base.get("数据来源"))) == {"汽车之家"}
+                        and str(base.get("车款ID_汽车之家") or "").strip() in ("", "-", native)
+                        and not any(
+                            str(base.get(id_field) or "").strip() not in ("", "-")
+                            for id_field in ("车款ID_懂车帝", "懂车帝车型ID", "车款ID_易车", "易车车型ID")
+                        )
+                        and _can_reuse_published_autohome_name(base, fresh)):
+                    fresh = {**fresh, **dict(zip(fields, old))}
         # Autohome moved the new-generation P7 trims from the shared legacy
         # series key to its own series. Match the original trim and keep its key.
         legacy = legacy_p7.get(native, [])

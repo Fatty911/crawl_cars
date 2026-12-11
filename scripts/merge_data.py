@@ -94,6 +94,7 @@ try:
 
 
         autohome_publish_identity_valid,
+        excluded_by_acceleration_limit,
         publish_year,
 
 
@@ -179,6 +180,7 @@ except ModuleNotFoundError:
 
 
         autohome_publish_identity_valid,
+        excluded_by_acceleration_limit,
         publish_year,
 
 
@@ -482,10 +484,8 @@ def excluded_by_crawl_scope(row):
 
     """
 
-
-
-
-
+    if excluded_by_acceleration_limit(row):
+        return True
 
     level = str(row.get("级别") or "").strip()
 
@@ -15840,6 +15840,7 @@ def partition_publishable_rows(rows):
 
 
         "excluded_yiche_commercial_level": 0,
+        "excluded_acceleration_over_10s": 0,
 
 
 
@@ -15868,6 +15869,8 @@ def partition_publishable_rows(rows):
 
 
             stats["excluded_by_crawl_scope"] = stats.get("excluded_by_crawl_scope", 0) + 1
+            if excluded_by_acceleration_limit(row):
+                stats["excluded_acceleration_over_10s"] += 1
 
 
 

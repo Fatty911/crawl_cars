@@ -1018,15 +1018,9 @@
         {
           "value": "rwd",
           "label": "后驱"
-        },
-        {
-          "value": "other",
-          "label": "其他"
         }
       ],
-      "defaultValues": [
-        "awd"
-      ]
+      "defaultValues": []
     },
     {
       "id": "vehicle_length",
@@ -1087,7 +1081,8 @@
       "unit": "s",
       "defaultMin": "0",
       "defaultMax": "7",
-      "max": 7
+      "max": 7,
+      "hardMax": 10
     },
     {
       "id": "ev_range",

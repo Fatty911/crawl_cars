@@ -346,19 +346,62 @@ def test_partial_aws_reuses_published_name_when_autohome_inserts_or_drops_qualif
     assert short_out[0]["车型名称"] == qualified_base["车型名称"]
     assert short_out[0]["变速箱"] == "DHT"
 
-    # Negative guards: incompatible final trim token, brand, series ID, year, price, or variant conflict must not rewrite
+    # Negative guards: spec conflict (_declared_pair_conflict), brand, series ID, year, price, or drive conflict must not rewrite
     for mutated in (
-        dict(fresh_with_qualifier, 车型名称="星越L 2026款 i-HEV智擎混动 1.5TD 星汉版"),
+        dict(fresh_with_qualifier, 车型名称="星越L 2026款 i-HEV智擎混动 2.0T 星汉版", 发动机="2.0T L4"),
         dict(fresh_with_qualifier, 品牌="其他品牌"),
         dict(fresh_with_qualifier, 车系ID="4857"),
         dict(fresh_with_qualifier, 年款="2025"),
         dict(fresh_with_qualifier, 官方指导价="15.37万"),
         dict(fresh_with_qualifier, 车型名称="星越L 2026款 i-HEV智擎混动 四驱 凌云版", 驱动方式="四驱"),
     ):
-        alt_base = dict(base, 驱动方式="前驱") if "驱动方式" in mutated else base
+        alt_base = dict(base, 驱动方式="前驱") if "驱动方式" in mutated else (
+            dict(base, 发动机="1.5T L4") if "2.0T L4" == mutated.get("发动机") else base
+        )
         guard_out, guard_stats = PB.preserve_partial_rows([alt_base], [mutated])
         assert guard_stats["candidate_added"] == 1
         assert guard_out[-1]["车型名称"] == mutated["车型名称"]
+
+
+def test_partial_aws_reuses_published_name_for_non_subsequence_autohome_rename(monkeypatch):
+    RP = _load("remerge_published_data")
+    VPS = _load("verify_publish_superset")
+    monkeypatch.setattr(RP, "MIN_ROWS", 1)
+
+    base = _row(
+        品牌="丰田",
+        车系="雷凌",
+        车系ID="3462",
+        年款="2026",
+        车型名称="雷凌 2026款 185T CVT豪华版",
+        数据来源="仅汽车之家",
+        车款ID="76050",
+        官方指导价="12.98万",
+        发动机="1.2T L4",
+    )
+    fresh = dict(
+        base,
+        车型名称="雷凌 2026款 雷凌L 185T 豪华版",
+        车款ID_汽车之家="76050",
+        最大功率_kW="85",
+    )
+
+    out, stats = PB.preserve_partial_rows([base], [fresh])
+    assert len(out) == 1
+    assert stats["candidate_added"] == 0
+    assert stats["candidate_enriched"] == 1
+    assert out[0]["车型名称"] == "雷凌 2026款 185T CVT豪华版"
+    assert out[0]["最大功率_kW"] == "85"
+
+    remerged = RP.remerge(out)
+    superset = VPS.verify_superset([base], remerged, strict_identities=True)
+    assert superset["missing_rows"] == 0
+
+    for conflicting_yiche_id in ("76050", "99999"):
+        ambiguous_base = dict(base, 数据来源="汽车之家+易车", 易车车型ID=conflicting_yiche_id, 易车上市状态="approved")
+        amb_out, amb_stats = PB.preserve_partial_rows([ambiguous_base], [fresh])
+        assert amb_stats["candidate_added"] == 1
+        assert amb_out[-1]["车型名称"] == fresh["车型名称"]
 
 
 def test_partial_aws_replaces_legacy_polluted_scalar_sensor_counts_with_clean_single_values():
