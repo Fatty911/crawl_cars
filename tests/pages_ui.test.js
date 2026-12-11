@@ -1984,7 +1984,7 @@ test("Pages restore-default semantics are schema-driven for range and energy con
   assert.equal(hooks.state.search, "");
   assert.equal(elements.get("globalSearch").value, "");
   assert.equal(Object.keys(hooks.state.featureFilters).length,
-    config.conditions.filter((condition) => condition.type === "pagesChoice" ||
+    config.conditions.filter((condition) => (condition.type === "pagesChoice" && (condition.defaultValues || []).length > 0) ||
       ["feature", "pagesFeature", "pagesEquipment"].includes(condition.type) && condition.defaultEnabled !== false).length);
 });
 
@@ -2408,15 +2408,14 @@ test("all table headers, column chooser and field filters share category/section
   assert.ok(hooks.state.columns.includes("__custom_equipment"));
 });
 
-test("range tags omit zero lower bound but preserve meaningful positive or negative bounds", () => {
+test("range tags omit zero lower bound and format two-sided bounds cleanly", () => {
   const {hooks}=loadAppForTest();
   const condition={id:"zero_to_hundred",type:"range",label:"百公里加速"};
   hooks.state.rangeFilters.zero_to_hundred={min:"0.00",max:"7"};
   assert.equal(hooks.conditionTagLabel(condition),"百公里加速 ≤7");
   for(const min of ["2","-1"]) {
     hooks.state.rangeFilters.zero_to_hundred={min,max:"7"};
-    assert.ok(hooks.conditionTagLabel(condition).includes("≥"+min));
-    assert.ok(hooks.conditionTagLabel(condition).includes("≤7"));
+    assert.equal(hooks.conditionTagLabel(condition), min + " ≤ 百公里加速 ≤ 7");
   }
 });
 
@@ -4435,12 +4434,14 @@ test("range inputs adapt step to 10x representative decimal precision with outli
   assert.equal(tableCdInput.step, "0.01");
 });
 
-test("drive_mode core condition defaults to awd, toggles cleanly without empty-array leak, and prioritizes 驱动方式 column", () => {
+test("drive_mode core condition excludes other choice, defaults unchecked, toggles cleanly, and prioritizes 驱动方式 column", () => {
   const { elements, hooks } = loadAppForTest();
   const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  const driveCondition = config.conditions.find((c) => c.id === "drive_mode");
+  assert.deepEqual((driveCondition.choices || []).map((c) => c.value), ["awd", "fwd", "rwd"]);
   hooks.state.config = config;
   hooks.restoreDefaultFilters();
-  assert.deepEqual(Array.from(hooks.state.featureFilters.drive_mode || []), ["awd"]);
+  assert.equal("drive_mode" in hooks.state.featureFilters, false);
 
   hooks.initializeRows([
     Object.assign(row("懂车帝", 2026, "四驱款"), { "能源类型": "纯电动", "驱动方式": "双电机四驱" }),
@@ -4458,9 +4459,8 @@ test("drive_mode core condition defaults to awd, toggles cleanly without empty-a
   }
   hooks.renderEverything();
 
-  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["四驱款", "别名四驱款"]);
-  const tags = elements.get("selectedTags").children.map((tag) => tag.textContent);
-  assert.ok(tags.includes("驱动形式 四驱"));
+  assert.equal(hooks.getFilteredRows().length, 5);
+  assert.equal(elements.get("selectedTags").children.some((t) => t.textContent.startsWith("驱动形式")), false);
 
   const visibleCols = hooks.visibleResultColumns();
   const energyIdx = visibleCols.indexOf("能源类型");
@@ -4471,12 +4471,23 @@ test("drive_mode core condition defaults to awd, toggles cleanly without empty-a
   const awdCb = allNodes.find((n) => n.type === "checkbox" && n.dataset && n.dataset.conditionId === "drive_mode" && n.dataset.conditionChoice === "awd");
   const fwdCb = allNodes.find((n) => n.type === "checkbox" && n.dataset && n.dataset.conditionId === "drive_mode" && n.dataset.conditionChoice === "fwd");
   assert.ok(awdCb && fwdCb);
-  assert.equal(awdCb.checked, true);
+  assert.equal(awdCb.checked, false);
   assert.equal(fwdCb.checked, false);
 
-  // Uncheck awd -> drive_mode removed, all 5 rows visible, tag removed
-  awdCb.checked = false;
+  // Check awd -> only 四驱款 / 别名四驱款 match
+  awdCb.checked = true;
   elements.get("centerConditionList").dispatch("change", { target: awdCb });
+  assert.deepEqual(Array.from(hooks.state.featureFilters.drive_mode || []), ["awd"]);
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["四驱款", "别名四驱款"]);
+  const tags = elements.get("selectedTags").children.map((tag) => tag.textContent);
+  assert.ok(tags.includes("驱动形式 四驱"));
+
+  // Uncheck awd -> drive_mode removed, all 5 rows visible, tag removed
+  const awdCb2 = descendants(elements.get("centerConditionList")).find(
+    (n) => n.type === "checkbox" && n.dataset && n.dataset.conditionId === "drive_mode" && n.dataset.conditionChoice === "awd"
+  );
+  awdCb2.checked = false;
+  elements.get("centerConditionList").dispatch("change", { target: awdCb2 });
   assert.equal("drive_mode" in hooks.state.featureFilters, false);
   assert.equal(hooks.getFilteredRows().length, 5);
   assert.equal(elements.get("selectedTags").children.some((t) => t.textContent.startsWith("驱动形式")), false);
@@ -4728,7 +4739,8 @@ test("clearCoreFilters clears all filters in one click and restoreCoreDefaults r
   assert.equal(hooks.getFilteredRows().length, 1);
 
   elements.get("restoreCoreDefaults").dispatch("click");
-  assert.deepEqual(Array.from(hooks.state.featureFilters.drive_mode || []), ["awd"]);
+  assert.deepEqual(Array.from(hooks.state.featureFilters.energy_type || []), ["bev"]);
+  assert.equal("drive_mode" in hooks.state.featureFilters, false);
   assert.ok(Object.keys(hooks.state.rangeFilters).length > 0);
   assert.equal(hooks.getFilteredRows().length, 0);
 });
@@ -4876,4 +4888,127 @@ test("ignores legacy series-polluted raw sensor counts when canonical unit count
   assert.equal(hooks.state.rows[0]["超声波雷达数量(个)"], "4");
   assert.equal(hooks.state.rows[1]["毫米波雷达数量(个)"], "2");
   assert.equal(hooks.state.rows[2]["毫米波雷达数量(个)"], "2|汽车之家:1|懂车帝:3");
+});
+
+test("zero_to_hundred caps max at 10, range inputs validate relative min/max without breaking typing, and selected tags format two-sided bounds", () => {
+  const { elements, hooks } = loadAppForTest();
+  hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  hooks.initializeRows([
+    Object.assign(row("懂车帝", 2026, "性能款"), { "能源类型": "纯电动", "官方指导价": "25万", "百公里加速(s)": "4.5", "纯电续航(km)": "500" }),
+  ]);
+  hooks.renderEverything();
+
+  const findCenterInput = (id, side) => descendants(elements.get("centerConditionList")).find(
+    (n) => n.dataset && n.dataset.conditionId === id && n.dataset.side === side
+  );
+
+  const zMin = findCenterInput("zero_to_hundred", "min");
+  const zMax = findCenterInput("zero_to_hundred", "max");
+  assert.equal(zMax.max, "10");
+  assert.equal(zMin.max, "7");
+
+  // Hard max clamp to 10 on input
+  zMax.value = "12";
+  elements.get("centerConditionList").dispatch("input", { target: zMax });
+  assert.equal(zMax.value, "10");
+  assert.equal(hooks.state.rangeFilters.zero_to_hundred.max, "10");
+
+  zMax.value = "10.5";
+  elements.get("centerConditionList").dispatch("input", { target: zMax });
+  assert.equal(zMax.value, "10");
+
+  // Prefix typing into max ("1" on the way to "10") when min=4 must NOT overwrite DOM "1" during input
+  zMin.value = "4";
+  elements.get("centerConditionList").dispatch("change", { target: zMin });
+  zMax.value = "1";
+  elements.get("centerConditionList").dispatch("input", { target: zMax });
+  assert.equal(zMax.value, "1");
+  zMax.value = "10";
+  elements.get("centerConditionList").dispatch("input", { target: zMax });
+  assert.equal(zMax.value, "10");
+  let tags = elements.get("selectedTags").children.map((t) => t.textContent);
+  assert.ok(tags.includes("4 ≤ 百公里加速 ≤ 10"), `tags=${tags}`);
+
+  // Committing max < min on change clamps max to min; setting min > max clamps min to max
+  zMax.value = "3";
+  elements.get("centerConditionList").dispatch("change", { target: zMax });
+  assert.equal(zMax.value, "4");
+  assert.equal(hooks.state.rangeFilters.zero_to_hundred.max, "4");
+
+  zMax.value = "7";
+  elements.get("centerConditionList").dispatch("change", { target: zMax });
+  zMin.value = "8";
+  elements.get("centerConditionList").dispatch("change", { target: zMin });
+  assert.equal(zMin.value, "7");
+  assert.equal(hooks.state.rangeFilters.zero_to_hundred.min, "7");
+
+  // ev_range: typing "5" -> "50" -> "500" when min=150 produces "150 ≤ 纯电续航 ≤ 500"; committing "100" clamps to 150
+  const evMax = findCenterInput("ev_range", "max");
+  for (const draft of ["5", "50"]) {
+    evMax.value = draft;
+    elements.get("centerConditionList").dispatch("input", { target: evMax });
+    assert.equal(evMax.value, draft);
+  }
+  evMax.value = "500";
+  elements.get("centerConditionList").dispatch("input", { target: evMax });
+  assert.equal(evMax.value, "500");
+  tags = elements.get("selectedTags").children.map((t) => t.textContent);
+  assert.ok(tags.includes("150 ≤ 纯电续航 ≤ 500"), `tags=${tags}`);
+
+  evMax.value = "100";
+  elements.get("centerConditionList").dispatch("change", { target: evMax });
+  assert.equal(evMax.value, "150");
+
+  // Table header numeric range inputs enforce hardMax=10, relative bounds, and format chip "4 ≤ 百公里加速(s) ≤ 7"
+  hooks.clearAllFilters();
+  elements.get("tableMode").dispatch("click");
+  hooks.state.visibleColumns = new Set(["车型名称", "百公里加速(s)"]);
+  hooks.renderEverything();
+  const colMin = descendants(elements.get("tableHead")).find(
+    (n) => n.dataset && n.dataset.column === "百公里加速(s)" && n.dataset.columnBound === "min"
+  );
+  const colMax = descendants(elements.get("tableHead")).find(
+    (n) => n.dataset && n.dataset.column === "百公里加速(s)" && n.dataset.columnBound === "max"
+  );
+  assert.equal(colMax.max, "10");
+  colMax.value = "11.2";
+  elements.get("tableHead").dispatch("input", { target: colMax });
+  assert.equal(colMax.value, "10");
+  colMin.value = "4";
+  elements.get("tableHead").dispatch("change", { target: colMin });
+  colMax.value = "7";
+  elements.get("tableHead").dispatch("change", { target: colMax });
+  const chips = elements.get("activeFilters").children.map((c) => c.textContent);
+  assert.ok(chips.some((c) => c.startsWith("4 ≤ 百公里加速(s) ≤ 7")), `chips=${chips}`);
+  colMin.value = "9";
+  elements.get("tableHead").dispatch("change", { target: colMin });
+  assert.equal(colMin.value, "7");
+
+  // Non-finite inputs (1e309 / -1e309) and legacy snapshots cannot bypass hardMax=10 or relative bounds
+  colMax.value = "1e309";
+  elements.get("tableHead").dispatch("input", { target: colMax });
+  assert.equal(colMax.value, "10");
+
+  const strippedConfig = JSON.parse(JSON.stringify(hooks.state.config));
+  strippedConfig.conditions.find((c) => c.id === "zero_to_hundred").hardMax = undefined;
+  delete strippedConfig.conditions.find((c) => c.id === "zero_to_hundred").hardMax;
+  hooks.state.config = strippedConfig;
+  hooks.applySnapshot({
+    rangeFilters: { zero_to_hundred: { min: "4", max: "15" }, ev_range: { min: "500", max: "150" }, curb_weight: { min: "1e309", max: "2000" } },
+    columnFilters: { "百公里加速(s)": { operator: "range", min: "1e309", max: "12" } },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(hooks.state.rangeFilters.zero_to_hundred)), { min: "4", max: "10" });
+  assert.deepEqual(JSON.parse(JSON.stringify(hooks.state.rangeFilters.ev_range)), { min: "500", max: "500" });
+  assert.deepEqual(JSON.parse(JSON.stringify(hooks.state.rangeFilters.curb_weight)), { min: "", max: "2000" });
+  assert.deepEqual(JSON.parse(JSON.stringify(hooks.state.columnFilters["百公里加速(s)"])), { operator: "range", min: "10", max: "10" });
+
+  // Configured hardMax > 10 or inverted defaults cannot bypass 10s cap on restoreDefaultFilters
+  const badDefaultConfig = JSON.parse(JSON.stringify(hooks.state.config));
+  const zCond = badDefaultConfig.conditions.find((c) => c.id === "zero_to_hundred");
+  zCond.hardMax = 15;
+  zCond.defaultMin = "12";
+  zCond.defaultMax = "15";
+  hooks.state.config = badDefaultConfig;
+  hooks.restoreDefaultFilters();
+  assert.deepEqual(JSON.parse(JSON.stringify(hooks.state.rangeFilters.zero_to_hundred)), { min: "10", max: "10" });
 });
