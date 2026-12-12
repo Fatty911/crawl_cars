@@ -158,6 +158,10 @@ def enrich_baseline_row(
             changed = True
     if changed:
         enriched["数据来源"] = "+".join(sources)
+        # A series match contributes observations, not an independently verified trim.
+        if (atomic_source_names(baseline.get("数据来源")) == ["汽车之家"]
+                and candidate.get("数据来源") == "汽车之家+懂车帝(车系级)"):
+            enriched["数据来源"] = candidate["数据来源"]
 
     for field, value in candidate.items():
         if field == "数据来源" or field in IDENTITY_FIELDS:
