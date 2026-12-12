@@ -57,7 +57,7 @@
     defaultDataset: "latest",
     hiddenByDefault: ["数据来源", "ABS防抱死", "制动防抱死", "刹车防抱死"],
     dropIfUniformPositive: ["ABS防抱死", "制动防抱死", "刹车防抱死"],
-    defaultVisibleColumns: ["车型名称", "能源类型", "官方指导价", "上市时间", "百公里加速(s)", "纯电续航(km)", "最高车速(km/h)", "长(mm)", "高(mm)", "整备质量(kg)", "最小转弯半径", "风阻系数(Cd)", "前悬挂形式", "后悬挂形式", "车门数(个)", "驱动方式", "辅助驾驶级别", "OTA升级", "驱动电机数"],
+    defaultVisibleColumns: ["车型名称", "能源类型", "官方指导价", "上市时间", "百公里加速(s)", "纯电续航(km)", "最高车速(km/h)", "长(mm)", "高(mm)", "整备质量(kg)", "最小转弯半径(m)", "风阻系数(Cd)", "前悬挂形式", "后悬挂形式", "车门数(个)", "驱动方式", "辅助驾驶级别", "OTA升级", "驱动电机数"],
     conditions: [],
     centerConditionGroups: []
   };
@@ -394,6 +394,7 @@
   }
 
   function columnObservedTerms(value) {
+    if (Array.isArray(value) && value.every(Number.isFinite)) { return value.map(String); }
     if (value == null || value === false || typeof value === "object") { return []; }
     return splitDisplaySegments(value).map(stripSourceSegmentPrefix).filter(isObservedColumnSegment);
   }
@@ -597,10 +598,6 @@
       var bareTops = /^(\d+(?:\.\d+)?)$/.exec(normalizedTops);
       return bareTops ? canonicalDecimal(bareTops[1]) : normalizedTops;
     }
-    if (column === "最小转弯半径") {
-      var radiusMatch = /^(\d+(?:\.\d+)?)\s*m?$/i.exec(text);
-      if (radiusMatch) { return canonicalDecimal(radiusMatch[1]) + "m"; }
-    }
     if (column === "VTOL最大对外放电功率") {
       var dischargeMatch = /^(\d+(?:\.\d+)?)\s*(?:kw)?$/i.exec(text);
       if (dischargeMatch) { return canonicalDecimal(dischargeMatch[1]) + "kW"; }
@@ -617,13 +614,7 @@
 
   function numericUnitEquivalenceKey(column, body) {
     var match;
-    if (column === "最小转弯半径") {
-      match = /^(\d+(?:\.\d+)?)\s*m?$/i.exec(body);
-      if (match) {
-        var val = canonicalDecimal(match[1]);
-        return { key: val, display: val + "m" };
-      }
-    } else if (column === "扬声器数量") {
+    if (column === "扬声器数量") {
       match = /^(\d+)\s*(?:个|喇叭)?$/.exec(body);
       if (match) {
         var cnt = canonicalDecimal(match[1]);
@@ -680,7 +671,27 @@
     }).join("|");
   }
 
+  var measurementPatterns = new Map([
+    ["最小转弯半径(m)", /^(\d+(?:\.\d+)?)\s*(?:m|米)?$/i],
+    ["6万公里保养总成本预估(元)", /^(\d+(?:\.\d+)?)\s*元?$/]
+  ]);
+
+  function measurementValue(column, rawValue) {
+    var pattern = measurementPatterns.get(column);
+    var readings = new Set();
+    var parts = splitDisplaySegments(rawValue).map(stripSourceSegmentPrefix);
+    for (var i = 0; i < parts.length; i += 1) {
+      if (!isObservedColumnSegment(parts[i])) { continue; }
+      var match = pattern.exec(parts[i]);
+      if (!match || !Number.isFinite(Number(match[1]))) { return rawValue; }
+      readings.add(Number(match[1]));
+    }
+    var values = Array.from(readings);
+    return values.length > 1 ? values : values.length ? values[0] : rawValue;
+  }
+
   function normalizeGeneralCellDisplay(column, rawValue) {
+    if (measurementPatterns.has(column)) { return measurementValue(column, rawValue); }
     if (GENERAL_CELL_SKIP_COLS[column] || typeof rawValue !== "string") { return rawValue; }
     var text = String(rawValue).trim();
     if (!text) { return rawValue; }
@@ -739,7 +750,7 @@
       }).join("|");
     }
 
-    if (entries.length > 1 && (column === "最小转弯半径" || column === "扬声器数量" || column === "经销商参考价" || column === "VTOL最大对外放电功率" || column === "最大快充功率(kw)")) {
+    if (entries.length > 1 && (column === "扬声器数量" || column === "经销商参考价" || column === "VTOL最大对外放电功率" || column === "最大快充功率(kw)")) {
       var unitKeys = entries.map(function (entry) { return numericUnitEquivalenceKey(column, entry.body); });
       if (unitKeys.every(Boolean)) {
         var firstKey = unitKeys[0].key;
@@ -2422,7 +2433,7 @@
   }
 
   function columnAliasMap() {
-    var map = {};
+    var map = { "最小转弯半径": "最小转弯半径(m)", "6万公里保养总成本预估": "6万公里保养总成本预估(元)" };
     var aliases = (state.config && state.config.columnAliases) || {};
     Object.keys(aliases).forEach(function (standard) {
       (aliases[standard] || []).forEach(function (alias) {
@@ -3025,7 +3036,10 @@
           if (acceptAlias && standard === ELECTRIC_RANGE_STANDARD) {
             acceptAlias = electricRangeAliasAllowed(row, value);
           }
-          if (isPhoneRemoteAlias) {
+          if (measurementPatterns.has(standard)) {
+            next[standard] = [next[standard], value].filter(function (v) { return v != null && v !== ""; }).join("|");
+            delete next[column];
+          } else if (isPhoneRemoteAlias) {
             next[standard] = mergePhoneRemoteControlAlias(next[standard], value);
             delete next[column];
           } else if (isRoadSegmentAlias) {
@@ -3325,6 +3339,9 @@
   }
 
   function numericObservations(column, value) {
+    if (measurementPatterns.has(column) && Array.isArray(value)) {
+      return value.every(Number.isFinite) ? value : null;
+    }
     if (isSensorCountColumn(column)) { return sensorCountObservations(value); }
     var parts = splitDisplaySegments(value).map(stripSourceSegmentPrefix).filter(function (part) {
       return !/^(?:-|—|暂无报价|未提供|待查|待公布|未知)$/.test(part);
@@ -3347,7 +3364,7 @@
       return values && values.map(function (entry) { return Number(entry.number); });
     }
     var unitMatch = /\(([^()]+)\)$/.exec(column);
-    var unit = unitMatch ? unitMatch[1].toLowerCase() : (column === "最小转弯半径" ? "m" : "");
+    var unit = unitMatch ? unitMatch[1].toLowerCase() : "";
     var numbers = parts.map(function (part) {
       if (unit === "kw") {
         // The source lists kW followed by the equivalent metric horsepower.
@@ -3365,7 +3382,7 @@
       var defined = (state.config.conditions || []).some(function (condition) {
         return condition.type === "range" && condition.field === column;
       });
-      if (defined || isSensorCountColumn(column) || column === DRIVING_ASSIST_TOPS_COLUMN) {
+      if (defined || measurementPatterns.has(column) || isSensorCountColumn(column) || column === DRIVING_ASSIST_TOPS_COLUMN) {
         state.numericColumns.set(column, true);
         return true;
       }
@@ -3906,8 +3923,150 @@
     }
   }
 
+  var enumCache = new Map();
+  var enumPopup = null;
+  var knownEnums = new Set(["供油方式", "进气形式", "缸体材料", "环保标准", "发动机布局", "电机类型", "电池类型"]);
+
+  function enumTerms(value) {
+    // Only the pipe separates independent reports. A slash can belong to a motor type.
+    return Array.from(new Set(columnObservedTerms(value).filter(function (term) {
+      return !/^(?:[●○]|标配|选装|选配|有|是|支持|不详|待定|暂无价格)$/.test(term);
+    })));
+  }
+
+  function enumChoices(column) {
+    if (!column || isNumericColumn(column) || /(?:ID|名称|时间|日期|编号|链接|价格|质保|保修|描述|说明|备注|年款|网址|选装包)/i.test(column)) { return []; }
+    if (enumCache.has(column)) { return enumCache.get(column); }
+    var known = knownEnums.has(column);
+    var counts = new Map();
+    for (var i = 0; i < state.rows.length; i += 1) {
+      var terms = enumTerms(state.rows[i][column]);
+      for (var j = 0; j < terms.length; j += 1) {
+        var term = terms[j];
+        if (term.length > 48 || /^[●○]|^https?:|[\r\n{}]/i.test(term)) { continue; }
+        counts.set(term, (counts.get(term) || 0) + 1);
+      }
+      if (counts.size > (known ? 120 : 48)) { counts.clear(); break; }
+    }
+    var choices = Array.from(counts.keys()).sort(function (a, b) {
+      return counts.get(b) - counts.get(a) || a.localeCompare(b, "zh-Hans", {numeric:true});
+    });
+    if (!known && (choices.length < 2 || choices.every(function (term) { return /^[\d.]+/.test(term); }))) {
+      choices = [];
+    }
+    enumCache.set(column, choices);
+    return choices;
+  }
+
+  function closeEnumPopup() {
+    if (!enumPopup) { return; }
+    enumPopup.input.setAttribute("aria-expanded", "false");
+    enumPopup.panel.remove();
+    enumPopup = null;
+  }
+
+  function positionEnumPopup() {
+    if (!enumPopup) { return; }
+    var panel = enumPopup.panel, input = enumPopup.input;
+    if (!input.getBoundingClientRect) { return; }
+    var rect = input.getBoundingClientRect();
+    if (!input.isConnected || !rect.width || rect.bottom < 0 || rect.top > window.innerHeight) {
+      closeEnumPopup();
+      return;
+    }
+    var below = window.innerHeight - rect.bottom;
+    var above = below < 260 && rect.top > below;
+    panel.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - panel.offsetWidth - 8)) + "px";
+    panel.style.maxHeight = Math.max(100, Math.min(320, (above ? rect.top : below) - 12)) + "px";
+    panel.style.top = above ? "auto" : (rect.bottom + 4) + "px";
+    panel.style.bottom = above ? (window.innerHeight - rect.top + 4) + "px" : "auto";
+  }
+
+  function bindEnumInput(input, getColumn, commit) {
+    function open() {
+      var column = getColumn();
+      if (enumPopup && enumPopup.input === input && enumPopup.column === column) { return; }
+      closeEnumPopup();
+      var choices = enumChoices(column);
+      if (!choices.length) { return; }
+      var current = state.columnFilters[column];
+      var selected = new Set(current && current.operator === "oneOf" && Array.isArray(current.values) ? current.values : []);
+      var panel = document.createElement("div");
+      panel.className = "enum-popup";
+      panel.setAttribute("role", "group");
+      panel.setAttribute("aria-label", column + " 多选");
+      var caption = document.createElement("strong");
+      caption.textContent = column + " · 任一匹配";
+      panel.appendChild(caption);
+      var list = document.createElement("div");
+      list.className = "enum-list";
+      panel.appendChild(list);
+      var actions = document.createElement("div");
+      actions.className = "enum-actions";
+      var clear = document.createElement("button");
+      clear.type = "button";
+      clear.textContent = "清空";
+      var apply = document.createElement("button");
+      apply.type = "button";
+      function update() { apply.textContent = "应用 (" + selected.size + ")"; }
+      function draw(query) {
+        list.textContent = "";
+        choices.forEach(function (term) {
+          if (!selected.has(term) && !normalizeText(term).includes(query)) { return; }
+          var label = document.createElement("label");
+          var box = document.createElement("input");
+          box.type = "checkbox";
+          box.value = term;
+          box.checked = selected.has(term);
+          box.addEventListener("change", function () {
+            if (box.checked) { selected.add(term); } else { selected.delete(term); }
+            update();
+          });
+          label.appendChild(box);
+          label.appendChild(document.createTextNode(term));
+          list.appendChild(label);
+        });
+        if (!list.children.length) { list.textContent = "无匹配选项，可直接输入"; }
+        update();
+      }
+      clear.addEventListener("click", function () { selected.clear(); draw(""); });
+      apply.addEventListener("click", function () {
+        if (column !== getColumn()) { closeEnumPopup(); return; }
+        closeEnumPopup();
+        if (selected.size) { state.columnFilters[column] = {operator:"oneOf", values:Array.from(selected)}; }
+        else { delete state.columnFilters[column]; }
+        commit(column);
+      });
+      actions.appendChild(clear);
+      actions.appendChild(apply);
+      panel.appendChild(actions);
+      draw("");
+      document.body.appendChild(panel);
+      enumPopup = {input:input, panel:panel, column:column, draw:draw};
+      input.setAttribute("aria-expanded", "true");
+      positionEnumPopup();
+      if (selected.size && input.select) { input.select(); }
+    }
+    input.addEventListener("focus", open);
+    input.addEventListener("click", open);
+    input.addEventListener("input", function () {
+      if (enumPopup && enumPopup.input === input) { enumPopup.draw(normalizeText(input.value)); }
+    });
+    input.addEventListener("keydown", function (event) {
+      if (event.key === "Enter" && !event.isComposing) { closeEnumPopup(); }
+      if (event.key === "ArrowDown") {
+        open();
+        if (enumPopup) {
+          event.preventDefault();
+          enumPopup.panel.querySelector("input,button").focus();
+        }
+      }
+    });
+  }
+
   function isActiveColumnFilter(filter) {
     if (!filter) { return false; }
+    if (filter.operator === "oneOf") { return Array.isArray(filter.values) && filter.values.length > 0; }
     if (filter.operator === "present") { return true; }
     return filter.operator === "range" ? hasRangeBounds(filter) : filter.value !== "";
   }
@@ -3961,6 +4120,9 @@
     activeColumnFilterKeys.forEach(function (column) {
       var filter = state.columnFilters[column];
       rows = rows.filter(function (row) {
+        if (filter.operator === "oneOf") {
+          return enumTerms(row[column]).some(function (term) { return filter.values.includes(term); });
+        }
         if (filter.operator === "present") { return columnObservedTerms(row[column]).length > 0; }
         if (filter.operator === "range") {
           var observations = numericObservations(column, row[column]);
@@ -3981,6 +4143,7 @@
         if (filter.operator === "not_contains") {
           return text.indexOf(value) === -1;
         }
+        if (filter.operator === "equals") { return text === value; }
         if (number == null) {
           return false;
         }
@@ -3990,7 +4153,7 @@
         if (filter.operator === "lte") {
           return number <= Number(filter.value);
         }
-        return filter.operator === "equals" ? text === value : text.indexOf(value) !== -1;
+        return text.indexOf(value) !== -1;
       });
     });
 
@@ -4362,7 +4525,8 @@
     "整备质量(kg)": "整备\n质量(kg)",
     "官方指导价": "官方\n指导价",
     "百公里加速(s)": "百公里\n加速(s)",
-    "最小转弯半径": "最小\n转弯半径",
+    "最小转弯半径(m)": "最小转弯\n半径(m)",
+    "6万公里保养总成本预估(元)": "6万公里保养\n总成本预估(元)",
     "辅助驾驶芯片算力(TOPS)": "辅助驾驶芯片\n算力(TOPS)"
   };
 
@@ -4444,6 +4608,7 @@
   }
 
   function formatTableCellDisplayText(column, rawValue, row) {
+    if (measurementPatterns.has(column) && Array.isArray(rawValue)) { return rawValue.join(" | "); }
     var text = rawValue == null || rawValue === "" ? "-" : String(rawValue);
     if (TIRE_SPEC_COLUMNS.has(column)) { text = tireDisplayText(text); }
     if (column === "上市时间") { return text.split("|").join("\n"); }
@@ -4556,6 +4721,7 @@
   }
 
   function renderTableHead() {
+    closeEnumPopup();
     var visibleColumns = visibleResultColumns();
     var widthMap = computeTableColumnWidthMap(visibleColumns, state.lastRenderedTableRows || state.rows);
     els.tableHead.setAttribute("data-measured", "false");
@@ -4636,7 +4802,9 @@
           input.inputMode = "decimal";
           input.dataset.columnBound = side;
         }
-        input.value = rangeBoundText(side ? range[side] : filter && filter.value);
+        if (!numeric) { bindEnumInput(input, function () { return column; }, renderEverything); }
+        input.value = filter && filter.operator === "oneOf" && Array.isArray(filter.values)
+          ? filter.values.join("、") : rangeBoundText(side ? range[side] : filter && filter.value);
         input.placeholder = side ? (side === "min" ? "最小" : "最大") : (widthClass ? "筛选" : "筛选 " + column);
         input.setAttribute("aria-label", column + (side ? " " + input.placeholder : " 筛选"));
         inputs.push(input);
@@ -4872,6 +5040,7 @@
       if (minText && maxText) { return minText + " ≤ " + column + " ≤ " + maxText; }
       return column + (minText ? " ≥" + minText : "") + (maxText ? " ≤" + maxText : "");
     }
+    if (filter.operator === "oneOf") { return column + ": " + filter.values.join("、"); }
     if (filter.operator === "present") { return column + " · 有有效值"; }
     if (filter.operator === "contains") {
       return column + ": " + filter.value;
@@ -5986,6 +6155,13 @@
         delete restored[column];
         return;
       }
+      var filter = restored[column];
+      if (filter && measurementPatterns.has(standard) && filter.value != null) {
+        var number = measurementValue(standard, filter.value);
+        if (typeof number === "number") {
+          restored[column] = Object.assign({}, filter, {value: String(number)});
+        }
+      }
       if (standard === column) { return; }
       if (!Object.prototype.hasOwnProperty.call(restored, standard)) {
         restored[standard] = restored[column];
@@ -6699,7 +6875,24 @@
       renderResultsOnly();
     }
 
-    els.fieldSelect.addEventListener("change", renderFieldFilterInputs);
+    bindEnumInput(els.fieldValue, function () { return els.fieldSelect.value; }, finishFieldFilter);
+    els.fieldSelect.addEventListener("change", function () { closeEnumPopup(); renderFieldFilterInputs(); });
+    if (typeof document.addEventListener === "function") {
+      function dismissOutside(event) {
+        if (enumPopup && event.target !== enumPopup.input && !enumPopup.panel.contains(event.target)) {
+          closeEnumPopup();
+        }
+      }
+      document.addEventListener("pointerdown", dismissOutside, true);
+      document.addEventListener("focusin", dismissOutside);
+      document.addEventListener("keydown", function (event) {
+        if (enumPopup && event.key === "Escape") { closeEnumPopup(); }
+      });
+      document.addEventListener("scroll", function (event) {
+        if (enumPopup && !enumPopup.panel.contains(event.target)) { closeEnumPopup(); }
+      }, true);
+      if (typeof window.addEventListener === "function") { window.addEventListener("resize", positionEnumPopup); }
+    }
     if (els.fieldOperator) {
       els.fieldOperator.addEventListener("change", updateFieldValuePlaceholder);
     }
@@ -6924,6 +7117,7 @@
         }
       });
     }
+    enumCache.clear();
     state.numericColumns.clear();
     state.numericSteps.clear();
     state.expandedSeries.clear();
