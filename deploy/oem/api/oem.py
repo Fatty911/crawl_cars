@@ -162,7 +162,7 @@ def refresh(cache, now, fetch=download):
         except Exception as exc:
             status = str(exc) if re.fullmatch(r"http_\d{3}", str(exc)) else type(exc).__name__
             result["pending"][key] = status
-            if status in ("http_401", "http_403", "http_451"):
+            if status in ("http_401", "http_402", "http_403", "http_451"):
                 cache.set("oem-hold-" + key, True, {"ttl": 365 * DAY})
     cache.set(name, result, {"ttl": 2 * DAY})
     return result

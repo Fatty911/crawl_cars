@@ -56,3 +56,32 @@ def test_seed_and_schedule():
     assert {d["id"]: d["url"] for d in seed["documents"]} == oem.DOCUMENTS
     for doc in seed["documents"]:
         assert len(doc["sha256"]) == 64 and doc["rules"]
+
+
+def test_portable_issuer_keeps_denials_and_manifest(monkeypatch, tmp_path):
+    directory = Path(__file__).resolve().parents[1] / "deploy/oem"
+    monkeypatch.syspath_prepend(str(directory))
+    import publish
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/manifest.json").write_bytes(b"unchanged")
+    def fake(cache, now):
+        assert cache.get("oem-hold-tesla")
+        return {"version":1,"documents":[],"pending":{"tesla":"access_on_hold"}}
+    monkeypatch.setattr(publish,"refresh",fake)
+    publish.publish(tmp_path,{"pending":{"tesla":"http_402"}})
+    assert (tmp_path / "data/manifest.json").read_bytes()==b"unchanged"
+    assert json.loads((tmp_path / "oem-verified.json").read_bytes())["pending"]["tesla"]=="access_on_hold"
+    with pytest.raises(ValueError):
+        publish.publish(tmp_path,{"pending":{"tesla":"access_on_hold"}})
+
+
+def test_pages_worker_only_handles_verification(tmp_path):
+    from scripts.prepare_cloudflare_payload import install_manufacturer_worker
+    seed = Path(__file__).resolve().parents[1] / "docs/oem-snapshot.json"
+    (tmp_path / seed.name).write_bytes(seed.read_bytes())
+    install_manufacturer_worker(tmp_path)
+    assert json.loads((tmp_path / "_routes.json").read_bytes()) == {
+        "version":1,"include":["/api/oem"],"exclude":[]}
+    assert "__REVIEWED_DOCUMENTS__" not in (tmp_path / "_worker.js").read_text(encoding="utf-8")
+    with pytest.raises(ValueError):
+        install_manufacturer_worker(tmp_path)

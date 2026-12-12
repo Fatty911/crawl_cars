@@ -212,6 +212,24 @@ def prepare_payload(source, output, max_bytes=DEFAULT_MAX_BYTES):
     return manifest
 
 
+def install_manufacturer_worker(output, repo=Path(__file__).resolve().parents[1]):
+    """Only reviewed repo files may supply executable code or evidence URLs."""
+    source = repo / "deploy/oem/cloudflare.mjs"
+    seed = repo / "docs/oem-snapshot.json"
+    if any((output / name).exists() for name in ("_worker.js", "_routes.json")):
+        raise ValueError("unexpected worker in archive")
+    if (output / "oem-snapshot.json").read_bytes() != seed.read_bytes():
+        raise ValueError("Cloudflare verification seed differs from reviewed snapshot")
+    docs = json.loads(seed.read_bytes())["documents"]
+    code = source.read_text(encoding="utf-8")
+    if code.count("__REVIEWED_DOCUMENTS__") != 1:
+        raise ValueError("bad Cloudflare worker template")
+    (output / "_worker.js").write_text(code.replace("__REVIEWED_DOCUMENTS__", json.dumps(docs)), encoding="utf-8")
+    (output / "_routes.json").write_text(json.dumps({
+        "version": 1, "include": ["/api/oem"], "exclude": []
+    }), encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=Path("site"))
@@ -220,6 +238,8 @@ def main():
     args = parser.parse_args()
     try:
         manifest = prepare_payload(args.input, args.output, args.max_bytes)
+        if (args.input / "oem-snapshot.json").is_file():
+            install_manufacturer_worker(args.output)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.exit(1, f"Cloudflare payload preparation failed: {exc}\n")
     print(json.dumps({"output": str(args.output), "rowCount": manifest["rowCount"],

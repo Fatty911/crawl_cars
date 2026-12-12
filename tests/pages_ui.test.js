@@ -405,7 +405,7 @@ function loadAppForTest(Clock = Date) {
     `window.CARS_TEST_HOOKS = {
       skuProviderConflict: skuProviderConflict,
       atomicSources: typeof atomicSources === "function" ? atomicSources : undefined,
-      fieldNotes: row => row[AUDIT].notes, flagged,
+      fieldNotes: row => row[AUDIT].notes, flagged, combineMakerFeeds,
       getFilteredRows: getFilteredRows,
       keepListingMonth, beijingMonth, refreshListingMonth, shortRangeBev,
       groupRowsBySeries: groupRowsBySeries,
@@ -5430,4 +5430,29 @@ test("manufacturer resolution requires fresh, unique, scope-bound evidence and r
   h.state.makerFeed={...feed,documents:feed.documents.map(d=>({...d,url:"https://example.org/"}))};
   h.initializeRows([star]);
   assert.equal(h.fieldNotes(h.state.rows[0]).get("电池类型").official,undefined);
+});
+
+test("manufacturer feeds survive individual outages and never majority-vote contradictory sources", () => {
+  const {hooks:h}=loadAppForTest();
+  const seed=JSON.parse(fs.readFileSync(path.join(__dirname, "../docs/oem-snapshot.json"),"utf8"));
+  const now=seed.checked;
+  const part=(name, docs, delta=0)=>({name,data:{...seed,documents:docs,checked:now+delta}});
+  for (const name of ["GitHub","Cloudflare","Vercel","本地快照"]) {
+    const result=h.combineMakerFeeds([part(name,seed.documents)],now);
+    assert.equal(result.documents.length,5);
+    assert.ok(result.documents.every(d=>d.provider===name));
+  }
+  const first=seed.documents[0], alternative=JSON.parse(JSON.stringify(first));
+  alternative.rules[0].values["轴距(mm)"]="2900";
+  const a=part("GitHub",[first]), b=part("Cloudflare",seed.documents), c=part("Vercel",[alternative]);
+  const disputed=h.combineMakerFeeds([a,b,c],now);
+  assert.equal(disputed.documents.length,4);
+  assert.equal(disputed.disputed[0],first.id);
+  const mixed=h.combineMakerFeeds([a,part("Vercel",seed.documents.slice(1),-1)],now);
+  assert.equal(mixed.documents.length,5);
+  assert.equal(mixed.checked,now-1);
+  assert.equal(h.combineMakerFeeds([part("GitHub",seed.documents,-8*86400)],now).documents.length,0);
+  const drift=part("Cloudflare",[]);
+  drift.data.pending={[first.id]:"document_changed"};
+  assert.equal(h.combineMakerFeeds([drift,part("本地快照",[first],-300)],now).documents.length,0);
 });
