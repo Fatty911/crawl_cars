@@ -564,6 +564,14 @@
     "前轮胎规格|后轮胎规格|前制动器类型|后制动器类型|轮圈材质|方向盘材质|座椅材质|备胎|扬声器数量|中控屏幕尺寸|中控屏幕分辨率|中控屏幕材质|中控下屏幕尺寸|中控下屏幕分辨率|中控下屏幕材质|仪表屏幕材质|近光灯|远光灯|天窗类型|座椅布局|音响品牌|语音助手唤醒词|辅助驾驶系统|辅助驾驶级别|辅助驾驶芯片|辅助驾驶芯片算力(TOPS)|激光雷达品牌|激光雷达型号|激光雷达数量|功放最大输出功率(W)|车机系统存储(GB)|车机系统内存(GB)|副驾屏幕尺寸(英寸)|行车电脑显示屏|内后视镜功能|换挡形式|驾驶辅助级别|驾驶辅助影像|巡航系统|感应雨刷功能|胎压监测系统|车内氛围灯|行李舱电源接口|VTOL最大对外放电功率|最大快充功率(kw)|后排座椅放倒".split("|")
   );
 
+  var DRIVING_ASSIST_TOPS_COLUMN = "辅助驾驶芯片算力(TOPS)";
+  var PAIRED_DRIVING_ASSIST_TOPS = /^(标配|选配)\s+(.+?)\s+·\s+(\d+(?:\.\d+)?)\s*TOPS$/i;
+  // The platform configuration table lists H7 as optional on these two Galaxy TT trims.
+  // The model launch specifications pair H5/J6M with 128 TOPS and H7/Thor-U with 700 TOPS.
+  // https://car.autohome.com.cn/config/spec/77841.html
+  // https://www.autohome.com.cn/news/202609/1317101.html
+  var GALAXY_TT_H7_OPTION_IDS = new Set(["77777", "79173"]);
+
   function canonicalGeneralSegment(column, body) {
     var text = String(body == null ? "" : body).trim();
     if (!text) { return ""; }
@@ -574,7 +582,9 @@
       var levelMatch = /^L(\d)\s*(?:级)?$/i.exec(text);
       if (levelMatch) { return "L" + levelMatch[1]; }
     }
-    if (column === "辅助驾驶芯片算力(TOPS)") {
+    if (column === DRIVING_ASSIST_TOPS_COLUMN) {
+      if (PAIRED_DRIVING_ASSIST_TOPS.test(text)) { return text; }
+      if (STANDARD_POSITIVE_TOKEN.test(text) || text === "○") { return "待查"; }
       var normalizedTops = text.replace(/(\d+(?:\.\d+)?)\s*TOPS\b/gi, function (_m, num) {
         return canonicalDecimal(num);
       }).trim();
@@ -1809,6 +1819,27 @@
       // Invalid historical metadata is not evidence for hiding any column.
       return {};
     }
+  }
+
+  function applyVerifiedDrivingAssistPairs(row) {
+    if (row["品牌"] !== "吉利银河" || row["车系"] !== "银河TT" || String(row["年款"]) !== "2026") { return row; }
+    var links = row[SKU_SOURCE_LINKS] || skuSourceLinks(row);
+    if (!links.some(function (link) {
+      return link.source === "汽车之家" && GALAXY_TT_H7_OPTION_IDS.has(link.id);
+    })) { return row; }
+
+    var chips = String(row["辅助驾驶芯片"] || "");
+    var packages = Object.values(readOptionPackages(row["选装包列表"]));
+    var hasH7Option = packages.some(function (item) {
+      return item && /^(?:选配|选装)$/.test(item["状态"]) && /千里浩瀚[^，、；;]*H7\b/i.test(item["描述"]);
+    });
+    if (!/\bJ6M\b/i.test(chips) || !/\bThor[-\s]?U\b/i.test(chips) || !hasH7Option) { return row; }
+    var observed = numericObservations(DRIVING_ASSIST_TOPS_COLUMN, row[DRIVING_ASSIST_TOPS_COLUMN])
+      .concat(numericObservations(DRIVING_ASSIST_TOPS_COLUMN, row["芯片总算力"]));
+    if (observed.some(function (number) { return number !== 128 && number !== 700; })) { return row; }
+
+    row[DRIVING_ASSIST_TOPS_COLUMN] = "标配 地平线 J6M · 128 TOPS|选配 英伟达 Drive Thor-U · 700 TOPS";
+    return row;
   }
 
   function optionContentNames(value, names) {
@@ -3133,6 +3164,14 @@
       return !/^(?:-|—|暂无报价|未提供|待查|待公布|未知)$/.test(part);
     });
     if (!parts.length) { return []; }
+    if (column === DRIVING_ASSIST_TOPS_COLUMN) {
+      // Chip model numbers, option markers and unbound text cannot establish a TOPS reading.
+      return parts.map(function (part) {
+        var pair = PAIRED_DRIVING_ASSIST_TOPS.exec(part);
+        var scalar = /^(\d+(?:\.\d+)?)\s*(?:TOPS)?$/i.exec(part);
+        return pair ? Number(pair[3]) : scalar ? Number(scalar[1]) : NaN;
+      }).filter(Number.isFinite);
+    }
     if (column === "官方指导价") {
       var prices = parts.map(priceSegment);
       return prices.every(function (price) { return price !== null && Number(price) > 0; }) ? prices.map(Number) : null;
@@ -3160,7 +3199,7 @@
       var defined = (state.config.conditions || []).some(function (condition) {
         return condition.type === "range" && condition.field === column;
       });
-      if (defined || isSensorCountColumn(column)) {
+      if (defined || isSensorCountColumn(column) || column === DRIVING_ASSIST_TOPS_COLUMN) {
         state.numericColumns.set(column, true);
         return true;
       }
@@ -3229,6 +3268,28 @@
     if (filter.operator === "gte") { return { min: filter.value }; }
     if (filter.operator === "lte") { return { max: filter.value }; }
     return { min: filter.value, max: filter.value };
+  }
+
+  function hasStandardCityNavigation(row, condition) {
+    var values = condition.cityNavigationValues || [];
+    var city = typedEquipmentFieldEvidence(row, condition.fields || [], values, true);
+    if (city.negative) { return false; }
+    var genericFields = condition.genericFields || [];
+    var roadField = "辅助驾驶路段";
+    var roadRow = Object.prototype.hasOwnProperty.call(row, roadField) ? row
+      : (row.__roadSegmentEvidence !== undefined ? { "辅助驾驶路段": row.__roadSegmentEvidence } : row);
+    var road = typedEquipmentFieldEvidence(roadRow, genericFields.filter(function (field) {
+      return field === roadField;
+    }), values, false, true);
+    if (road.negative) { return false; }
+    if (city.positive) { return true; }
+    var navValues = values.filter(function (item) {
+      return item !== "城市路段" && item !== "城区路段";
+    });
+    var navigation = typedEquipmentFieldEvidence(row, genericFields.filter(function (field) {
+      return field !== roadField;
+    }), navValues, false);
+    return (navigation.positive || road.positive) && !navigation.negative;
   }
 
   function conditionMatches(row, condition) {
@@ -3309,25 +3370,7 @@
         return appStart.positive && !appStart.negative;
       }
       if (condition.id === "city_navigation") {
-        var city = typedEquipmentFieldEvidence(row, condition.fields || [], condition.cityNavigationValues || [], true);
-        if (city.negative) { return false; }
-        var genericFields = condition.genericFields || [];
-        var values = condition.cityNavigationValues || [];
-        var roadField = "辅助驾驶路段";
-        var roadRow = Object.prototype.hasOwnProperty.call(row, roadField) ? row
-          : (row.__roadSegmentEvidence !== undefined ? { "辅助驾驶路段": row.__roadSegmentEvidence } : row);
-        var road = typedEquipmentFieldEvidence(roadRow, genericFields.filter(function (field) {
-          return field === roadField;
-        }), values, false, true);
-        if (road.negative) { return false; }
-        if (city.positive) { return true; }
-        var navValues = values.filter(function (item) {
-          return item !== "城市路段" && item !== "城区路段";
-        });
-        var navigation = typedEquipmentFieldEvidence(row, genericFields.filter(function (field) {
-          return field !== roadField;
-        }), navValues, false);
-        return (navigation.positive || road.positive) && !navigation.negative;
+        return hasStandardCityNavigation(row, condition);
       }
       if (condition.id === "sentry_mode") {
         var sentry = strictEquipmentFieldEvidence(row, condition.fields || [], {});
@@ -3742,7 +3785,13 @@
       rows = rows.filter(function (row) {
         if (filter.operator === "present") { return columnObservedTerms(row[column]).length > 0; }
         if (filter.operator === "range") {
-          return withinNumericBounds(numericObservations(column, row[column]), filter);
+          var observations = numericObservations(column, row[column]);
+          if (column === DRIVING_ASSIST_TOPS_COLUMN && splitDisplaySegments(row[column]).every(function (part) {
+            return PAIRED_DRIVING_ASSIST_TOPS.test(part);
+          })) {
+            return observations.some(function (number) { return withinNumericBounds([number], filter); });
+          }
+          return withinNumericBounds(observations, filter);
         }
         var rawCellText = column === "车型名称" ? formatTableModelDisplayName(row, visibleColsForFilter) : row[column];
         var text = normalizeText(rawCellText);
@@ -4153,6 +4202,9 @@
 
   function formatTableCellDisplayText(column, rawValue) {
     var text = rawValue == null || rawValue === "" ? "-" : String(rawValue);
+    if (column === DRIVING_ASSIST_TOPS_COLUMN && PAIRED_DRIVING_ASSIST_TOPS.test(splitDisplaySegments(text)[0])) {
+      return splitDisplaySegments(text).join("\n");
+    }
     if (TIRE_SPEC_COLUMNS.has(column) && text !== "-" && /(?:\||\s+\/\s+|／)/.test(text)) {
       var seen = [];
       text.split(/\s*\|\s*|\s+\/\s+|\s*／\s*/).forEach(function (part) {
@@ -4441,7 +4493,7 @@
           var text = column === "车型名称"
             ? formatTableModelDisplayName(row, visibleColumns)
             : formatTableCellDisplayText(column, row[column]);
-          if (TIRE_SPEC_COLUMNS.has(column) && String(text).indexOf("\n") !== -1) {
+          if ((TIRE_SPEC_COLUMNS.has(column) || column === DRIVING_ASSIST_TOPS_COLUMN) && String(text).indexOf("\n") !== -1) {
             classes.push("col-multiline-cell");
           }
           if (classes.length) { td.className = classes.join(" "); }
@@ -6607,6 +6659,18 @@
     state.rows = withDerivedDimensions(displayRows);
     state.rows = normalizeRowColumns(state.rows);
     state.rows = normalizeDisplayValues(state.rows);
+    state.rows = state.rows.map(applyVerifiedDrivingAssistPairs);
+    var cityCondition = (state.config.conditions || []).find(function (condition) {
+      return condition.id === "city_navigation";
+    });
+    if (cityCondition) {
+      state.rows.forEach(function (row) {
+        var displayed = String(row["NOA城市领航"] || "").trim();
+        if ((!displayed || isMissingColumnObservation(displayed)) && hasStandardCityNavigation(row, cityCondition)) {
+          row["NOA城市领航"] = "●";
+        }
+      });
+    }
     state.numericColumns.clear();
     state.numericSteps.clear();
     state.expandedSeries.clear();
