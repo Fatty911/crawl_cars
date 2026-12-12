@@ -80,6 +80,28 @@ def test_series_fallback_keeps_the_published_provider_name_and_id_together():
     assert MD.merge_single_row(dict(home, 车系ID="-"), peer)["车系ID"] == peer["车系ID"]
 
 
+def test_partial_pair_reuses_unique_dongchedi_identity_and_is_repeatable():
+    base = _row(数据来源="仅懂车帝", 车系ID="4363", 车型名称="长续航后轮驱动版", 懂车帝车型ID="263433")
+    pair = dict(base, 数据来源="汽车之家+懂车帝(车系级)", 车型名称="测试S 2026款 长续航后轮驱动版",
+                车系ID="5769", 车款ID="79401", 车款ID_汽车之家="79401")
+    result, stats = PB.preserve_partial_rows([base], [pair])
+    assert stats["candidate_added"] == 0
+    assert PB.identity_key(result[0]) == PB.identity_key(base)
+    assert result[0]["车款ID_汽车之家"] == "79401"
+    assert PB.preserve_partial_rows(result, [pair])[0] == result
+    for mismatch in (dict(pair, 年款="2027"), dict(pair, 官方指导价="11万"),
+                     dict(pair, 懂车帝车型ID="12345"), dict(pair, 车型名称="测试S 2026款 四驱版")):
+        assert PB.preserve_partial_rows([base], [mismatch])[1]["candidate_added"] == 1
+
+
+def test_mixed_catalogue_preserves_explicit_ev_name_only_for_matching_powertrain():
+    base = _row(数据来源="仅汽车之家", 车系="测试EV", 车型名称="测试 EV 2026款 540版",
+                车系ID="7982", 车款ID="77372", 车款ID_汽车之家="77372", 能源类型="纯电动")
+    fresh = dict(base, 车系="测试 DM-i", 车系ID="7807", 车型名称="测试 EV 2026款 EV 540版")
+    assert PB.preserve_partial_rows([base], [fresh])[1]["candidate_added"] == 0
+    assert PB.preserve_partial_rows([base], [dict(fresh, 能源类型="插电混动")])[1]["candidate_added"] == 1
+
+
 def test_baseline_dirty_value_is_refolded_not_carried_through():
     """baseline 里的叠前缀/重复段必须被重折成"每源一段"，不许原样搬进发布面。"""
     dirty = "汽车之家:电动调节 / 电动折叠|懂车帝:电动调节|电动折叠|汽车之家:电动调节 / 电动折叠"
