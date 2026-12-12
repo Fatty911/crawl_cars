@@ -289,6 +289,9 @@ def validate_plan(path, repo=ROOT):
     schedule = plan.get("schedule")
     if schedule is not None:
         validate_schedule(schedule)
+        if schedule.get("daily_gap") and (mode != "aws-production" or len(targets) < 2
+                or not all(entry.get("priority") and entry.get("row_limit", 30) for entry in targets.values())):
+            raise PipelineError("daily gap requires capped multi-source production catalogs")
     fingerprint = {"plan_sha256": digest(Path(path)), "sources": files,
                    "source_manifest_sha256": reference["sha256"],
                    "targets": {key: (value["priority"]["catalog_sha256"] if value.get("priority") is not None else value["sha256"])
@@ -453,10 +456,15 @@ def validate_schedule(schedule):
     allowed = {
         "cadence", "timezone_offset_hours", "window_start", "window_end",
         "start_days", "jitter_day_max", "start_time", "start_jitter_minutes",
-        "backfill_until", "backfill_cooldown_minutes",
+        "backfill_until", "backfill_cooldown_minutes", "daily_gap",
     }
     if not isinstance(schedule, dict) or not schedule.keys() <= allowed or schedule.get("cadence") != "semi_monthly":
         raise PipelineError("invalid crawl schedule configuration")
+    if type(schedule.get("daily_gap", False)) is not bool:
+        raise PipelineError("daily_gap must be boolean")
+    if schedule.get("daily_gap") and (schedule.get("timezone_offset_hours", 8) != 8
+                                      or schedule.get("backfill_until") is not None):
+        raise PipelineError("daily gap requires Beijing time and replaces legacy backfill")
     offset = schedule.get("timezone_offset_hours", 8)
     if type(offset) is not int or not -12 <= offset <= 14:
         raise PipelineError("invalid schedule timezone offset")
@@ -537,6 +545,34 @@ def _ensure_cycle_start(directory, schedule, ctx):
     record[ctx["cycle"]] = start_dt.isoformat()
     atomic_json(schedule_path, record)
     return start_dt
+
+
+def maintenance_only(stats):
+    return bool(stats and stats["prior_rows"] and stats["hot"] >= 10
+                and stats["covered"] * 5 >= stats["hot"] * 4)
+
+
+def daily_task(directory, schedule, ctx, prior):
+    """Two independent cursors; the original pipeline lock still serializes all work."""
+    path = directory / "daily-tasks.json"
+    ledger = private_json(path) if path.exists() else {}
+    if ledger.get("period") != ctx["period"]:
+        ledger = {"period": ctx["period"], "rows": 0, "increment": ledger.get("increment")}
+    if prior.get("complete") and prior.get("tag") != ledger.get("last_tag"):
+        if str(prior.get("cycle", "")).startswith("BF-"):
+            if prior["period"] == ctx["period"]:
+                ledger["rows"] += sum(asset["rows"] for asset in prior["sources"].values())
+        elif not prior.get("quarantined"):
+            ledger["increment"] = prior["cycle"]
+        ledger["last_tag"] = prior["tag"]
+        atomic_json(path, ledger)
+    if ledger.get("increment") != ctx["cycle"]:
+        start = _ensure_cycle_start(directory, schedule, ctx)
+        if ctx["now_local"] >= start:
+            return "increment", ledger["rows"]
+    if not 10 <= ctx["now_local"].hour < 20 or ledger["rows"] >= 2500:
+        return "idle", ledger["rows"]
+    return "gap", ledger["rows"]
 
 
 def _ensure_backfill_cooldown_and_cycle(directory, schedule, ctx, prior_state):
@@ -1063,9 +1099,10 @@ def refresh_priority_rankings(plan, directory, period, repo):
         print("Autohome ranking refresh failed; keep any verified saved signals", file=sys.stderr)
 
 
-def plan_run_targets(plan, period, history):
+def plan_run_targets(plan, period, history, *, gap_stats=None):
     observed_on = datetime.strptime(period, "%Y%m%d").date()
     selected = {}
+    catalogs = {}
     for source, entry in plan["targets"].items():
         rank_plan = entry.get("priority")
         if rank_plan is None:
@@ -1086,8 +1123,16 @@ def plan_run_targets(plan, period, history):
             seen = accepted.get(series_id)
             if seen:
                 item["last_success"] = max(seen, item.get("last_success") or "")
+        catalogs[source] = catalog
+    orders = {}
+    if gap_stats is not None:
+        orders, hot, covered = priority.gap_catalogs(catalogs, observed_on, history)
+        gap_stats.update(hot=hot, covered=covered)
+    for source, catalog in catalogs.items():
+        entry = plan["targets"][source]
         max_budget = 30 if plan.get("mode", "debug") == "debug" else 120
-        targets, decision = priority.plan(catalog, observed_on, entry.get("row_limit", 30), max_budget=max_budget)
+        targets, decision = priority.plan(catalog, observed_on, entry.get("row_limit", 30),
+                                          max_budget=max_budget, gap_order=orders.get(source))
         if not targets:
             continue
         # The payload string preserves Yiche's queue order when the journal sorts its keys.
@@ -1208,7 +1253,8 @@ def _quarantine_batch_and_schedule(state, directory, history_path, history, sche
     state["complete"] = True
     atomic_json(directory / "state.json", state)
     atomic_json(directory / (state["tag"] + ".quarantined.json"), state)
-    finalize_priority_history(state, directory, history_path, history)
+    if not schedule.get("daily_gap"):
+        finalize_priority_history(state, directory, history_path, history)
     cooldown_mins = schedule.get("backfill_cooldown_minutes", 45)
     next_at = ctx["now_local"] + timedelta(minutes=cooldown_mins)
     record["consecutive_quarantines"] = consecutive + 1
@@ -1301,9 +1347,22 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
         cycle = ctx["cycle"] if ctx is not None else None
         history_path = directory / "priority-history.json"
         history = private_json(history_path) if history_path.exists() else {}
-        if state.get("complete"):
+        if state.get("complete") and not state.get("quarantined"):
             history = finalize_priority_history(state, directory, history_path, history)
         backfill_active = bool(ctx is not None and ctx["backfill_active"])
+        daily = bool(schedule and schedule.get("daily_gap"))
+        gap_stats = None
+        if daily:
+            if "tag" not in state or state.get("complete"):
+                task, count = daily_task(directory, schedule, ctx, state)
+                if task == "idle":
+                    return {"status": "DAILY_GAP_IDLE", "period": today, "rows": count}
+                backfill_active = task == "gap"
+                if backfill_active:
+                    gap_stats = {"prior_rows": count}
+            else:
+                backfill_active = str(state.get("cycle", "")).startswith("BF-")
+            ctx["backfill_active"] = backfill_active
         already_done = (not backfill_active and state.get("complete") and (state.get("cycle") == cycle if cycle is not None else state.get("period") == today))
         if already_done:
             atomic_json(directory / "cursor.json", {"tag": state["tag"], "run_id": state["dispatch"]["run_id"],
@@ -1330,11 +1389,17 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
             if state.get("complete") and not state.get("quarantined"):
                 atomic_json(directory / (state["tag"] + ".receipt.json"), state)
             refresh_priority_rankings(plan, directory, today, repo)
-            targets = plan_run_targets(plan, today, history)
+            targets = plan_run_targets(plan, today, history, gap_stats=gap_stats)
+            if maintenance_only(gap_stats):
+                # Once 80% of ranked shared series have recent observations from
+                # two sources, limit catch-up to a single batch each day.
+                return {"status": "DAILY_GAP_MAINTENANCE", **gap_stats}
             if not targets:
                 return {"status": "NO_DUE_TARGETS", "period": today}
             state = {"fingerprint": fingerprint, "period": today, "targets": targets,
                      "tag": "aws-raw-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"), "sources": {}, "mirrors": {}}
+            if gap_stats is not None:
+                state["daily_gap"] = gap_stats
             if cycle is not None:
                 state["cycle"] = cycle
         raw.validate_identity(state["tag"], plan["producer_commit"])
