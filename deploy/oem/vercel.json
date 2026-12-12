@@ -1,0 +1,13 @@
+{
+  "crons": [
+    {
+      "path": "/api/oem",
+      "schedule": "35 3 * * *"
+    }
+  ],
+  "functions": {
+    "api/oem.py": {
+      "maxDuration": 90
+    }
+  }
+}
