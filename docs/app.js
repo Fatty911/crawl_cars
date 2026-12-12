@@ -842,6 +842,8 @@
     return local.getUTCFullYear() * 12 + local.getUTCMonth();
   }
 
+  var LISTING_WINDOW_YEARS = 3;
+
   function keepListingMonth(row, current) {
     // Earliest valid launch of this SKU, independent of provider ordering.
     var first = Infinity;
@@ -850,10 +852,10 @@
     while ((match = dates.exec(text))) {
       first = Math.min(first, Number(match[1]) * 12 + Number(match[2]) - 1);
     }
-    if (first !== Infinity) { return first > current - 60 && first <= current; }
+    if (first !== Infinity) { return first > current - LISTING_WINDOW_YEARS * 12 && first <= current; }
     // Older archives without a month retain their previous year-only fallback.
     var year = modelYear(row);
-    return year ? Number(year) >= Math.floor(current / 12) - 4 : rowAllowsMissingYear(row);
+    return year ? Number(year) >= Math.floor(current / 12) - (LISTING_WINDOW_YEARS - 1) : rowAllowsMissingYear(row);
   }
 
   function shortRangeBev(row) {

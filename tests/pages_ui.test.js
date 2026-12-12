@@ -1086,7 +1086,7 @@ function row(source, year, name) {
   };
 }
 
-test("Pages only uses the deduplicated 2022+ display set for source coverage and totals", () => {
+test("Pages only uses the deduplicated three-year display set for source coverage and totals", () => {
   const { elements, hooks } = loadAppForTest();
 
   assert.equal(typeof hooks.atomicSources, "function");
@@ -1101,9 +1101,9 @@ test("Pages only uses the deduplicated 2022+ display set for source coverage and
   );
 
   hooks.initializeRows([
-    row("仅懂车帝", 2021, "旧款"),
-    row("汽车之家+懂车帝+易车(车系级)", 2022, "双源款"),
-    row("仅懂车帝", 2023, "懂车帝款"),
+    row("仅懂车帝", 2023, "旧款"),
+    row("汽车之家+懂车帝+易车(车系级)", 2024, "双源款"),
+    row("仅懂车帝", 2025, "懂车帝款"),
     row("合作数据源+易车", 2024, "未知来源合并款"),
     row("仅懂车帝", 2024, "未知来源合并款"),
     { "数据来源": "仅易车", "品牌": "测试品牌", "车系": "测试车系", "车型名称": "易车无年款款" },
@@ -1369,7 +1369,7 @@ test("live Pages data satisfies the acceptance invariants (not a frozen snapshot
   const visible = Number(String(elements.get("visibleCount").textContent).replace(/\D/g, ""));
   const total = Number(String(elements.get("totalCount").textContent).replace(/\D/g, ""));
   // 展示层的契约不是"总数==输入行数"：`initializeRows` 会先 `mergeVerifiedRows`（跨源同一条目的合并）
-  // 再按 `keepListingMonth` 收窄年份（近五年口径）。我第一版就是断在"总数==输入行数"上，
+  // 再按 `keepListingMonth` 收窄年份（近三年口径）。我第一版就是断在"总数==输入行数"上，
   // 红了之后去读 `docs/app.js:2540-2545` 才发现是**我的判据自造契约**，不是应用丢行。
   assert.ok(total > 0 && visible >= 0 && visible <= total,
     `可见 ${visible} / 总 ${total} 不自洽`);
@@ -2339,11 +2339,13 @@ test("Beijing launch month rolls across December, independent of model year and 
   const dec = hooks.beijingMonth(new Date("2026-12-31T15:59:59Z"));
   const jan = hooks.beijingMonth(new Date("2026-12-31T16:00:00Z"));
   assert.equal(jan, dec + 1);
-  const car = { "年款": "2026", "上市时间": "汽车之家:2022-01-31|易车:2022.02" };
+  assert.equal(hooks.keepListingMonth({ 年款: "2026", 上市时间: "2023-12-31" }, dec), false);
+  assert.equal(hooks.keepListingMonth({ 年款: "2023", 上市时间: "2024-01-01" }, dec), true);
+  const car = { "年款": "2026", "上市时间": "汽车之家:2024-01-31|易车:2024.02" };
   assert.ok(hooks.keepListingMonth(car, dec));
   assert.ok(!hooks.keepListingMonth(car, jan));
-  assert.ok(!hooks.keepListingMonth({ ...car, 上市时间: "易车:2022.02|汽车之家:2022-01-31" }, jan));
-  assert.ok(hooks.keepListingMonth({ 年款: "2020", 上市时间: "2022年2月" }, jan));
+  assert.ok(!hooks.keepListingMonth({ ...car, 上市时间: "易车:2024.02|汽车之家:2024-01-31" }, jan));
+  assert.ok(hooks.keepListingMonth({ 年款: "2020", 上市时间: "2024年2月" }, jan));
   assert.ok(!hooks.keepListingMonth({ ...car, 上市时间: "2027/02" }, jan));
 });
 
@@ -2353,17 +2355,17 @@ test("an open table refreshes at the Beijing month boundary without clearing use
     constructor(...args) { super(...(args.length ? args : [time])); }
   }
   const { hooks } = loadAppForTest(Clock);
-  const raw = ["2022-01", "2022-02", "2027-01"].map(month =>
+  const raw = ["2024-01", "2024-02", "2027-01"].map(month =>
     ({ ...row("易车", 2026, "车 " + month), 上市时间: month }));
   hooks.state.publishedRawRows = raw;
   hooks.state.manifest = {files: {}};
   hooks.initializeRows(raw);
   hooks.state.mode = "table";
   hooks.state.search = "车";
-  assert.deepEqual(Array.from(hooks.state.rows, r => r.上市时间), ["2022-01", "2022-02"]);
+  assert.deepEqual(Array.from(hooks.state.rows, r => r.上市时间), ["2024-01", "2024-02"]);
   time = "2026-12-31T16:00:00Z";
   hooks.refreshListingMonth();
-  assert.deepEqual(Array.from(hooks.state.rows, r => r.上市时间), ["2022-02", "2027-01"]);
+  assert.deepEqual(Array.from(hooks.state.rows, r => r.上市时间), ["2024-02", "2027-01"]);
   assert.equal(hooks.state.mode, "table");
   assert.equal(hooks.state.search, "车");
 });
@@ -2390,7 +2392,7 @@ test("short BEVs never enter either mode, regardless of sale scope or clearing f
 test("missing listing month retains the rolling year fallback", () => {
   const {hooks}=loadAppForTest();
   const year=new Date().getFullYear();
-  hooks.initializeRows([row("汽车之家",year-5,"更早"),row("汽车之家",year-4,"下界"),row("汽车之家",year,"当年")]);
+  hooks.initializeRows([row("汽车之家",year-3,"更早"),row("汽车之家",year-2,"下界"),row("汽车之家",year,"当年")]);
   assert.equal(hooks.state.rows.length,2);
   assert.ok(!hooks.state.rows.some(r=>r["车型名称"]==="更早"));
 });
