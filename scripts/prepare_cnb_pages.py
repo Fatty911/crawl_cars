@@ -1,6 +1,5 @@
 """Deploy the verified CNB archive without rebuilding or rewriting its payload."""
 import argparse
-import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import shutil
@@ -10,6 +9,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+
+try:
+    from cars_data_core import stream_digest
+except ModuleNotFoundError:
+    from scripts.cars_data_core import stream_digest
 
 
 FRONTEND_FILTER_CONFIG = "frontend-filter-conditions.json"
@@ -90,13 +94,8 @@ def manifest_assets(files):
 
 
 def asset_digest(path):
-    digest = hashlib.sha256()
-    size = 0
     with path.open("rb") as source:
-        while block := source.read(1024 * 1024):
-            digest.update(block)
-            size += len(block)
-    return digest.hexdigest(), size
+        return stream_digest(source)
 
 
 def checked_assets(site, manifest):
@@ -210,13 +209,9 @@ def verify(site, page_url, attempts=30, interval=10, verify_data=False, *, verif
                         asset_url + "?" + urllib.parse.urlencode({"cnb_verify": time.time_ns()}),
                         headers={"User-Agent": "Mozilla/5.0 CNB-Pages-Verification", "Cache-Control": "no-cache"},
                     )
-                    actual_hash = hashlib.sha256()
-                    actual_size = 0
                     with urllib.request.urlopen(asset_request, timeout=30) as response:
-                        while block := response.read(1024 * 1024):
-                            actual_hash.update(block)
-                            actual_size += len(block)
-                    if actual_size != size or actual_hash.hexdigest() != digest:
+                        actual_hash, actual_size = stream_digest(response)
+                    if actual_size != size or actual_hash != digest:
                         raise ValueError(f"deployed asset mismatch: {reference}")
                     print(f"verified deployed asset: {reference} sha256={digest} bytes={size}")
                 if assets:

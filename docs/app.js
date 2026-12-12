@@ -1,6 +1,53 @@
 (function () {
   "use strict";
 
+// BEGIN cars-data-core (generated)
+// The release tool embeds this block in each site's existing JavaScript bundle.
+const CarsCore = (() => {
+  function groupEvidence(facts, keyOf, scopeOf) {
+    const groups = new Map();
+    const byScope = new Map();
+    for (const fact of facts) {
+      const key = keyOf(fact);
+      const scope = scopeOf(fact);
+      if (!byScope.has(scope)) byScope.set(scope, new Set());
+      byScope.get(scope).add(key);
+      if (!groups.has(key)) groups.set(key, new Set());
+      groups.get(key).add(fact.source);
+    }
+    return { groups, byScope };
+  }
+
+  function hasConflict(byScope) {
+    return Array.from(byScope.values()).some(values => values.size > 1);
+  }
+
+  function withinBounds(values, lower, upper) {
+    const min = String(lower ?? '').trim();
+    const max = String(upper ?? '').trim();
+    return Boolean(values && values.length && values.every(value =>
+      (!min || value >= Number(min)) && (!max || value <= Number(max))));
+  }
+
+  function sortRows(rows, levels, sourceCount, compare, sourceField) {
+    const bySource = levels.find(level => level.field === sourceField);
+    return rows.slice().sort((left, right) => {
+      if (bySource || !levels.length) {
+        const delta = sourceCount(left) - sourceCount(right);
+        if (delta) return bySource?.dir === 'asc' ? delta : -delta;
+      }
+      for (const level of levels) {
+        const order = compare(left, right, level);
+        if (order) return order;
+      }
+      return 0;
+    });
+  }
+
+  return { groupEvidence, hasConflict, withinBounds, sortRows };
+})();
+// END cars-data-core
+
   var HISTORY_PROVIDER = window.CARS_FILTER_HISTORY_PROVIDER || "worker";
   var HISTORY_API = window.CARS_FILTER_HISTORY_API || "/api/filter-history";
   var GITHUB_HISTORY = window.CARS_GITHUB_HISTORY || null;
@@ -1615,17 +1662,15 @@
     reports.forEach(function (facts, column) {
       var warranty = /质保|保修/.test(column);
       if (facts.length < 2 && !warranty) { return; }
-      var groups = new Map(), byScope = new Map();
-      facts.forEach(function (fact) {
-        var key = factKey(column, fact.text);
+      var grouped = CarsCore.groupEvidence(facts, function (fact) {
+        return factKey(column, fact.text);
+      }, function (fact) {
         var scope = /^(?:○|选配|选装)|[（(]选[配装][）)]$/.test(fact.text) ? "选配" : "常规";
         var cycle = /^(CLTC|WLTC|NEDC|WLTP|EPA|工信部)\s*[:：]/i.exec(fact.text);
         if (CYCLE_MEASUREMENT_COLUMNS.has(column)) { scope += cycle ? cycle[1].toUpperCase() : "未知工况"; }
-        if (!byScope.has(scope)) { byScope.set(scope, new Set()); }
-        byScope.get(scope).add(key);
-        if (!groups.has(key)) { groups.set(key, new Set()); }
-        groups.get(key).add(fact.source);
+        return scope;
       });
+      var groups = grouped.groups, byScope = grouped.byScope;
       if (groups.size === 1 && Array.from(groups.values())[0].size >= 2 &&
           Array.from(groups.values().next().value).every(function (name) { return links.has(name); })) { witnesses += 1; }
       if (CYCLE_MEASUREMENT_COLUMNS.has(column)) {
@@ -1634,7 +1679,7 @@
         var plain = byScope.get("常规未知工况");
         if (plain) { labeled.forEach(function (n) { plain.delete(n); }); }
       }
-      var divergent = Array.from(byScope.values()).some(function (values) { return values.size > 1; });
+      var divergent = CarsCore.hasConflict(byScope);
       if (groups.size === 1 && knownEnums.has(column) && facts.length > 1 &&
           !/[●○]/.test(facts[0].text)) {
         row[column] = facts[0].text;
@@ -3648,10 +3693,7 @@
   }
 
   function withinNumericBounds(values, filter) {
-    var min = rangeBoundText(filter.min), max = rangeBoundText(filter.max);
-    return Boolean(values && values.length && values.every(function (value) {
-      return (!min || value >= Number(min)) && (!max || value <= Number(max));
-    }));
+    return CarsCore.withinBounds(values, filter.min, filter.max);
   }
 
   function columnRange(filter) {
@@ -3975,37 +4017,7 @@
   }
 
   function sortRows(rows) {
-    var levels = activeSortLevels();
-    var explicitSource = null;
-    for (var levelIndex = 0; levelIndex < levels.length; levelIndex += 1) {
-      if (levels[levelIndex].field === "数据来源") {
-        explicitSource = levels[levelIndex];
-        break;
-      }
-    }
-    return rows.map(function (row, index) { return { row: row, index: index }; }).sort(function (a, b) {
-      if (explicitSource) {
-        var sourceResult = sourceCount(a.row) - sourceCount(b.row);
-        if (sourceResult !== 0) {
-          return explicitSource.dir === "desc" ? -sourceResult : sourceResult;
-        }
-      } else if (!levels.length) {
-        // Source-count priority is the default relevance order only. An explicit
-        // sort (for example price ascending) must not be silently pre-empted.
-        var leftCount = sourceCount(a.row);
-        var rightCount = sourceCount(b.row);
-        if (leftCount !== rightCount) {
-          return rightCount - leftCount;
-        }
-      }
-      for (var i = 0; i < levels.length; i += 1) {
-        var result = compareRowsByLevel(a.row, b.row, levels[i]);
-        if (result !== 0) {
-          return result;
-        }
-      }
-      return a.index - b.index;
-    }).map(function (item) { return item.row; });
+    return CarsCore.sortRows(rows, activeSortLevels(), sourceCount, compareRowsByLevel, "数据来源");
   }
 
   function isPriceField(field) {

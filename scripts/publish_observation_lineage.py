@@ -8,6 +8,7 @@ import hashlib
 import json
 
 import merge_data
+from cars_data_core import check_partition
 
 
 def dedupe_with_origins(rows: list[dict]) -> tuple[list[dict], list[frozenset[int]]]:
@@ -44,9 +45,7 @@ def dedupe_with_origins(rows: list[dict]) -> tuple[list[dict], list[frozenset[in
         if saved is None or saved[0] is not row:
             raise ValueError("surviving row has no actual merge lineage")
         origins.append(saved[1])
-    counts = Counter(index for group in origins for index in group)
-    if set(counts) != set(range(len(rows))) or any(count != 1 for count in counts.values()):
-        raise ValueError("merge lineage is not an exact partition of original observations")
+    check_partition(origins, len(rows))
     return merged, origins
 
 

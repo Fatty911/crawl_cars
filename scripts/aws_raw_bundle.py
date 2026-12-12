@@ -10,8 +10,12 @@ import re
 import shutil
 import subprocess
 import tempfile
-from datetime import datetime
 from pathlib import Path
+
+if __package__:
+    from .cars_data_core import asset_info, validate_batch, validate_producer
+else:
+    from cars_data_core import asset_info, validate_batch, validate_producer
 
 
 MANIFEST = "aws-raw-manifest.json"
@@ -24,11 +28,11 @@ MAX_ASSET_BYTES = 200 * 1024 * 1024
 
 
 def validate_identity(tag: str, commit: str) -> None:
-    if not re.fullmatch(r"aws-raw-[0-9]{8}T[0-9]{6}Z", tag):
-        raise ValueError("raw release tag must be aws-raw-YYYYMMDDTHHMMSSZ")
-    datetime.strptime(tag.removeprefix("aws-raw-"), "%Y%m%dT%H%M%SZ")
-    if not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise ValueError("producer commit must be a full Git SHA")
+    try:
+        validate_batch(tag, prefix="aws-raw-")
+    except ValueError as exc:
+        raise ValueError("raw release tag must be aws-raw-YYYYMMDDTHHMMSSZ") from exc
+    validate_producer(commit)
 
 
 def inspect_asset(path: Path, source: str) -> dict:
@@ -50,7 +54,7 @@ def inspect_asset(path: Path, source: str) -> dict:
             raise ValueError(f"{source} asset contains a row without a series or trim")
         if row.get("数据来源") not in (None, "", label):
             raise ValueError(f"{source} asset contains a row from another source")
-    return {"sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw), "rows": len(rows)}
+    return {**asset_info(raw, MAX_ASSET_BYTES), "rows": len(rows)}
 
 
 def pack(destination: Path, tag: str, commit: str, inputs: dict[str, Path]) -> dict:

@@ -5,6 +5,7 @@ import re
 from datetime import datetime, timezone
 
 from scripts.aws_crawl_pipeline import Actions, WORKFLOW, page_get, verified_archive
+from scripts.cars_data_core import pending_batches
 from scripts.aws_raw_bundle import MANIFEST, SOURCES, validate_identity
 
 LIVE = "https://cars.jiucai.eu.org/data/manifest.json"
@@ -22,7 +23,7 @@ def backlog(actions, current):
             if not item["draft"] and RAW.fullmatch(tag) and tag >= current:
                 batches[tag] = item
         if current in batches:
-            return [batches[tag] for tag in sorted(batches) if tag > current]
+            return [batches[tag] for tag in pending_batches(batches, current)]
         if len(releases) < 100:
             break
     raise RuntimeError("cannot locate the published raw baseline; refusing to skip batches")

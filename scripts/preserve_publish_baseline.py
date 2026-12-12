@@ -11,6 +11,7 @@ import re
 import tempfile
 from pathlib import Path
 
+from cars_data_core import merge_partial
 from merge_data import (
     _declared_pair_conflict,
     _preserved_value_parts,
@@ -674,39 +675,18 @@ def preserve_partial_rows(
                 verified_legacy_ids[index] = native
                 fresh = {**fresh, "车系ID": base["车系ID"]}
         normalized.append(fresh)
+
+    def enrich_match(base, row):
+        for field in ("车款ID", "懂车帝车型ID", "易车车型ID"):
+            if not missing_value(base.get(field)) and not missing_value(row.get(field)):
+                if str(base[field]) != str(row[field]):
+                    return None
+        return enrich_baseline_row(base, row, keep_existing_values=True)
+
     candidate_rows = normalized
-    baseline_keys = [identity_key(row) for row in baseline_rows]
-    counts = Counter(baseline_keys)
-    indexes = {key: idx for idx, key in enumerate(baseline_keys)}
-    candidate_keys = unique_keys("candidate", candidate_rows)
-    output = list(baseline_rows)
-    stats = {
-        "baseline_rows": len(output),
-        "candidate_input_rows": len(candidate_rows),
-        "candidate_added": 0,
-        "candidate_enriched": 0,
-        "ambiguous_baseline_matches": 0,
-    }
-    for key, row in zip(candidate_keys, candidate_rows):
-        if counts[key] > 1:
-            # A publication key can legitimately cover two distinct observations.
-            stats["ambiguous_baseline_matches"] += 1
-        elif key in indexes:
-            idx = indexes[key]
-            base = output[idx]
-            if any(not missing_value(base.get(field)) and not missing_value(row.get(field))
-                   and str(base[field]) != str(row[field])
-                   for field in ("车款ID", "懂车帝车型ID", "易车车型ID")):
-                stats["ambiguous_baseline_matches"] += 1
-                continue
-            enriched, changed = enrich_baseline_row(base, row, keep_existing_values=True)
-            if identity_key(enriched) != key:
-                raise ValueError("partial enrichment changed a published identity")
-            output[idx] = enriched
-            stats["candidate_enriched"] += int(changed)
-        else:
-            output.append(row)
-            stats["candidate_added"] += 1
+    output, stats = merge_partial(
+        baseline_rows, candidate_rows, identity=identity_key, enrich=enrich_match
+    )
     road_refined, sale_refined = refine_published_autohome_evidence(
         output, baseline_rows, candidate_rows, verified_legacy_ids
     )
