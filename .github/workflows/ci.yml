@@ -44,16 +44,16 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6.0.3
+        uses: actions/checkout@main
 
       - name: Set up Python
-        uses: actions/setup-python@v6.2.0
+        uses: actions/setup-python@main
         with:
           python-version: "3.12"
           cache: pip
 
       - name: Set up Node
-        uses: actions/setup-node@v6.4.0
+        uses: actions/setup-node@main
         with:
           node-version: "22"
 
@@ -95,7 +95,7 @@ jobs:
         run: node --test tests/pages_ui.test.js
 
       - name: Test publication workflow guards and saved-row retention
-        run: python -m pytest -q tests/test_pages_deploy_paths.py tests/test_pages_filter_defaults_not_hard_drops.py tests/test_frontend_verified_release.py
+        run: python -m pytest -q tests/test_pages_deploy_paths.py tests/test_pages_filter_defaults_not_hard_drops.py tests/test_frontend_verified_release.py tests/test_manufacturer_verification.py
 
       - name: Validate workflow expectations
         run: python scripts/validate_workflow_expectations.py
@@ -212,7 +212,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@main
       - name: Test proxy cache publication guard with isolated Git fixtures
         run: python -m unittest discover -s tests -p "test_proxy_cache_privacy.py"
       - name: Reject runtime proxy cache in index and published commit

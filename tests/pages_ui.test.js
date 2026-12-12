@@ -405,6 +405,7 @@ function loadAppForTest(Clock = Date) {
     `window.CARS_TEST_HOOKS = {
       skuProviderConflict: skuProviderConflict,
       atomicSources: typeof atomicSources === "function" ? atomicSources : undefined,
+      fieldNotes: row => row[AUDIT].notes, flagged,
       getFilteredRows: getFilteredRows,
       keepListingMonth, beijingMonth, refreshListingMonth, shortRangeBev,
       groupRowsBySeries: groupRowsBySeries,
@@ -3734,7 +3735,7 @@ test("value-as-header cleanup folds paren values and hides low-brand option/pack
   ]) {
     assert.equal(cols.includes(hiddenCol), false, hiddenCol);
   }
-  for (const keptCol of ["气罐容积(L)", "氢气装载量(kg)", "电控系统质保", "坦克转弯", "车内氛围灯", "音响品牌", "上坡辅助"]) {
+  for (const keptCol of ["气罐容积(L)", "氢气装载量(kg)", "首任车主电控系统质保", "坦克转弯", "车内氛围灯", "音响品牌", "上坡辅助"]) {
     assert.equal(cols.includes(keptCol), true, keptCol);
   }
 });
@@ -4853,13 +4854,13 @@ test("consolidates warranty, V2L discharge, and rear seat folding aliases cleanl
       "首任车主电池组质保": "不限年限/不限里程",
     }),
   ]);
-  assert.equal(hooks.state.rows[0]["电池组质保"], "8年或16万公里");
-  assert.equal(hooks.state.rows[1]["电池组质保"], "终身质保/非营运");
-  assert.equal(hooks.state.rows[2]["电池组质保"], "不限年限/不限里程");
+  assert.equal(hooks.state.rows[0]["三电系统质保"], "8年或16万公里");
+  assert.equal(hooks.state.rows[1]["三电首任车主质保政策"], "终身质保/非营运");
+  assert.equal(hooks.state.rows[2]["首任车主电池组质保"], "不限年限/不限里程");
   assert.equal(hooks.state.rows[0]["VTOL最大对外放电功率"], "6kW");
   assert.equal(hooks.state.rows[0]["对外直流放电功率(kW)"], "3.5");
   assert.equal(hooks.state.rows[0]["后排座椅放倒"], "40:60");
-  assert.equal(hooks.state.columns.includes("三电系统质保"), false);
+  assert.equal(hooks.state.columns.includes("电池组质保"), false);
   assert.equal(hooks.state.columns.includes("对外交流放电功率(kW)"), false);
   assert.equal(hooks.state.columns.includes("后排座椅放倒比例"), false);
 });
@@ -5265,7 +5266,8 @@ test("warranty terms retain restrictions while equivalent values and same listin
   assert.equal(b.上市时间, "懂车帝:2026-06|易车、汽车之家:2026-09");
   assert.equal(c.上市时间, "2026-01");
   assert.equal(c.整车质保, "10年或20万公里");
-  assert.equal(d.整车质保, "不限年限/不限里程" + note + "|首任车主" + limited);
+  assert.equal(d.整车质保, "不限年限/不限里程" + note);
+  assert.equal(d.首任车主质保政策, "首任车主" + limited);
   assert.equal(e.整车质保, "8年或16万公里|8年或15万公里");
   hooks.clearAllFilters();
   hooks.state.sortLevels = [{field:"上市时间",dir:"asc"}];
@@ -5368,4 +5370,64 @@ test("table and sidebar enum pickers support exact OR, composite names, history 
   elements.get("fieldOperator").value = "equals";
   elements.get("applyFieldFilter").dispatch("click");
   assert.deepEqual(Array.from(hooks.getFilteredRows(), r => r[column]), ["自然吸气"]);
+});
+
+test("component, first owner and operating conditions stay distinct with auditable proof", () => {
+  const {hooks:h,elements}=loadAppForTest();
+  h.state.config=JSON.parse(fs.readFileSync(path.join(__dirname,"../config/filter_conditions.json"),"utf8"));
+  const base=row("仅汽车之家",2025,"示例款");
+  h.initializeRows([{...base, 三电系统质保:"八年或15万公里", 三电首任车主质保政策:"终身质保/非营运",
+    电池组质保:"8年或16万公里(首任车主终身质保责任免除条款以官方为准)",
+    电驱系统质保:"8年或12万公里", 电控系统质保:"首任车主终身质保",
+    电池类型:"懂车帝:磷酸铁锂电池|易车:三元锂电池", 扬声器数量:"易车:6喇叭|汽车之家:6",
+    "纯电续航(km)":"CLTC:200 / WLTC:148|200|148", 座椅:"标配 加热|选配 通风"}]);
+  const r=h.state.rows[0], audit=h.fieldNotes(r);
+  assert.equal(r.三电系统质保,"8年或15万公里");
+  assert.equal(r.三电首任车主质保政策,"终身质保/非营运");
+  assert.equal(r.电池组质保,"8年或16万公里");
+  assert.match(r.首任车主电池组质保,/首任车主终身/);
+  assert.equal(r.电驱系统质保,"8年或12万公里");
+  assert.equal(r.首任车主电控系统质保,"首任车主终身质保");
+  assert.equal(r.电控系统质保,undefined);
+  assert.equal(audit.get("电池类型").status,"冲突");
+  for(const key of ["扬声器数量","座椅","纯电续航(km)"]) assert.ok(!h.flagged(audit.get(key)),key);
+  h.state.mode="table"; h.state.visibleColumns=new Set(["车型名称","电池类型"]);
+  h.renderTableBody([r]);
+  const labels=descendants(elements.get("tableBody")).map(x=>x.textContent).join(" ");
+  assert.match(labels,/⚠ 冲突/); assert.match(labels,/懂车帝：磷酸铁锂/); assert.match(labels,/易车：三元锂/);
+});
+
+test("manufacturer resolution requires fresh, unique, scope-bound evidence and retains original reports", () => {
+  const {hooks:h}=loadAppForTest();
+  const feed=JSON.parse(fs.readFileSync(path.join(__dirname,"../docs/oem-snapshot.json"),"utf8"));
+  feed.checked=Math.floor(Date.now()/1000);
+  h.state.config=JSON.parse(fs.readFileSync(path.join(__dirname,"../config/filter_conditions.json"),"utf8"));
+  const star={...row("易车",2025,"五菱星光 2025款 70km 智能标准型"), 品牌:"五菱汽车",车系:"五菱星光",
+    官方指导价:"7.98万",能源类型:"插电式混合动力",电池类型:"易车:三元锂电池|懂车帝:磷酸铁锂电池"};
+  const original=JSON.stringify(star);
+  h.state.makerFeed=feed;
+  h.initializeRows([star]);
+  const r=h.state.rows[0], note=h.fieldNotes(r).get("电池类型");
+  assert.equal(r.电池类型,"磷酸铁锂电池"); assert.equal(note.official.exact,true);
+  assert.ok(note.facts.some(f=>f.text==="三元锂电池"));
+  assert.equal(JSON.stringify(star),original);
+  assert.equal(r.三电系统质保,"8年或15万公里");
+  assert.match(r.三电首任车主质保政策,/非营运/);
+  for (const mismatch of [{官方指导价:"8.98万"},{能源类型:"纯电动"},{年款:"2026"},{车型名称:"2025款 70km 智能标准型 改款"}]){
+    h.initializeRows([{...star,...mismatch}]);
+    assert.equal(h.fieldNotes(h.state.rows[0]).get("电池类型").official,undefined);
+  }
+  const benz={...row("汽车之家",2025,"奔驰EQE 500 4MATIC"), 品牌:"奔驰",车系:"奔驰EQE", 能源类型:"纯电动",
+    电池组质保:"十年或25万公里", 三电系统质保:"八年或16万公里"};
+  h.initializeRows([benz]);
+  assert.match(h.state.rows[0].电池组质保,/^10年或25万公里.*出租车/);
+  assert.match(h.state.rows[0].电控系统质保,/^8年或16万公里/);
+  h.initializeRows([{...benz,电池组质保:"8年或15万公里"}]);
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get("电池组质保")));
+  h.state.makerFeed={...feed,checked:feed.checked-8*86400};
+  h.initializeRows([star]);
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get("电池类型")));
+  h.state.makerFeed={...feed,documents:feed.documents.map(d=>({...d,url:"https://example.org/"}))};
+  h.initializeRows([star]);
+  assert.equal(h.fieldNotes(h.state.rows[0]).get("电池类型").official,undefined);
 });
