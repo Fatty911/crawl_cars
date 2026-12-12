@@ -62,6 +62,24 @@ def _counts(text):
     return {s: len(re.findall(re.escape(s) + r"\s*[:：]", str(text))) for s in SOURCES}
 
 
+def test_series_fallback_keeps_the_published_provider_name_and_id_together():
+    home = _row(数据来源="仅汽车之家", 车系ID="8283", 车款ID="79183", 车款ID_汽车之家="79183",
+                车型名称="测试S 2026款 200km 悦享 六座")
+    peer = _row(数据来源="仅懂车帝", 车系ID="25695", 懂车帝车型ID="262970",
+                车型名称="200km 悦享 六座版")
+    observed = MD.merge_single_row(home, peer)
+    observed["数据来源"] = "汽车之家+懂车帝(车系级)"
+    assert PB.identity_key(observed) == PB.identity_key(home)
+    kept, stats = PB.preserve_partial_rows([home, peer], [observed])
+    assert stats["candidate_added"] == 0
+    assert kept[0]["数据来源"] == observed["数据来源"]
+    assert [PB.identity_key(row) for row in kept] == [PB.identity_key(home), PB.identity_key(peer)]
+    assert PB.preserve_partial_rows(kept, [observed])[0] == kept
+    longer_peer = dict(peer, 车型名称="测试S 2026款 200km 乾崑悦享鸿蒙+ 六座版", 车系ID="321")
+    assert PB.identity_key(MD.merge_single_row(home, longer_peer)) == PB.identity_key(longer_peer)
+    assert MD.merge_single_row(dict(home, 车系ID="-"), peer)["车系ID"] == peer["车系ID"]
+
+
 def test_baseline_dirty_value_is_refolded_not_carried_through():
     """baseline 里的叠前缀/重复段必须被重折成"每源一段"，不许原样搬进发布面。"""
     dirty = "汽车之家:电动调节 / 电动折叠|懂车帝:电动调节|电动折叠|汽车之家:电动调节 / 电动折叠"

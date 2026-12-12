@@ -11446,6 +11446,17 @@ def merge_source_rows(source_rows):
 
 
 
+    # The trim name and series ID form one published identity. Choosing the
+    # longest value independently for each can invent a cross-provider key.
+    name = merged.get("车型名称")
+    if name and name != "-":
+        matching_ids = {
+            str(row["车系ID"]).strip()
+            for _, row in source_rows
+            if row.get("车型名称") == name and _valid_provider_id(row.get("车系ID"))
+        }
+        if len(matching_ids) == 1:
+            merged["车系ID"] = next(iter(matching_ids))
     return merged
 
 
