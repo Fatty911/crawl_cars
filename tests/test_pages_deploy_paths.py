@@ -214,6 +214,21 @@ def test_remerge_exact_tag_can_use_a_bound_step_environment(tmp_path, binding):
     assert bool(errors) == (binding != "exact"), errors
 
 
+def test_remerge_stamps_and_verifies_the_same_frontend_as_mirror_publishers():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/remerge-and-publish.yml").read_text())
+    steps = _steps(workflow)
+    checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
+    assemble = _step(workflow, "python scripts/overlay_pages_frontend.py")
+    upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-pages-artifact@"))
+    verify = _step(workflow, "python scripts/prepare_cnb_pages.py --site site --verify-url")
+    assert checkout["with"]["fetch-depth"] == 0
+    assert assemble["run"].index('json.dump(manifest, open("site/data/manifest.json"') < assemble["run"].index(
+        "python scripts/overlay_pages_frontend.py --site site --manifest site/data/manifest.json"
+    )
+    assert steps.index(assemble) < steps.index(upload) < steps.index(verify)
+    assert "--verify-data --verify-frontend" in verify["run"]
+
+
 @pytest.mark.parametrize("broken", ["unauthorized", "missing", "success", "paid_action", "dispatch", "no_archive"])
 def test_monitor_allows_only_authorized_failure_evidence_workflows(tmp_path, broken):
     def mutate(workflow):
