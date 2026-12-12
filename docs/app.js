@@ -4247,10 +4247,7 @@ const CarsCore = (() => {
 
   function enumBoundary(column, text, start, i) {
     var ch = text[i];
-    if (/[、，;；\n]/.test(ch)) { return true; }
-    if (ch === ",") {
-      return /摄像头像素$/.test(column) || !(/\d/.test(text[i - 1]) && /\d/.test(text[i + 1]));
-    }
+    if (ch === ",") { return /摄像头像素$/.test(column); }
     if (ch === "&") { return /^(?:地图品牌|发动机特有技术|车载智能芯片|辅助驾驶芯片)$/.test(column); }
     if (ch !== "/" && ch !== "+") { return false; }
     if (ch === "+" && /^(?:前电机型号|后电机型号|电动机型号|辅助驾驶芯片|车载智能芯片|辅助驾驶系统)$/.test(column)) {
@@ -4265,13 +4262,12 @@ const CarsCore = (() => {
     if (/^(?:前|后|侧|主|副|左|右)(?:排|驾驶位?)?(?:[●○×—-]|\d+(?:\.\d+)?(?:个|W))$/i.test(left.replace(/^(?:[●○]|选配|选装|标配)\s*/, "")) &&
         /^\s*[前后侧主副左右]/.test(text.slice(i + 1))) { return true; }
     if (ch !== "/") { return false; }
-    if (/\s/.test(text[i - 1]) || /\s/.test(text[i + 1])) { return true; }
     if (slashLists.has(column)) { return true; }
     return /座椅功能|识别控制系统|驾驶辅助影像|手机互联/.test(column) && !/^(?:USB|NFC|智能手表|手表)$/i.test(left);
   }
 
   function splitEnumList(column, term) {
-    var text = term.replace(/／/g, "/").replace(/＋/g, "+").replace(/＆|&amp;/g, "&").replace(/&nbsp;/gi, " ")
+    var text = term.replace(/／/g, "/").replace(/＋/g, "+").replace(/&nbsp;/gi, " ")
       .replace(/(?:NFC\s*\/\s*RFID|手表\s*\/\s*手环|车况查询\s*\/\s*诊断|车辆定位\s*\/\s*寻车|预约保养\s*\/\s*维修|标准\s*\/\s*舒适|自定义\s*\/\s*个性化)/gi,
         function (name) { return name.replace(/\s/g, ""); });
     if (column === "电机类型") {
@@ -4279,18 +4275,7 @@ const CarsCore = (() => {
     }
     if (column === "进气形式") { text = text.replace(/机械\+涡轮双?增压/g, "机械增压+涡轮增压"); }
     if (column === "座椅材质") { text = text.replace(/皮织混搭/g, "皮/织物"); }
-    var parts = [], start = 0, depth = 0;
-    for (var i = 0; i < text.length; i++) {
-      var ch = text[i];
-      if ("(（[【".includes(ch)) { depth++; continue; }
-      if (")）]】".includes(ch)) { depth = Math.max(0, depth - 1); continue; }
-      if (!depth && enumBoundary(column, text, start, i)) {
-        parts.push(text.slice(start, i).trim());
-        start = i + 1;
-      }
-    }
-    parts.push(text.slice(start).trim());
-    return parts;
+    return CarsCore.splitEnumList(text, (ch, text, start, i) => enumBoundary(column, text, start, i));
   }
 
   function enumFacets(column, body) {
@@ -4337,25 +4322,22 @@ const CarsCore = (() => {
   }
 
   function enumTerms(column, value) {
-    var terms = new Set();
-    columnObservedTerms(value).forEach(function (report) {
+    return CarsCore.enumMembers(columnObservedTerms(value), report => splitEnumList(column, report), function normalize(part, report) {
       var groupOptional = /^(?:○|选配|选装)/.test(report);
-      splitEnumList(column, report).forEach(function (part) {
-        var body = stripSourceSegmentPrefix(part);
-        if (column === "电机类型" && /^[前后](?:待查|未知|未提供|-)$/.test(body)) { return; }
-        var marker = /^(前|后|侧|主|副|左|右)(排|驾驶位?)?([●○×—-])$/.exec(body);
-        if (marker && /[×—-]/.test(marker[3])) { return; }
-        var optional = marker ? marker[3] === "○" : /^(?:○|选配|选装)/.test(body) ||
-          /[（(]选[装配][）)]$/.test(body) || (groupOptional && !/^(?:●|标配)/.test(body));
-        body = marker ? body.slice(0,-1) : body.replace(/^(?:(?:[●○]|选配|选装|标配)\s*[:：]?\s*)+/, "")
-          .replace(/[（(](?:选装|选配|标配)[）)]$/, "").trim();
-        enumFacets(column, body).forEach(function (facet) {
-          if (!isObservedColumnSegment(facet) || /^(?:[●○]|标配|选装|选配|有|是|支持|不详|待定|暂无价格|[\d.]+元)$/.test(facet)) { return; }
-          terms.add(facet + (optional ? "（选配）" : ""));
-        });
+      var body = stripSourceSegmentPrefix(part);
+      if (column === "电机类型" && /^[前后](?:待查|未知|未提供|-)$/.test(body)) { return []; }
+      var marker = /^(前|后|侧|主|副|左|右)(排|驾驶位?)?([●○×—-])$/.exec(body);
+      if (marker && /[×—-]/.test(marker[3])) { return []; }
+      var optional = marker ? marker[3] === "○" : /^(?:○|选配|选装)/.test(body) ||
+        /[（(]选[装配][）)]$/.test(body) || (groupOptional && !/^(?:●|标配)/.test(body));
+      body = marker ? body.slice(0,-1) : body.replace(/^(?:(?:[●○]|选配|选装|标配)\s*[:：]?\s*)+/, "")
+        .replace(/[（(](?:选装|选配|标配)[）)]$/, "").trim();
+      return enumFacets(column, body).filter(function (facet) {
+        return isObservedColumnSegment(facet) && !/^(?:[●○]|标配|选装|选配|有|是|支持|不详|待定|暂无价格|[\d.]+元)$/.test(facet);
+      }).map(function (facet) {
+        return facet + (optional ? "（选配）" : "");
       });
     });
-    return Array.from(terms);
   }
 
   function enumChoices(column) {
@@ -4546,10 +4528,7 @@ const CarsCore = (() => {
       var filter = state.columnFilters[column];
       rows = rows.filter(function (row) {
         if (filter.operator === "oneOf") {
-          var matches = function (term) { return filter.values.includes(term); };
-          // Old history can contain an exact compound value. Do not broaden
-          // those selections into an OR of its individual members.
-          return enumTerms(column, row[column]).some(matches) || columnObservedTerms(row[column]).some(matches);
+          return CarsCore.matchesEnum(filter.values, enumTerms(column, row[column]), columnObservedTerms(row[column]));
         }
         if (filter.operator === "present") { return columnObservedTerms(row[column]).length > 0; }
         if (filter.operator === "range") {

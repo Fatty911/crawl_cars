@@ -28,6 +28,56 @@ env:
   PYTHONIOENCODING: utf-8
 
 jobs:
+  review-market:
+    name: Classify market changes
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'ci'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@main
+        with:
+          path: market
+          fetch-depth: 2
+      - uses: actions/checkout@main
+        with:
+          repository: Fatty911/cars-data-core
+          ref: refs/tags/v1.1.0
+          path: scanner
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /review_changes.py
+            /sync_core.py
+      - name: Inspect the push range without executing market code
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          sha256sum -c <<'DIGESTS'
+          5f6edad1ba9390ee372b7510cb8ddf4fbc4dcaea3caee044afe74e2f364daf1a  scanner/review_changes.py
+          0180eeb0f41d1ac600ef4f050fb29bf3ef34c68b87fc9b94248d9a284f0c98e6  scanner/sync_core.py
+          DIGESTS
+          base=HEAD^1
+          if [[ -n "$BEFORE" && ! "$BEFORE" =~ ^0+$ ]]; then
+            [[ "$BEFORE" =~ ^[a-f0-9]{40}$ ]]
+            if ! git -C market cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+              git -C market fetch --no-tags --depth=1 origin "$BEFORE"
+            fi
+            base=$BEFORE
+          fi
+          python3 -B scanner/review_changes.py --market cn --repo market \
+            --base "$base" --head "$GITHUB_SHA" --output market-review.json
+      - uses: actions/upload-artifact@main
+        with:
+          name: market-review-${{ github.sha }}-${{ github.run_attempt }}
+          path: market-review.json
+          if-no-files-found: error
+          retention-days: 3
+
   test:
     name: Python and static site checks
     if: >-
