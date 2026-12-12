@@ -57,7 +57,7 @@ def test_negative_marker_does_not_satisfy_require_keyword_condition() -> None:
 
 def test_yiche_comfort_and_wiper_headers_map_to_filter_canonical_names() -> None:
     """易车参配表用自身列名，归一化后必须落到筛选条件认识的列上。"""
-    assert MD.norm("感应雨刷功能") == "雨量感应式雨刷"
+    assert MD.norm("感应雨刷功能") == "感应雨刷方式"
     assert MD.norm("远程控制功能") == "远程控制"
 
 
@@ -70,6 +70,21 @@ def test_rain_sensor_wiper_alias_still_requires_a_positive_value() -> None:
         _condition("rain_sensor_wiper")["keywords"],
         False,
     )
+
+
+def test_rain_filter_uses_the_sensing_method_and_equipment_status(monkeypatch) -> None:
+    monkeypatch.setattr(MD, "FILTER_CONDITIONS", [_condition("rain_sensor_wiper")])
+    for row, matches in [
+        ({"感应雨刷方式": "速度感应式", "选装包": "雨量感应"}, False),
+        ({"感应雨刷功能": "速度感应式 / 雨量感应式"}, True),
+        ({"感应雨刷功能 - 雨量感应式": "●"}, True),
+        ({"数据来源": "仅易车", "雨量感应式雨刷": "●"}, False),
+        ({"数据来源": "仅懂车帝", "雨量感应式雨刷": "●"}, True),
+        ({"雨量感应式雨刷": "懂车帝:●|易车:○ 雨量感应式"}, False),
+        ({"感应雨刷方式": "汽车之家:雨量感应式|易车:选装 车速感应式"}, True),
+        ({"感应雨刷功能 - 雨量感应式": "未知"}, False),
+    ]:
+        assert (MD.first_blocked_condition(row) is None) == matches, row
 
 
 def test_pure_yiche_row_with_symbol_equipment_passes_full_filter() -> None:
