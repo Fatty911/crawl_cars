@@ -5171,7 +5171,11 @@
         }
       });
       feed.documents.forEach(function (doc) {
-        if (!doc || !makerIndex({version:1,checked:feed.checked,documents:[doc]}, now).size) { return; }
+        if (!doc) { return; }
+        var valid = makerIndex({version:1,checked:feed.checked,documents:[doc]}, now);
+        var size = 0;
+        valid.forEach(function (rules) { size += rules.length; });
+        if (!size || size !== doc.rules.length) { return; }
         if (!pool.has(doc.id)) { pool.set(doc.id, []); }
         pool.get(doc.id).push({doc:doc, checked:feed.checked, provider:item.name});
         available.add(item.name);
@@ -5200,23 +5204,26 @@
       checked:documents.reduce(function (oldest, doc) { return Math.min(oldest, doc.checked); }, Math.floor(now))};
   }
 
+  var heldFeeds = new Set();
+
   function loadMakerFeed() {
-    var reads = [fetchJson("oem-snapshot.json").then(function (data) {
-      return {name:"本地快照",data:data};
-    }).catch(function () { return null; })];
-    if (typeof window.setTimeout === "function" && typeof AbortController === "function") {
-      makerFeeds.forEach(function (entry) {
-        var controller = new AbortController();
-        var deadline = window.setTimeout(function () { controller.abort(); }, 6500);
-        // Public documents only. Send no filter state, credentials or referrer.
-        reads.push(fetch(entry[1], {credentials:"omit", referrerPolicy:"no-referrer", redirect:"error",
-          signal:controller.signal}).then(function (r) {
-          if (!r.ok) { return null; }
-          return r.json();
-        }).then(function (data) { return {name:entry[0],data:data}; })
-          .catch(function () { return null; }).finally(function () { window.clearTimeout(deadline); }));
-      });
+    var entries = [["本地快照", "oem-snapshot.json"]].concat(makerFeeds);
+    if (typeof window.setTimeout !== "function" || typeof AbortController !== "function") {
+      return fetchJson("oem-snapshot.json").catch(function () { return null; });
     }
+    var reads = entries.map(function (entry) {
+      if (heldFeeds.has(entry[0])) { return null; }
+      var controller = new AbortController();
+      // Allow for a cold edge verification. Vehicle data downloads in parallel.
+      var deadline = window.setTimeout(function () { controller.abort(); }, 15000);
+      return fetch(entry[1], {credentials:"omit", referrerPolicy:"no-referrer", redirect:"error",
+        signal:controller.signal}).then(function (r) {
+        if ([401, 402, 403, 451].includes(r.status)) { heldFeeds.add(entry[0]); }
+        if (!r.ok) { return null; }
+        return r.json();
+      }).then(function (data) { return {name:entry[0],data:data}; })
+        .catch(function () { return null; }).finally(function () { window.clearTimeout(deadline); });
+    });
     return Promise.all(reads).then(function (results) {
       return combineMakerFeeds(results.filter(Boolean), Date.now()/1000);
     });
@@ -7633,15 +7640,16 @@
         }
       });
     }
-    var totals = {agrees:0, pending:0, official:0};
+    var totals = {agrees:0, pending:0, official:0, conflicts:0};
     state.rows.forEach(function (row) {
       totals.agrees += row[AUDIT].agrees;
       row[AUDIT].notes.forEach(function (note) {
-        if (flagged(note)) { totals.pending++; }
+        if (note.status === "冲突") { totals.conflicts++; }
+        else if (flagged(note)) { totals.pending++; }
         if (note.official && !flagged(note)) { totals.official++; }
       });
     });
-    state.auditStats = "属性核对 · 多源一致 " + totals.agrees + " 项  ·  ⚠ 待核 " + totals.pending +
+    state.auditStats = "属性核对 · 多源一致 " + totals.agrees + " 项  ·  ⚠ 冲突 " + totals.conflicts + " 项  ·  差异待核 " + totals.pending +
       " 项  ·  厂家依据 " + totals.official + " 项" +
       (totals.official ? "（" + new Date(state.makerFeed.checked * 1000).toISOString().slice(0, 10) + "）" : "（暂无有效凭据）");
     if (state.makerFeed && state.makerFeed.available) {
@@ -7744,24 +7752,25 @@
   }
 
   function loadData() {
+    var maker = loadMakerFeed().catch(function () { return null; });
     return Promise.all([
       loadFilterConfig(),
       fetchJson("data/manifest.json").catch(function () { return null; }),
       fetchJson("yiche-sku-series.json").catch(function () { return {}; }),
-      fetchJson("yiche-sku-series-additions.json").catch(function () { return {}; }),
-      loadMakerFeed()
+      fetchJson("yiche-sku-series-additions.json").catch(function () { return {}; })
     ]).then(function (results) {
       state.config = Object.assign({}, fallbackConfig, results[0] || {});
       state.manifest = results[1];
       state.yicheSkuSlugs = mergeYicheSkuSlugs(results[2], results[3]);
-      state.makerFeed = results[4];
       if (!state.manifest) {
         initializeRows(SAMPLE_ROWS);
         els.dataMeta.textContent = "本地预览示例 · GitHub Pages 部署后自动加载最新 Release 数据";
         return;
       }
       els.dataMeta.textContent = "正在加载并校验完整车型数据…";
-      return loadPublishedRows(state.manifest).then(function (latest) {
+      return Promise.all([loadPublishedRows(state.manifest), maker]).then(function (loaded) {
+        var latest = loaded[0];
+        state.makerFeed = loaded[1];
         state.publishedRawRows = latest;
         initializeRows(latest);
         renderDataMeta(state.manifest, state.rows.length);

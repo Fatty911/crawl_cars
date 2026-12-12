@@ -405,7 +405,7 @@ function loadAppForTest(Clock = Date) {
     `window.CARS_TEST_HOOKS = {
       skuProviderConflict: skuProviderConflict,
       atomicSources: typeof atomicSources === "function" ? atomicSources : undefined,
-      fieldNotes: row => row[AUDIT].notes, flagged, combineMakerFeeds,
+      fieldNotes: row => row[AUDIT].notes, flagged, combineMakerFeeds, loadMakerFeed,
       getFilteredRows: getFilteredRows,
       keepListingMonth, beijingMonth, refreshListingMonth, shortRangeBev,
       groupRowsBySeries: groupRowsBySeries,
@@ -465,6 +465,11 @@ function loadAppForTest(Clock = Date) {
   vm.runInNewContext(source, context, { filename: appPath });
   return { elements, hooks: context.window.CARS_TEST_HOOKS, downloads,
     setFetch(fn) { context.fetch = fn; },
+    enableFeedNetwork() {
+      context.window.setTimeout = setTimeout;
+      context.window.clearTimeout = clearTimeout;
+      context.AbortController = AbortController;
+    },
     setCrypto(value) { context.window.crypto = value; },
     setMatchMedia(matches) { context.window.matchMedia = () => ({ matches, addEventListener() {} }); },
     flushFrames() { let count = 0; while (frames.length) { assert.ok(++count < 10000); frames.shift()(); } },
@@ -5455,4 +5460,28 @@ test("manufacturer feeds survive individual outages and never majority-vote cont
   const drift=part("Cloudflare",[]);
   drift.data.pending={[first.id]:"document_changed"};
   assert.equal(h.combineMakerFeeds([drift,part("本地快照",[first],-300)],now).documents.length,0);
+});
+
+test("a charging endpoint and a malformed peer cannot block the independent manufacturer feed", async () => {
+  const app = loadAppForTest();
+  const data = JSON.parse(fs.readFileSync(path.join(__dirname, "../docs/oem-snapshot.json"), "utf8"));
+  data.checked = Math.floor(Date.now()/1000);
+  let calls=0;
+  app.enableFeedNetwork();
+  app.setFetch(async (url, options) => {
+    assert.equal(options.credentials, "omit");
+    if (url.includes("vercel.app")) { calls++; return {ok:false, status:402}; }
+    if (url.includes("cars2.")) {
+      const malformed = {...data.documents[0],rules:[...data.documents[0].rules, null]};
+      return {ok:true, json:async()=>({...data,documents:[malformed]})};
+    }
+    if (url.startsWith("https://cars.")) { return {ok:true,json:async()=>data}; }
+    throw new Error("no bundled snapshot");
+  });
+  for (let i=0;i<2;i++) {
+    const feed=await app.hooks.loadMakerFeed();
+    assert.equal(feed.documents.length,5);
+    assert.deepEqual(Array.from(feed.available),["GitHub"]);
+  }
+  assert.equal(calls,1);
 });
