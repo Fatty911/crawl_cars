@@ -440,7 +440,7 @@ function loadAppForTest(Clock = Date) {
       renderTableBody: renderTableBody,
       renderTableHead: renderTableHead,
       enumPanel: () => enumPopup && enumPopup.panel,
-      enumTerms,
+      enumTerms, enumChoices,
       visibleResultColumns: visibleResultColumns,
       tableColumnWidthClass: tableColumnWidthClass,
       formatColumnHeaderText: formatColumnHeaderText,
@@ -5619,4 +5619,51 @@ test("list delimiters respect compound units, inner names, parentheses and indep
   assert.deepEqual(split("前轮胎规格","225/60 R18 / 255/45 R20"),["225/60 R18","255/45 R20"]);
   assert.deepEqual(split("座椅布局","2+2+3"),["2+2+3"]);
   assert.deepEqual(split("电池类型","磷酸铁锂电池+三元锂电池"),["磷酸铁锂电池","三元锂电池"]);
+});
+
+test("facet expansion uses position, package and count context without inventing equipment",()=>{
+  const {hooks:h}=loadAppForTest();
+  const split=(col,value)=>Array.from(h.enumTerms(col,value));
+  assert.deepEqual(split("数据来源","懂车帝 + 汽车之家 + 易车"),["懂车帝","汽车之家","易车"]);
+  assert.deepEqual(split("核验来源","易车＋懂车帝"),["易车","懂车帝"]);
+  assert.deepEqual(split("车门开启方式","平开门+侧滑门|汽车之家:平开门"),["平开门","侧滑门"]);
+  assert.deepEqual(split("座椅材质","真皮+仿皮|真皮/翻毛材质混搭"),["真皮","仿皮","翻毛材质"]);
+  assert.deepEqual(split("地图品牌","高德&华为Petal|百度/高德"),["高德","华为Petal","百度"]);
+  assert.deepEqual(split("音响品牌","B&O|Harman/Kardon哈曼卡顿"),["B&O","Harman/Kardon哈曼卡顿"]);
+  assert.deepEqual(split("进气形式","机械+涡轮双增压"),["机械增压","涡轮增压"]);
+  assert.deepEqual(split("前排安全气囊","主●/副○"),["主驾驶位","副驾驶位（选配）"]);
+  assert.deepEqual(split("驻车雷达","前-/后●|前○/后●"),["后","前（选配）"]);
+  assert.deepEqual(split("侧安全气囊","前●&nbsp;/&nbsp;后-"),["前排"]);
+  assert.deepEqual(split("USB/Type-C接口数量","前排2个/后排1个"),["前排2个","后排1个"]);
+  assert.deepEqual(split("超声波雷达","○ 前6个/后6个/侧8个"),["前6个（选配）","后6个（选配）","侧8个（选配）"]);
+  assert.deepEqual(split("车外摄像头像素","800万*2,300万*9个"),["800万×2个","300万×9个"]);
+  assert.deepEqual(split("车内化妆镜","主驾驶位+无照明 / 副驾驶+照明灯"),["主驾驶位","主驾驶位无照明","副驾驶位","副驾驶位有照明"]);
+  assert.deepEqual(split("家用充电桩","○ 选装1个 充电桩功率7.0Kw"),["1个（选配）","7kW（选配）"]);
+  assert.deepEqual(split("方向盘调节","电动上下+前后调节"),["电动调节","上下调节","前后调节"]);
+  assert.deepEqual(split("4G/5G网络","4G / 5G"),["4G","5G"]);
+  assert.deepEqual(split("车身结构","5门5/7座SUV"),["5门5座SUV","5门7座SUV"]);
+  assert.deepEqual(split("辅助驾驶系统","LSS+"),["LSS+"]);
+  assert.deepEqual(split("辅助驾驶系统","Honda SENSING 360+|TSS+Momenta 5.0"),["Honda SENSING 360+","TSS","Momenta 5.0"]);
+  assert.deepEqual(split("前电机型号","TZ220XYP+TZ220XYA|TZ220XYA"),["TZ220XYP","TZ220XYA"]);
+  assert.deepEqual(split("电芯品牌","宁德时代(宁德时代/江苏时代/中州时代)"),["宁德时代","宁德时代(江苏时代)","宁德时代(中州时代)"]);
+  assert.deepEqual(split("前轮胎规格","225/60 R18"),["225/60 R18"]);
+});
+
+test("multi-source, multi-position choices use the same precise terms for suggestions and filtering",()=>{
+  const {hooks:h}=loadAppForTest();
+  h.state.config={conditions:[],defaultVisibleColumns:["驻车雷达","地图品牌","4G/5G网络"]};
+  const sample=(name,radar,map)=>({...row("易车",2026,name),车系:name,驻车雷达:radar,地图品牌:map,"4G/5G网络":"4G / 5G"});
+  h.initializeRows([sample("甲","前●/后●","高德/腾讯"),sample("乙","前○/后●","百度/高德"),sample("丙","前-/后●","腾讯")]);
+  h.clearAllFilters();
+  assert.deepEqual(Array.from(h.enumChoices("驻车雷达")).sort(),["前","前（选配）","后"].sort());
+  assert.deepEqual(Array.from(h.enumChoices("地图品牌")).sort(),["百度","高德","腾讯"].sort());
+  assert.deepEqual(Array.from(h.enumChoices("4G/5G网络")).sort(),["4G","5G"]);
+  const match=(c,v)=>{
+    h.state.columnFilters={[c]:{operator:"oneOf",values:[v]}};
+    return Array.from(h.getFilteredRows(),r=>r.车型名称).sort();
+  };
+  assert.deepEqual(match("驻车雷达","前"),["甲"]);
+  assert.deepEqual(match("驻车雷达","前（选配）"),["乙"]);
+  assert.deepEqual(match("地图品牌","高德"),["甲","乙"].sort());
+  assert.deepEqual(match("地图品牌","高德/腾讯"),["甲"]);
 });
