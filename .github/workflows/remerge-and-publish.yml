@@ -1,4 +1,5 @@
 name: 重合并并发布（不爬取）
+run-name: Process ${{ inputs.aws_raw_release }}
 
 # AWS 负责采集，平台仅接收已经发布的原始制品、合并与部署。
 # 现网回滚可单独部署已经验证的完整归档。
