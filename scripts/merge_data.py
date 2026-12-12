@@ -3189,7 +3189,7 @@ HEADER_MAP = {
 
 
 
-    "感应雨刷功能": "雨量感应式雨刷",
+    "感应雨刷功能": "感应雨刷方式",
 
 
 
@@ -15171,6 +15171,47 @@ SOURCE_COVERAGE_SOURCES = ("懂车帝", "汽车之家", "易车")
 
 
 
+def has_standard_rain_wiper(row):
+    """Read just wiper equipment evidence for the filter diagnostics."""
+    fields = {"感应雨刷方式", "感应雨刷功能", "雨量感应式雨刷"}
+    rain = r"(?:雨量|雨水)感应(?:式)?(?:雨刷|雨刮)?"
+    speed = r"(?:车速|速度)感应(?:式)?(?:雨刷|雨刮)?"
+    marker = r"(?:●|○|标配|标准配置|支持|具备|是|有|不支持|未配备|无|否|×|选装|选配)"
+    sources = atomic_source_names(row.get("数据来源"))
+    positive = False
+    for key, value in row.items():
+        field, _, subtype = str(key).partition(" - ")
+        if field not in fields or (subtype and not re.fullmatch(f"{rain}|{speed}", subtype)):
+            continue
+        for segment in str(value or "").split("|"):
+            source = sources[0] if len(sources) == 1 else ""
+            prefix = re.match(r"^\s*(汽车之家|懂车帝|易车)\s*[:：]\s*", segment)
+            if prefix:
+                source, segment = prefix[1], segment[prefix.end():]
+            standard = True
+            for part in re.split(r"[/／、]", segment):
+                text = re.sub(r"\s*[（(]?\s*(?:暂无价格|\d+(?:\.\d+)?\s*元)\s*[）)]?$", "", part).strip()
+                if re.search(r"^(?:不支持|未配备|无|否|×)|○|选配|选装", text):
+                    standard = False
+                elif re.match(r"^(?:●|标配|支持)", text):
+                    standard = True
+                body = re.sub(r"^(?:●|○|不支持|未配备|无|否|×|选配|选装|标配|支持)\s*", "", text)
+                body = re.sub(r"[（(](?:标配|选装|选配)[）)]$", "", body).strip()
+                if not (re.fullmatch(f"{rain}|{speed}", body) or re.fullmatch(marker, text) or
+                        (not subtype and body in {"感应方式未注明", "感应雨刷"})):
+                    continue
+                method = subtype or body
+                if re.fullmatch(speed, method):
+                    continue
+                if not standard:
+                    return False
+                if re.fullmatch(rain, method) or (
+                    field == "雨量感应式雨刷" and source == "懂车帝" and re.fullmatch(marker, text)
+                ):
+                    positive = True
+    return positive
+
+
 def first_blocked_condition(row):
 
 
@@ -15186,6 +15227,10 @@ def first_blocked_condition(row):
 
 
     for condition in FILTER_CONDITIONS:
+        if condition.get("id") == "rain_sensor_wiper":
+            if not has_standard_rain_wiper(row):
+                return "rain_sensor_wiper"
+            continue
 
 
 

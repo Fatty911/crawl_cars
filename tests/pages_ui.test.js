@@ -4023,7 +4023,7 @@ test("normalizeDisplayValues deduplicates cross-source suspension, shifter, unit
   assert.equal(disp["经销商参考价"], "13.98万");
   assert.equal(disp["上坡辅助"], "●");
   assert.equal(disp["陡坡缓降"], "●");
-  assert.equal(disp["雨量感应式雨刷"], "支持");
+  assert.equal(disp["感应雨刷方式"], "雨量感应式");
   assert.equal(disp["家用充电桩"], "● 标配");
   assert.equal(disp["热泵空调"], "懂车帝:标配|易车:选装");
   assert.equal(hooks.state.publishedRawRows[0]["后悬挂形式"], "懂车帝:多连杆式独立悬挂|易车:五连杆式独立悬架");
@@ -4181,7 +4181,7 @@ test("compact table sizes columns tightly, clusters non-boolean filters upfront,
   assert.equal(config.columnHierarchy["整备质量(kg)"], undefined);
   assert.equal(config.columnHierarchy["满载质量(kg)"], undefined);
   assert.deepEqual(config.columnHierarchy["远程控制功能"], ["远程控制", "手机App远程控制"]);
-  assert.deepEqual(config.columnHierarchy["感应雨刷功能"], ["雨量感应式雨刷"]);
+  assert.equal(config.columnHierarchy["感应雨刷功能"], undefined);
 
   // Render table mode and check tight inline column width styles
   hooks.state.visibleColumns.add("6万公里保养总成本预估");
@@ -4294,7 +4294,8 @@ test("full hierarchy audit fixes frunk, engine, radar, climate, suspension and p
   assert.equal(h["超声波雷达数量(个)"], undefined);
   assert.deepEqual(h["毫米波雷达"], ["毫米波雷达数量(个)", "前方最大探测距离(m)"]);
   assert.equal(h["毫米波雷达数量(个)"], undefined);
-  assert.ok(h["空调控制方式"].includes("第三排空调"));
+  assert.equal(h["空调控制方式"], undefined);
+  assert.equal(h["后排出风口"], undefined);
   assert.equal(h["第二排空调"], undefined);
   assert.ok(h["可变悬架功能"].includes("800V全主动悬架"));
   assert.equal(h["魔毯智能悬架"], undefined);
@@ -4321,6 +4322,54 @@ test("full hierarchy audit fixes frunk, engine, radar, climate, suspension and p
   assert.equal(hooks.getFilteredRows().length, 3);
   hooks.state.featureFilters.front_seat_flat = true;
   assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["支持放平"]);
+});
+
+test("acceleration and climate dimensions are independent selectable columns", () => {
+  const { hooks } = loadAppForTest();
+  const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  hooks.state.config = config;
+  const official = "百公里加速(s)", short = "官方0-50km/h加速(s)", measured = "实测0-100km/h加速(s)";
+  hooks.initializeRows([{ ...row("汽车之家", 2026, "独立指标"), "官方0-50km_h加速(s)": "3.5", "实测0-100km_h加速(s)": "8.24",
+    "空调控制方式": "自动空调|自动", "温度分区控制": "三区空调|三区", "第二排空调": "出风口" }]);
+  const vehicle = hooks.state.rows[0];
+  assert.equal(vehicle[official], undefined);
+  assert.equal(vehicle[short], "3.5");
+  assert.equal(vehicle[measured], "8.24");
+  assert.equal(vehicle["空调控制方式"], "自动");
+  assert.equal(vehicle["温度分区控制"], "三区");
+  assert.equal(vehicle["后排独立空调"], undefined);
+  assert.equal(hooks.state.visibleColumns.has(official), true);
+  for (const col of [short, measured]) {
+    assert.ok(hooks.state.columns.includes(col));
+    assert.equal(hooks.state.visibleColumns.has(col), false);
+    assert.equal(hooks.columnPath(col).id, hooks.columnPath(official).id);
+  }
+  const children = Object.values(config.columnHierarchy).flat();
+  for (const col of [official, short, measured, "空调控制方式", "温度分区控制", "第一排空调", "第二排空调", "第三排空调"]) {
+    assert.ok(!children.includes(col), col);
+  }
+});
+
+test("rain filtering uses sensing mode and equipment status rather than the old header alone", () => {
+  const { hooks } = loadAppForTest();
+  hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  const condition = hooks.state.config.conditions.find(c => c.id === "rain_sensor_wiper");
+  const samples = [
+    ["仅易车", { "雨量感应式雨刷": "速度感应式" }, false],
+    ["仅汽车之家", { "感应雨刷功能": "雨量感应式/速度感应式" }, true],
+    ["仅易车", { "感应雨刷功能": "●" }, false],
+    ["仅懂车帝", { "雨量感应式雨刷": "●" }, true],
+    ["仅懂车帝", { "雨量感应式雨刷": "选装" }, false],
+    ["仅易车", { "舒适包说明": "雨量感应式雨刷" }, false],
+  ];
+  hooks.initializeRows(samples.map(([source, fields], i) => ({ ...row(source, 2026, String(i)), ...fields })));
+  hooks.state.featureFilters.rain_sensor_wiper = true;
+  for (const r of hooks.state.rows) {
+    assert.equal(hooks.conditionMatches(r, condition), samples[Number(r["车型名称"])][2]);
+  }
+  assert.ok(hooks.state.columns.includes("感应雨刷方式"));
+  assert.ok(!hooks.state.columns.includes("雨量感应式雨刷"));
+  assert.ok(!hooks.state.columns.includes("感应雨刷功能"));
 });
 
 test("field filter supports not_contains, multiple conditions, clear all, and excludes core and active columns from fieldSelect", () => {
@@ -5071,4 +5120,28 @@ test("zero_to_hundred caps max at 10, range inputs validate relative min/max wit
   hooks.state.config = badDefaultConfig;
   hooks.restoreDefaultFilters();
   assert.deepEqual(JSON.parse(JSON.stringify(hooks.state.rangeFilters.zero_to_hundred)), { min: "10", max: "10" });
+});
+
+test("zone choices retain standard, optional, price and source evidence in their parent column", () => {
+  const { hooks } = loadAppForTest();
+  const fields = hooks.normalizeRowColumns([{
+    "温度分区控制": "双区空调",
+    "温度分区控制(三区空调)": "懂车帝:●|汽车之家:○ 2000元",
+    "温度分区控制（四区空调）": "易车:○ 暂无价格",
+    "温度分区控制(五区空调)": "不支持",
+  }])[0];
+  assert.deepEqual(Array.from(fields["温度分区控制"].split("|")), [
+    "双区空调", "懂车帝:三区空调", "汽车之家:选配 三区空调（2000元）", "易车:选配 四区空调（暂无价格）",
+  ]);
+  assert.ok(!Object.keys(fields).some(k => /^温度分区控制[(（]/.test(k)));
+});
+
+test("a standalone optional seat-count status belongs to the seat layout", () => {
+  const { hooks } = loadAppForTest();
+  const sample = { "数据来源": "仅懂车帝", "座位数(个)": "5", "座椅布局": "2+3+2|2+3", "7座_2": "选配" };
+  const [option, bundle] = hooks.normalizeRowColumns([sample, { ...sample, "7座_1": "七座舒适套件、后排加热" }]);
+  assert.equal(option["座椅布局"], "2+3+2|2+3|懂车帝:选配 7座");
+  assert.equal(option["座位数(个)"], "5");
+  assert.equal(option["7座_2"], undefined);
+  assert.equal(bundle["座椅布局"], sample["座椅布局"]);
 });

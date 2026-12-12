@@ -575,6 +575,12 @@
   function canonicalGeneralSegment(column, body) {
     var text = String(body == null ? "" : body).trim();
     if (!text) { return ""; }
+    if (column === "空调控制方式") {
+      return text.replace(/^(自动|手动)空调$/, "$1");
+    }
+    if (column === "温度分区控制") {
+      return text.replace(/^(单|双|三|四|五)区空调$/, "$1区");
+    }
     if (column === "前悬挂形式" || column === "后悬挂形式") {
       return text.replace(/悬挂/g, "悬架");
     }
@@ -1237,6 +1243,72 @@
   }
 
   var SKU_SOURCE_LINKS = Symbol("sku-source-links");
+  var WIPER_MODE = "感应雨刷方式";
+  var WIPER_FIELDS = new Set([WIPER_MODE, "感应雨刷功能", "雨量感应式雨刷"]);
+  var RAIN_WIPER_MATCH = Symbol("standard-rain-wiper");
+
+  function wiperMode(text) {
+    if (/^(?:雨量|雨水)感应(?:式)?(?:雨刷|雨刮)?$/.test(text)) { return "雨量感应式"; }
+    if (/^(?:车速|速度)感应(?:式)?(?:雨刷|雨刮)?$/.test(text)) { return "车速感应式"; }
+    return "";
+  }
+
+  function collectWiperValue(observations, field, value, subtype, rowSource) {
+    var sources = atomicSources(rowSource);
+    var splitMode = wiperMode(subtype || "") || String(subtype || "").trim();
+    splitDisplaySegments(value).forEach(function (segment) {
+      var prefix = /^(汽车之家|懂车帝|易车)\s*[:：]\s*/.exec(segment);
+      var source = prefix ? prefix[1] : sources.length === 1 ? sources[0] : "";
+      if (prefix) { segment = segment.slice(prefix[0].length); }
+      var state = "standard";
+      segment.split(/[/／、]/).forEach(function (part) {
+        var text = part.trim();
+        if (!text || /^[-－—]+$/.test(text)) { return; }
+        var price = /\s*[（(]?\s*(暂无价格|\d+(?:\.\d+)?\s*元)\s*[）)]?$/.exec(text);
+        if (price) { text = text.slice(0, price.index).trim(); }
+        var denied = /^(?:不支持|未配备|无|否|×)/.test(text);
+        var optional = /[○]|选配|选装/.test(text);
+        if (denied || optional || /^(?:●|标配|支持)/.test(text)) {
+          state = denied ? "absent" : optional ? "optional" : "standard";
+        }
+        var body = text.replace(/^(?:●|○|不支持|未配备|无|否|×|选配|选装|标配|支持)\s*/, "")
+          .replace(/[（(](?:标配|选装|选配)[）)]$/, "").trim();
+        var mode = splitMode || wiperMode(body);
+        var marker = /^(?:●|○|标配|标准配置|支持|具备|是|有|不支持|未配备|无|否|×|选装|选配)$/.test(text);
+        if (splitMode && !marker && !wiperMode(body)) { return; }
+        if (!mode && !marker && body !== "感应方式未注明" && body !== "感应雨刷") { mode = body || text; }
+        // Dongchedi's native field asks specifically about rain. The old general
+        // header mapping also placed AutoHome/Yiche presence flags in this field.
+        if (!mode && marker && field === "雨量感应式雨刷" && source === "懂车帝") { mode = "雨量感应式"; }
+        observations.push({ source: source, mode: mode, state: state, price: price ? price[1] : "" });
+      });
+    });
+  }
+
+  function hasRainWiper(observations) {
+    return observations.some(function (v) { return v.mode === "雨量感应式" && v.state === "standard"; }) &&
+      !observations.some(function (v) { return (!v.mode || v.mode === "雨量感应式") && v.state !== "standard"; });
+  }
+
+  function setWiperDisplay(row, observations) {
+    if (!observations.length) { return; }
+    var values = observations.filter(function (v) {
+      return v.mode || v.price || v.state !== "standard" || !observations.some(function (other) {
+        return other.source === v.source && isObservedColumnSegment(other.mode) && other.state === "standard";
+      });
+    });
+    var sources = new Set(values.map(function (v) { return v.source; }));
+    var labels = values.map(function (v) {
+      var label = v.mode || (v.state === "absent" ? "感应雨刷" : "感应方式未注明");
+      if (v.price) { label += "（" + v.price + "）"; }
+      return v.state === "optional" ? "选配 " + label : v.state === "absent" ? "不支持" + label : label;
+    });
+    var scoped = sources.size > 1 && new Set(labels).size > 1;
+    row[WIPER_MODE] = Array.from(new Set(values.map(function (v, i) {
+      return scoped && v.source ? v.source + ":" + labels[i] : labels[i];
+    }))).join("|");
+    row[RAIN_WIPER_MATCH] = hasRainWiper(observations);
+  }
 
   function seriesOnlySources(value) {
     var series = new Set(), sku = new Set();
@@ -1347,11 +1419,16 @@
     var merged = {};
     var sources = new Set();
     var rawNames = [];
+    var wipers = [];
     items.forEach(function (row) {
       atomicSources(row["数据来源"]).forEach(function (source) { sources.add(source); });
       Object.keys(row).forEach(function (column) {
         var valueColumn = VALUE_COLUMN_PATTERN.exec(column);
         var evidenceColumn = valueColumn ? valueColumn[1] : column;
+        if (WIPER_FIELDS.has(evidenceColumn)) {
+          collectWiperValue(wipers, evidenceColumn, row[column], valueColumn && valueColumn[2], row["数据来源"]);
+          return;
+        }
         if (evidenceColumns.has(strictEquipmentKey(evidenceColumn))) {
           // These filters need negative/optional source evidence as well as yes.
           if (!Object.prototype.hasOwnProperty.call(merged, column)) {
@@ -1382,6 +1459,7 @@
     var sourceList = Array.from(sources).sort(function (a, b) {
       return a.localeCompare(b, "zh-Hans");
     });
+    setWiperDisplay(merged, wipers);
     merged["数据来源"] = sourceList.join(" + ") || merged["数据来源"] || "-";
     merged["源车型名称"] = rawNames.join(" / ");
     merged["车型名称"] = skuDisplayName(items);
@@ -2659,20 +2737,27 @@
       if (!VERIFIED_PAREN_VALUE_PARENTS.has(parent) || !valueText) { return; }
       var parts = splitDisplaySegments(row[column]);
       if (!parts.length) { return; }
-      var standardParts = [];
+      var readings = [];
+      var source = "";
       var onlyMarkers = parts.every(function (part) {
         var text = stripSourceSegmentPrefix(part);
-        var source = /^(汽车之家|懂车帝|易车)\s*[:：]\s*/.exec(part);
+        var prefix = /^(汽车之家|懂车帝|易车)\s*[:：]\s*/.exec(part);
+        if (prefix) { source = prefix[1] + ":"; }
         if (/^(?:●|标配|支持)$/.test(text)) {
-          standardParts.push((source ? source[1] + ":" : "") + valueText);
+          readings.push(source + valueText);
           return true;
         }
-        return /^(?:[-－—]+|○(?:\s*\d+(?:\.\d+)?万?元|\s*暂无价格|\s*选配|\s*选装)?|选配|选装|无|不支持|待查|未知|暂无|未公布|未提供)$/.test(text);
+        var option = /^(?:○\s*(?:选配|选装)?|选配|选装)\s*(暂无价格|\d+(?:\.\d+)?\s*万?元)?$/.exec(text);
+        if (option) {
+          readings.push(source + "选配 " + valueText + (option[1] ? "（" + option[1] + "）" : ""));
+          return true;
+        }
+        return /^(?:[-－—]+|无|不支持|待查|未知|暂无|未公布|未提供)$/.test(text);
       });
       if (!onlyMarkers) { return; }
-      standardParts.forEach(function (merged) {
-        row[parent] = mergeDistinctColumnValues(row[parent], merged);
-      });
+      if (readings.length) {
+        row[parent] = mergeSpellingAliasValues([row[parent]].concat(readings));
+      }
       delete row[column];
     });
   }
@@ -2686,10 +2771,14 @@
   };
 
   var SEAT_LAYOUT_OPTION_LABELS = "2座 3座 4座 5座 6座 7座 8座 9座 10座 二座 两座 三座 四座 五座 六座 七座 八座 九座 十座".split(" ");
+  var SEAT_LAYOUT_OPTION_COLUMNS = SEAT_LAYOUT_OPTION_LABELS.concat(SEAT_LAYOUT_OPTION_LABELS.map(function (label) {
+    return label + "_2";
+  }));
 
   function normalizeSeatLayoutOptions(row) {
-    var labels = SEAT_LAYOUT_OPTION_LABELS.filter(function (column) {
-      return Object.prototype.hasOwnProperty.call(row, column);
+    var labels = SEAT_LAYOUT_OPTION_COLUMNS.filter(function (column) {
+      return Object.prototype.hasOwnProperty.call(row, column) &&
+        (!column.endsWith("_2") || !Object.prototype.hasOwnProperty.call(row, column.slice(0, -1) + "1"));
     });
     if (!labels.length) { return; }
     var standardSeats = numericObservations("座位数(个)", row["座位数(个)"]);
@@ -2704,7 +2793,7 @@
         var prefix = /^(汽车之家|懂车帝|易车)\s*[:：]/.exec(part);
         var source = prefix ? prefix[1] : "";
         if (!source && sources.length === 1 && /^(汽车之家|懂车帝|易车)$/.test(sources[0])) { source = sources[0]; }
-        return (source ? source + ":" : "") + stripSourceSegmentPrefix(part) + " " + column;
+        return (source ? source + ":" : "") + stripSourceSegmentPrefix(part) + " " + column.replace(/_2$/, "");
       });
       row["座椅布局"] = mergeSpellingAliasValues([row["座椅布局"]].concat(layout));
       delete row[column];
@@ -3006,8 +3095,11 @@
     var columns = [];
     var awaitingObservation = new Set();
     var equipmentColumns = collectEquipmentColumns(rows);
+    var required = new Set(state.config.requiredColumns || []);
     (state.config.defaultVisibleColumns || []).forEach(function (column) {
-      if (rows.some(function (row) { return Object.prototype.hasOwnProperty.call(row, column); }) &&
+      var available = (rows.length > 0 && required.has(column)) ||
+        rows.some(function (row) { return Object.prototype.hasOwnProperty.call(row, column); });
+      if (available &&
           !shouldHideColumn(column, rows, equipmentColumns) && !hasOnlySourcePlaceholders(rows, column)) {
         seen.add(column);
         columns.push(column);
@@ -3341,6 +3433,18 @@
     if (isFeatureCondition(condition)) {
       if (!state.featureFilters[condition.id]) {
         return true;
+      }
+      if (condition.id === "rain_sensor_wiper") {
+        if (typeof row[RAIN_WIPER_MATCH] === "boolean") { return row[RAIN_WIPER_MATCH]; }
+        var wipers = [];
+        Object.keys(row).forEach(function (key) {
+          var split = VALUE_COLUMN_PATTERN.exec(key);
+          var field = split ? split[1] : key;
+          if (WIPER_FIELDS.has(field)) {
+            collectWiperValue(wipers, field, row[key], split && split[2], row["数据来源"]);
+          }
+        });
+        return hasRainWiper(wipers);
       }
       if (condition.id === "mirror_memory") {
         var memory = typedEquipmentFieldEvidence(row, condition.fields || [], MIRROR_MEMORY_VALUES, true);
@@ -5719,6 +5823,7 @@
   }
 
   function snapshotColumnName(column) {
+    if (column === "感应雨刷功能" || column === "雨量感应式雨刷") { return "感应雨刷方式"; }
     if (Object.prototype.hasOwnProperty.call(VERIFIED_SPELLING_ALIASES, column)) {
       return VERIFIED_SPELLING_ALIASES[column];
     }
