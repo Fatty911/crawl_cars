@@ -1405,3 +1405,13 @@ thead .table-column-row th { height: 42px; background: #eef4f6; }
 .sku-details summary { cursor: pointer; }
 .sku-source-links { margin: 6px 0; padding-inline-start: 1.35em; white-space: normal; }
 .sku-source-links a { white-space: nowrap; }
+
+td .equipment-line,
+.card-meta bdi .equipment-line {
+  display: block;
+  border: 0;
+  padding: 0;
+  white-space: normal;
+  line-height: 1.45;
+}
+.equipment-optional { color: var(--muted); font-weight: 400; }
