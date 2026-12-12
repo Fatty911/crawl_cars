@@ -1030,7 +1030,8 @@
       "field": "长(mm)",
       "unit": "mm",
       "defaultMin": "",
-      "defaultMax": "5000"
+      "defaultMax": "5000",
+      "defaultEnabled": false
     },
     {
       "id": "vehicle_height",
@@ -1048,7 +1049,7 @@
       "field": "整备质量(kg)",
       "unit": "kg",
       "defaultMin": "",
-      "defaultMax": "2000"
+      "defaultMax": "2200"
     },
     {
       "id": "rear_wheel_steering",
