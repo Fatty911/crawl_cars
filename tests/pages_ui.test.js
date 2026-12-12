@@ -438,6 +438,7 @@ function loadAppForTest(Clock = Date) {
       renderDataMeta: renderDataMeta,
       renderTableBody: renderTableBody,
       renderTableHead: renderTableHead,
+      enumPanel: () => enumPopup && enumPopup.panel,
       visibleResultColumns: visibleResultColumns,
       tableColumnWidthClass: tableColumnWidthClass,
       formatColumnHeaderText: formatColumnHeaderText,
@@ -1697,7 +1698,7 @@ test("Pages enables the ten distinct core filters by default and after reset", (
 
 test("Pages default visible columns include listing time and range/enum filter columns while excluding boolean filters", () => {
   const config = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "config", "filter_conditions.json"), "utf8"));
-  ["能源类型", "官方指导价", "上市时间", "百公里加速(s)", "纯电续航(km)", "最高车速(km/h)", "长(mm)", "高(mm)", "整备质量(kg)", "最小转弯半径", "风阻系数(Cd)"].forEach((column) => {
+  ["能源类型", "官方指导价", "上市时间", "百公里加速(s)", "纯电续航(km)", "最高车速(km/h)", "长(mm)", "高(mm)", "整备质量(kg)", "最小转弯半径(m)", "风阻系数(Cd)"].forEach((column) => {
     assert.ok(config.defaultVisibleColumns.includes(column), column);
   });
   ["NOA城市领航", "远程启动", "远程控制", "蓝牙/数字钥匙", "座椅记忆", "外后视镜记忆", "热泵管理系统", "热泵空调"].forEach((column) => {
@@ -2463,7 +2464,7 @@ test("all table headers, column chooser and field filters share category/section
   assert.equal(header[0].children.reduce((n,c)=>n+c.colSpan,0), tableCols.length);
   assert.equal(header[1].children.reduce((n,c)=>n+c.colSpan,0), tableCols.length);
   assert.deepEqual(header[2].children.map(c=>c.children[0].children[0].textContent), tableCols.map((c) => hooks.formatColumnHeaderText(c)));
-  assert.ok(tableCols.indexOf("能源类型") < tableCols.indexOf("6万公里保养总成本预估"));
+  assert.ok(tableCols.indexOf("能源类型") < tableCols.indexOf("6万公里保养总成本预估(元)"));
   const options=descendants(elements.get("fieldSelect")).filter(e=>e.tagName==="OPTION");
   const expectedFieldOptions = Array.from(hooks.availableFieldFilterColumns());
   assert.deepEqual(options.map(e=>e.value), expectedFieldOptions);
@@ -2478,7 +2479,7 @@ test("all table headers, column chooser and field filters share category/section
   });
   assert.equal(hooks.columnPath("某陌生配置列").major,"未分类/待确认");
   assert.match(hooks.columnPath("580km尊贵型").minor,/疑似属性值/);
-  assert.equal(hooks.columnPath("6万公里保养总成本预估").major,"基本信息");
+  assert.equal(hooks.columnPath("6万公里保养总成本预估(元)").major,"基本信息");
   assert.equal(hooks.columnPath("4G/5G网络").major,"智能硬件");
   assert.doesNotMatch(hooks.columnPath("4G/5G网络").minor,/疑似|待确认/);
   assert.ok(hooks.state.columns.includes("__custom_equipment"));
@@ -2607,7 +2608,7 @@ test("Pages maps every configured default-visible column into a real category in
   assert.equal(hooks.columnPath("宽(mm)").major, "外部/防盗");
   assert.equal(hooks.columnPath("高(mm)").major, "外部/防盗");
   assert.equal(hooks.columnPath("换挡形式").major, "底盘与操控");
-  assert.equal(hooks.columnPath("最小转弯半径").major, "底盘与操控");
+  assert.equal(hooks.columnPath("最小转弯半径(m)").major, "底盘与操控");
   assert.equal(hooks.columnPath("最大快充功率(kw)").major, "动力参数");
   assert.equal(hooks.columnPath("VTOL最大对外放电功率").major, "动力参数");
   assert.equal(hooks.columnPath("零整比").major, "基本信息");
@@ -2686,7 +2687,7 @@ test("live saved dataset classifies canonical schema columns instead of the pend
   config.defaultVisibleColumns.filter((column) => columns.has(column)).forEach((column) => {
     assert.equal(hooks.columnPath(column).major === "未分类/待确认", false, "真实数据里的默认展示列落入待确认：" + column);
   });
-  ["长(mm)", "宽(mm)", "高(mm)", "换挡形式", "最小转弯半径", "最大快充功率(kw)", "VTOL最大对外放电功率", "零整比"].forEach((column) => {
+  ["长(mm)", "宽(mm)", "高(mm)", "换挡形式", "最小转弯半径(m)", "最大快充功率(kw)", "VTOL最大对外放电功率", "零整比"].forEach((column) => {
     assert.ok(columns.has(column), "真实数据里应有该规范列：" + column);
     assert.equal(hooks.columnPath(column).major === "未分类/待确认", false, column);
   });
@@ -4043,7 +4044,7 @@ test("turning_radius and drag_coefficient defaults apply allowMissing semantics 
       "驱动方式": "双电机四驱",
       "长x宽x高(mm)": "4800x1900x1450"
     });
-    if (radius !== undefined) { item["最小转弯半径"] = radius; }
+    if (radius !== undefined) { item["最小转弯半径(m)"] = radius; }
     if (cd !== undefined) { item["风阻系数(Cd)"] = cd; }
     config.conditions.filter((c) => ["feature", "pagesFeature"].includes(c.type)).forEach((c) => {
       item[c.fields[0]] = c.requireKeyword ? c.keywords[0] : "支持";
@@ -4094,7 +4095,7 @@ test("normalizeDisplayValues deduplicates cross-source suspension, shifter, unit
   assert.equal(disp["后悬挂形式"], "五连杆式独立悬架");
   assert.equal(disp["前轮胎规格"], "245/50 R20");
   assert.equal(disp["换挡形式"], "电子怀挡换挡");
-  assert.equal(disp["最小转弯半径"], "5.7m");
+  assert.equal(disp["最小转弯半径(m)"], 5.7);
   assert.equal(disp["扬声器数量"], "6");
   assert.equal(disp["经销商参考价"], "13.98万");
   assert.equal(disp["上坡辅助"], "●");
@@ -4218,7 +4219,7 @@ test("compact table sizes columns tightly, clusters non-boolean filters upfront,
   }
   const idxEnergy = config.defaultVisibleColumns.indexOf("能源类型");
   const idxDrag = config.defaultVisibleColumns.indexOf("风阻系数(Cd)");
-  const idxCost = config.defaultVisibleColumns.indexOf("6万公里保养总成本预估");
+  const idxCost = config.defaultVisibleColumns.indexOf("6万公里保养总成本预估(元)");
   assert.ok(idxEnergy > 0 && idxDrag > idxEnergy && idxCost > idxDrag);
 
   // Check concrete/tire cleanup, pickup/SEA hiding, 手机远程控制 & 备胎规格 merging, and hierarchy fixes
@@ -4260,7 +4261,7 @@ test("compact table sizes columns tightly, clusters non-boolean filters upfront,
   assert.equal(config.columnHierarchy["感应雨刷功能"], undefined);
 
   // Render table mode and check tight inline column width styles
-  hooks.state.visibleColumns.add("6万公里保养总成本预估");
+  hooks.state.visibleColumns.add("6万公里保养总成本预估(元)");
   hooks.state.visibleColumns.add("前轮胎规格");
   hooks.state.mode = "table";
   hooks.renderTableHead();
@@ -4545,7 +4546,7 @@ test("range inputs adapt step to 10x representative decimal precision with outli
     }));
   }
   hooks.initializeRows(rows);
-  hooks.state.visibleColumns.add("最小转弯半径");
+  hooks.state.visibleColumns.add("最小转弯半径(m)");
   hooks.state.visibleColumns.add("风阻系数(Cd)");
   hooks.state.visibleColumns.add("整备质量(kg)");
   hooks.state.visibleColumns.add("自定义精度(u)");
@@ -4553,7 +4554,7 @@ test("range inputs adapt step to 10x representative decimal precision with outli
 
   assert.equal(hooks.numericStepForColumn("整备质量(kg)"), "10");
   assert.equal(hooks.numericStepForColumn("自定义精度(u)"), "1");
-  assert.equal(hooks.numericStepForColumn("最小转弯半径"), "0.1");
+  assert.equal(hooks.numericStepForColumn("最小转弯半径(m)"), "0.1");
   assert.equal(hooks.numericStepForColumn("风阻系数(Cd)"), "0.01");
 
   const centerInputs = descendants(elements.get("centerConditionList")).filter((n) => n.type === "number");
@@ -4800,7 +4801,7 @@ test("unit-bearing dimension headers wrap onto two lines with narrower column wi
   assert.equal(hooks.formatColumnHeaderText("整备质量(kg)"), "整备\n质量(kg)");
   assert.equal(hooks.formatColumnHeaderText("官方指导价"), "官方\n指导价");
   assert.equal(hooks.formatColumnHeaderText("百公里加速(s)"), "百公里\n加速(s)");
-  assert.equal(hooks.formatColumnHeaderText("最小转弯半径"), "最小\n转弯半径");
+  assert.equal(hooks.formatColumnHeaderText("最小转弯半径(m)"), "最小转弯\n半径(m)");
 
   hooks.initializeRows([
     Object.assign(row("懂车帝", 2026, "尺寸样本"), {
@@ -4812,14 +4813,14 @@ test("unit-bearing dimension headers wrap onto two lines with narrower column wi
       "最小转弯半径": "5.5m",
     }),
   ]);
-  const cols = ["车型名称", "长(mm)", "高(mm)", "整备质量(kg)", "官方指导价", "百公里加速(s)", "最小转弯半径"];
+  const cols = ["车型名称", "长(mm)", "高(mm)", "整备质量(kg)", "官方指导价", "百公里加速(s)", "最小转弯半径(m)"];
   const widthMap = hooks.computeTableColumnWidthMap(cols, hooks.state.rows);
   assert.ok(widthMap["长(mm)"] <= 56, `长(mm) width=${widthMap["长(mm)"]}`);
   assert.ok(widthMap["高(mm)"] <= 56, `高(mm) width=${widthMap["高(mm)"]}`);
   assert.ok(widthMap["整备质量(kg)"] <= 72, `整备质量(kg) width=${widthMap["整备质量(kg)"]}`);
   assert.ok(widthMap["官方指导价"] <= 66, `官方指导价 width=${widthMap["官方指导价"]}`);
   assert.ok(widthMap["百公里加速(s)"] <= 66, `百公里加速(s) width=${widthMap["百公里加速(s)"]}`);
-  assert.ok(widthMap["最小转弯半径"] <= 70, `最小转弯半径 width=${widthMap["最小转弯半径"]}`);
+  assert.ok(widthMap["最小转弯半径(m)"] <= 70, `最小转弯半径 width=${widthMap["最小转弯半径(m)"]}`);
 
   hooks.state.visibleColumns = new Set(cols);
   hooks.renderTableHead();
@@ -4828,7 +4829,7 @@ test("unit-bearing dimension headers wrap onto two lines with narrower column wi
   assert.ok(headerTexts.includes("整备\n质量(kg)"));
   assert.ok(headerTexts.includes("官方\n指导价"));
   assert.ok(headerTexts.includes("百公里\n加速(s)"));
-  assert.ok(headerTexts.includes("最小\n转弯半径"));
+  assert.ok(headerTexts.includes("最小转弯\n半径(m)"));
 });
 
 test("consolidates warranty, V2L discharge, and rear seat folding aliases cleanly without losing distinct DC discharge", () => {
@@ -4996,9 +4997,9 @@ test("normalizes VTOL discharge, L2 levels, TOPS compute + 2-line header, turnin
   assert.equal(hooks.state.rows[3]["辅助驾驶芯片算力(TOPS)"], "待查");
   assert.equal(hooks.state.rows[4]["辅助驾驶芯片算力(TOPS)"], "254");
 
-  assert.equal(hooks.state.rows[0]["最小转弯半径"], "5.5m");
-  assert.equal(hooks.state.rows[1]["最小转弯半径"], "5.5m");
-  assert.equal(hooks.state.rows[2]["最小转弯半径"], "5.5m");
+  assert.equal(hooks.state.rows[0]["最小转弯半径(m)"], 5.5);
+  assert.equal(hooks.state.rows[1]["最小转弯半径(m)"], 5.5);
+  assert.equal(hooks.state.rows[2]["最小转弯半径(m)"], 5.5);
 
   assert.equal(hooks.state.rows[0]["行李舱电源接口"], "12V");
   assert.equal(hooks.state.rows[1]["行李舱电源接口"], "●");
@@ -5290,4 +5291,81 @@ test("frontend defaults supersede archive settings and fall back for legacy host
   assert.equal(app.hooks.state.rangeFilters.vehicle_length, undefined);
   available = false;
   assert.equal(await app.hooks.loadFilterConfig(), legacy);
+});
+
+test("unit columns migrate old names and keep numeric observations, zero and range filters", () => {
+  const { hooks, elements } = loadAppForTest();
+  hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  const radius = "最小转弯半径(m)", cost = "6万公里保养总成本预估(元)";
+  hooks.initializeRows([
+    {...row("易车", 2026, "单值"), "最小转弯半径": "汽车之家:5.70m|懂车帝:5.7", "6万公里保养总成本预估": "3240.0元"},
+    {...row("易车", 2026, "分歧"), [radius]: "5.7", "最小转弯半径": "5.9m", [cost]: "0元"},
+    {...row("易车", 2026, "边界"), "最小转弯半径_m_":"5.5米", "6万公里保养总成本预估": "4200.00元|4200"},
+  ]);
+  const [a,b,c] = hooks.state.rows;
+  assert.equal(a[radius],5.7);
+  assert.equal(a[cost],3240);
+  assert.equal(b[cost],0);
+  assert.deepEqual(Array.from(b[radius]),[5.7,5.9]);
+  assert.equal(c[radius],5.5);
+  assert.equal(c[cost],4200);
+  assert.ok(!hooks.state.columns.includes("最小转弯半径"));
+  assert.ok(!hooks.state.columns.includes("6万公里保养总成本预估"));
+  hooks.clearAllFilters();
+  hooks.state.visibleColumns = new Set([radius,cost]);
+  hooks.renderTableHead();
+  for (const column of [radius, cost]) {
+    const inputs=descendants(elements.get("tableHead")).filter(x=>x.dataset?.column===column && x.type==="number");
+    assert.deepEqual(inputs.map(i=>i.dataset.columnBound),["min","max"]);
+  }
+  hooks.applySnapshot({...hooks.snapshotFilters(),visibleColumns:["6万公里保养总成本预估","最小转弯半径"],
+    columnFilters:{"最小转弯半径":{operator:"range",max:"5.7"},"6万公里保养总成本预估":{operator:"lte",value:"3240元"}}});
+  assert.ok(hooks.state.visibleColumns.has(cost) && hooks.state.visibleColumns.has(radius));
+  assert.deepEqual(Array.from(hooks.getFilteredRows(),r=>r["车型名称"]),["单值"]);
+});
+
+test("table and sidebar enum pickers support exact OR, composite names, history and manual input", () => {
+  const {hooks,elements} = loadAppForTest();
+  const column="进气形式";
+  hooks.state.config = {conditions:[], defaultVisibleColumns:[column,"电机类型"]};
+  hooks.initializeRows(["涡轮增压","双涡轮增压","自然吸气","易车:涡轮增压|懂车帝:涡轮增压","未知"].map((s,i)=>
+    ({...row("易车",2026,"试驾"+i), [column]:s, 电机类型:i===1 ? "交流异步" : "永磁/同步"})));
+  hooks.clearAllFilters();
+  hooks.state.mode="table";
+  hooks.renderEverything();
+  const head=elements.get("tableHead");
+  const header=()=>descendants(head).find(el=>el.dataset?.column===column && el.tagName==="INPUT");
+  const picker=()=>hooks.enumPanel();
+  const choices=()=>descendants(picker()).filter(el=>el.type==="checkbox");
+  const apply=()=>descendants(picker()).find(el=>el.tagName==="BUTTON" && el.textContent.startsWith("应用")).dispatch("click");
+  const check=(term)=>{const input=choices().find(el=>el.value===term);input.checked=true;input.dispatch("change");};
+  header().dispatch("focus");
+  assert.equal(choices()[0].value,"涡轮增压");
+  assert.equal(choices().length,3);
+  check("涡轮增压");check("自然吸气");apply();
+  assert.equal(picker(),null);
+  assert.equal(hooks.getFilteredRows().length,3);
+  const saved=JSON.parse(JSON.stringify(hooks.snapshotFilters()));
+  const edit=header();edit.value="涡轮";head.dispatch("input",{target:edit});
+  assert.equal(hooks.getFilteredRows().length,3);
+  assert.ok(hooks.getFilteredRows().some(r=>r[column]==="双涡轮增压"));
+  hooks.applySnapshot(saved);
+  assert.equal(hooks.getFilteredRows().length,3);
+  assert.ok(!hooks.getFilteredRows().some(r=>r[column]==="双涡轮增压"));
+  hooks.clearAllFilters();
+  const select=elements.get("fieldSelect");
+  select.value="电机类型";select.dispatch("change");
+  elements.get("fieldValue").dispatch("click");
+  assert.deepEqual(choices().map(i=>i.value), ["永磁/同步","交流异步"]);
+  check("交流异步");apply();
+  assert.equal(hooks.getFilteredRows().length,1);
+  assert.equal(hooks.getFilteredRows()[0][column],"双涡轮增压");
+  assert.ok(hooks.state.visibleColumns.has("电机类型"));
+  hooks.clearAllFilters();
+  select.value = column;
+  select.dispatch("change");
+  elements.get("fieldValue").value = "自然吸气";
+  elements.get("fieldOperator").value = "equals";
+  elements.get("applyFieldFilter").dispatch("click");
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), r => r[column]), ["自然吸气"]);
 });

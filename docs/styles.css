@@ -1416,3 +1416,36 @@ td .equipment-line,
 }
 td .equipment-optional,
 .card-meta .equipment-optional { color: #818b95; font-weight: 400; }
+
+.enum-popup {
+  position: fixed;
+  z-index: 120;
+  width: min(268px, calc(100vw - 16px));
+  max-height: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px #17202624;
+  font-size: 13px;
+}
+.enum-popup strong { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.enum-list { overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
+.enum-list label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 6px;
+  cursor: pointer;
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+}
+.enum-list label:hover, .enum-list label:focus-within { background: var(--accent-soft); }
+.enum-list input[type="checkbox"] { width: 16px; height: 16px; flex: none; margin: 0; accent-color: var(--accent); }
+.enum-actions { display: flex; gap: 8px; justify-content: flex-end; border-top: 1px solid var(--border); padding-top: 6px; }
+.enum-actions button { padding: 4px 10px; font-size: 12px; }
+.enum-actions button:last-child { background: var(--accent); color: white; }
