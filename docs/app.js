@@ -4158,20 +4158,70 @@ const CarsCore = (() => {
   var enumPopup = null;
   var knownEnums = new Set(["供油方式", "进气形式", "缸体材料", "环保标准", "发动机布局", "电机类型", "电池类型"]);
 
-  function enumTerms(value) {
-    // Only the pipe separates independent reports. A slash can belong to a motor type.
-    return Array.from(new Set(columnObservedTerms(value).filter(function (term) {
-      return !/^(?:[●○]|标配|选装|选配|有|是|支持|不详|待定|暂无价格)$/.test(term);
-    })));
+  // Some core switches refer to a list, not a yes/no column. Keep these
+  // available for more precise selection in the field picker as well.
+  var listEnums = new Set([
+    "蓝牙/数字钥匙", "遥控钥匙类型", "钥匙类型", "智能钥匙", "手机App远程控制", "远程控制",
+    "驾驶模式切换", "驾驶模式选择", "语音识别控制系统", "前排座椅功能", "第二排座椅功能",
+    "第三排座椅功能", "座椅记忆", "外后视镜功能", "驾驶辅助影像", "手机互联", "多媒体充电接口"
+  ]);
+
+  function splitEnumList(column, term) {
+    // A slash inside a name or a tire size is not a list delimiter.
+    var text = term.replace(/／/g, "/").replace(/&nbsp;/gi, " ")
+      .replace(/(?:NFC\s*\/\s*RFID|手表\s*\/\s*手环|车况查询\s*\/\s*诊断|车辆定位\s*\/\s*寻车|预约保养\s*\/\s*维修|标准\s*\/\s*舒适|自定义\s*\/\s*个性化)/gi,
+        function (name) { return name.replace(/\s/g, ""); });
+    if (column === "电机类型") {
+      text = text.replace(/\s+/g, "").replace(/(同步|异步|待查)\/?(?=后|永磁|交流|感应|励磁)/g, "$1、");
+    }
+    var parts = [], start = 0, depth = 0;
+    for (var i = 0; i < text.length; i++) {
+      var ch = text[i];
+      if ("(（[【".includes(ch)) { depth++; continue; }
+      if (")）]】".includes(ch)) { depth = Math.max(0, depth - 1); continue; }
+      if (depth) { continue; }
+      var boundary = /[、，;；\n]/.test(ch) ||
+        (ch === "," && !(/\d/.test(text[i - 1]) && /\d/.test(text[i + 1]))) ||
+        (ch === "/" && (/\s/.test(text[i - 1]) || /\s/.test(text[i + 1]))) ||
+        (ch === "+" && /座椅功能|电池类型|电机布局|可变悬挂调节/.test(column));
+      if (!boundary && (ch === "/" || ch === "+") && /钥匙/.test(column)) {
+        boundary = text.slice(start, i).trim().endsWith("钥匙");
+      }
+      if (!boundary && ch === "/" && /座椅功能|识别控制系统|驾驶辅助影像|手机互联/.test(column)) {
+        boundary = !/^(?:USB|NFC|智能手表|手表)$/i.test(text.slice(start, i).trim());
+      }
+      if (boundary) {
+        parts.push(text.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+    parts.push(text.slice(start).trim());
+    return parts;
+  }
+
+  function enumTerms(column, value) {
+    var terms = new Set();
+    columnObservedTerms(value).forEach(function (report) {
+      splitEnumList(column, report).forEach(function (part) {
+        var body = stripSourceSegmentPrefix(part);
+        if (column === "电机类型" && /^[前后](?:待查|未知|未提供|-)$/.test(body)) { return; }
+        var optional = /^(?:○|选配|选装)/.test(body) || /[（(]选[装配][）)]$/.test(body);
+        body = body.replace(/^(?:[●○]|选配|选装|标配)\s*[:：]?\s*/, "")
+          .replace(/[（(](?:选装|选配|标配)[）)]$/, "").trim();
+        if (!isObservedColumnSegment(body) || /^(?:[●○]|标配|选装|选配|有|是|支持|不详|待定|暂无价格|[\d.]+元)$/.test(body)) { return; }
+        terms.add(body + (optional ? "（选配）" : ""));
+      });
+    });
+    return Array.from(terms);
   }
 
   function enumChoices(column) {
     if (!column || isNumericColumn(column) || /(?:ID|名称|时间|日期|编号|链接|价格|质保|保修|描述|说明|备注|年款|网址|选装包)/i.test(column)) { return []; }
     if (enumCache.has(column)) { return enumCache.get(column); }
-    var known = knownEnums.has(column);
+    var known = knownEnums.has(column) || listEnums.has(column);
     var counts = new Map();
     for (var i = 0; i < state.rows.length; i += 1) {
-      var terms = enumTerms(state.rows[i][column]);
+      var terms = enumTerms(column, state.rows[i][column]);
       for (var j = 0; j < terms.length; j += 1) {
         var term = terms[j];
         if (term.length > 48 || /^[●○]|^https?:|[\r\n{}]/i.test(term)) { continue; }
@@ -4221,7 +4271,8 @@ const CarsCore = (() => {
       var choices = enumChoices(column);
       if (!choices.length) { return; }
       var current = state.columnFilters[column];
-      var selected = new Set(current && current.operator === "oneOf" && Array.isArray(current.values) ? current.values : []);
+      var selected = new Set(current && current.operator === "oneOf" && Array.isArray(current.values)
+        ? current.values.filter(function (v) { return choices.includes(v); }) : []);
       var panel = document.createElement("div");
       panel.className = "enum-popup";
       panel.setAttribute("role", "group");
@@ -4352,7 +4403,10 @@ const CarsCore = (() => {
       var filter = state.columnFilters[column];
       rows = rows.filter(function (row) {
         if (filter.operator === "oneOf") {
-          return enumTerms(row[column]).some(function (term) { return filter.values.includes(term); });
+          var matches = function (term) { return filter.values.includes(term); };
+          // Old history can contain an exact compound value. Do not broaden
+          // those selections into an OR of its individual members.
+          return enumTerms(column, row[column]).some(matches) || columnObservedTerms(row[column]).some(matches);
         }
         if (filter.operator === "present") { return columnObservedTerms(row[column]).length > 0; }
         if (filter.operator === "range") {
@@ -4519,7 +4573,7 @@ const CarsCore = (() => {
     var aliases = columnAliasMap();
     (state.config.conditions || []).forEach(function (condition) {
       (condition.fields || []).concat(condition.field || []).forEach(function (field) {
-        if (!field) { return; }
+        if (!field || listEnums.has(snapshotColumnName(field))) { return; }
         excluded.add(field);
         excluded.add(snapshotColumnName(field));
         if (aliases[field]) { excluded.add(aliases[field]); }
@@ -7457,7 +7511,7 @@ const CarsCore = (() => {
 
     function ensureActiveFilterColumnVisible(column) {
       if (!column || state.columns.indexOf(column) === -1) { return; }
-      if (!booleanConditionColumnSet().has(column) && isActiveColumnFilter(state.columnFilters[column])) {
+      if ((!booleanConditionColumnSet().has(column) || listEnums.has(column)) && isActiveColumnFilter(state.columnFilters[column])) {
         state.visibleColumns.add(column);
       }
     }

@@ -440,6 +440,7 @@ function loadAppForTest(Clock = Date) {
       renderTableBody: renderTableBody,
       renderTableHead: renderTableHead,
       enumPanel: () => enumPopup && enumPopup.panel,
+      enumTerms,
       visibleResultColumns: visibleResultColumns,
       tableColumnWidthClass: tableColumnWidthClass,
       formatColumnHeaderText: formatColumnHeaderText,
@@ -5560,4 +5561,62 @@ test("empty results keep filters editable and equal-width column swaps synchroni
   assert.equal(h.getFilteredRows().length,0);
   assert.ok(cols().includes("车型名称"));
   assert.equal(elements.get("emptyState").hidden,false);
+});
+
+test("individual key choices match compound reports in both filter pickers without changing original values", () => {
+  const {hooks:h,elements}=loadAppForTest();
+  h.state.config=JSON.parse(fs.readFileSync(path.join(__dirname,"../config/filter_conditions.json"),"utf8"));
+  const key="蓝牙/数字钥匙";
+  const choices=["遥控钥匙","蓝牙钥匙","UWB数字钥匙","NFC/RFID钥匙","智能手表/手环钥匙"];
+  const all=choices.join(" / ");
+  const sample=(name,value)=>({...row("汽车之家",2026,name),车系:name,[key]:value});
+  h.initializeRows([
+    sample("全部",all), sample("部分","易车:NFC/RFID钥匙 / 蓝牙钥匙|懂车帝:蓝牙钥匙"),
+    sample("单项","UWB数字钥匙"),sample("不同名称","智能遥控钥匙"),
+    sample("选装","○ 蓝牙钥匙"),sample("紧凑","遥控钥匙／UWB数字钥匙／NFC/RFID钥匙")]);
+  h.clearAllFilters();
+  h.state.visibleColumns = new Set(["车型名称",key]);
+  h.state.mode="table";h.renderEverything();
+  assert.ok(h.availableFieldFilterColumns().includes(key));
+  const head=elements.get("tableHead");
+  const open=()=>descendants(head).find(n=>n.tagName==="INPUT" && n.dataset?.column===key).dispatch("click");
+  const boxes=()=>descendants(h.enumPanel()).filter(n=>n.type==="checkbox");
+  const apply=()=>descendants(h.enumPanel()).find(n=>n.tagName==="BUTTON"&&n.textContent.startsWith("应用")).dispatch("click");
+  const pick=(v)=>{const box=boxes().find(n=>n.value===v);box.checked=true;box.dispatch("change");};
+  open();
+  const entries=boxes().map(n=>n.value);
+  assert.deepEqual(entries.slice().sort(),[...choices,"智能遥控钥匙","蓝牙钥匙（选配）"].sort());
+  pick("UWB数字钥匙");apply();
+  const names=()=>Array.from(h.getFilteredRows(),r=>r.车型名称).sort();
+  assert.deepEqual(names(),["全部","单项","紧凑"].sort());
+  open();pick("NFC/RFID钥匙");apply();
+  assert.deepEqual(names(),["全部","单项","紧凑","部分"].sort());
+  const snap=JSON.parse(JSON.stringify(h.snapshotFilters()));
+  h.clearAllFilters();h.applySnapshot(snap);
+  assert.deepEqual(names(),["全部","单项","紧凑","部分"].sort());
+  h.clearAllFilters();h.renderEverything();
+  const field=elements.get("fieldSelect");field.value=key;field.dispatch("change");
+  elements.get("fieldValue").dispatch("focus");
+  assert.deepEqual(boxes().map(n=>n.value),entries);
+  pick("蓝牙钥匙");apply();
+  assert.deepEqual(names(),["全部","部分"].sort(),"optional-only is not the standard choice");
+  assert.equal(h.state.rows.find(r=>r.车型名称==="全部")[key],all);
+  h.state.columnFilters={[key]:{operator:"oneOf",values:[all]}};
+  assert.deepEqual(names(),["全部"]);
+});
+
+test("list delimiters respect compound units, inner names, parentheses and independent reports", () => {
+  const {hooks:h}=loadAppForTest();
+  const split=(col,value)=>Array.from(h.enumTerms(col,value));
+  assert.deepEqual(split("驾驶模式切换","运动 / 经济 / 标准/舒适|经济"),["运动","经济","标准/舒适"]);
+  assert.deepEqual(split("前排座椅功能","加热/通风、按摩(主驾驶、副驾驶)"),["加热","通风","按摩(主驾驶、副驾驶)"]);
+  assert.deepEqual(split("手机App远程控制","车况查询/诊断 / 车辆定位/寻车 / 车主服务（查找充电桩、停车场）"),
+    ["车况查询/诊断","车辆定位/寻车","车主服务（查找充电桩、停车场）"]);
+  assert.deepEqual(split("遥控钥匙类型","智能手表 / 手环钥匙 / NFC / RFID钥匙|●"),["智能手表/手环钥匙","NFC/RFID钥匙"]);
+  assert.deepEqual(split("电机类型","永磁/同步"),["永磁/同步"]);
+  assert.deepEqual(split("电机类型","前感应/异步 后永磁/同步|前感应/异步后永磁/同步"),["前感应/异步","后永磁/同步"]);
+  assert.deepEqual(split("电机类型","前待查/后永磁同步"),["后永磁同步"]);
+  assert.deepEqual(split("前轮胎规格","225/60 R18 / 255/45 R20"),["225/60 R18","255/45 R20"]);
+  assert.deepEqual(split("座椅布局","2+2+3"),["2+2+3"]);
+  assert.deepEqual(split("电池类型","磷酸铁锂电池+三元锂电池"),["磷酸铁锂电池","三元锂电池"]);
 });
