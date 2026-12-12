@@ -412,6 +412,7 @@ function loadAppForTest(Clock = Date) {
       renderCards: renderCards,
       initializeRows: initializeRows,
       loadPublishedRows: loadPublishedRows,
+      loadFilterConfig: loadFilterConfig,
       renderDownloads: renderDownloads,
       renderEverything: renderEverything,
       renderResultsOnly: renderResultsOnly,
@@ -5269,4 +5270,24 @@ test("warranty terms retain restrictions while equivalent values and same listin
   hooks.state.sortLevels = [{field:"上市时间",dir:"asc"}];
   assert.deepEqual(Array.from(hooks.getFilteredRows(), r => r.上市时间.slice(0, 7)).slice(0, 3),
     ["2026-01", "2026-02", "2026-05"]);
+});
+
+test("frontend defaults supersede archive settings and fall back for legacy hosts", async () => {
+  const app = loadAppForTest();
+  const current = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  const legacy = { conditions: [{ id: "curb_weight", type: "range", defaultMax: "2000" }] };
+  let available = true;
+  app.setFetch(async url => {
+    if (url === "frontend-filter-conditions.json") {
+      return available ? {ok:true, json:async () => current} : {ok:false, status:404};
+    }
+    assert.equal(url, "filter_conditions.json");
+    return {ok:true, json:async () => legacy};
+  });
+  app.hooks.state.config = await app.hooks.loadFilterConfig();
+  app.hooks.initializeRows([]);
+  assert.equal(app.hooks.state.rangeFilters.curb_weight.max, "2200");
+  assert.equal(app.hooks.state.rangeFilters.vehicle_length, undefined);
+  available = false;
+  assert.equal(await app.hooks.loadFilterConfig(), legacy);
 });

@@ -7007,9 +7007,17 @@
     els.dataMeta.appendChild(grid);
   }
 
+  function loadFilterConfig() {
+    // An immutable data archive may still pin the original filter_conditions.json.
+    // The frontend overlay publishes its current defaults alongside that file.
+    return fetchJson("frontend-filter-conditions.json").catch(function () {
+      return fetchJson("filter_conditions.json").catch(function () { return fallbackConfig; });
+    });
+  }
+
   function loadData() {
     return Promise.all([
-      fetchJson("filter_conditions.json").catch(function () { return fallbackConfig; }),
+      loadFilterConfig(),
       fetchJson("data/manifest.json").catch(function () { return null; }),
       fetchJson("yiche-sku-series.json").catch(function () { return {}; }),
       fetchJson("yiche-sku-series-additions.json").catch(function () { return {}; })
