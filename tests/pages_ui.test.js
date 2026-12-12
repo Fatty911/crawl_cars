@@ -908,12 +908,26 @@ test("core energy, dimensions and rear-wheel steering have the requested default
   })]);
   const conditions = Object.fromEntries(hooks.state.config.conditions.map(c => [c.id, c]));
   assert.equal(hooks.state.featureFilters.energy_type.join(","), "bev");
+  assert.equal(hooks.state.rangeFilters.vehicle_length, undefined);
+  assert.ok(hooks.conditionMatches({ "长(mm)": "5001mm" }, conditions.vehicle_length));
+  hooks.renderCenterFilters();
+  const center = elements.get("centerConditionList");
+  const lengthToggle = () => descendants(center).find(node =>
+    node.type === "checkbox" && node.dataset.conditionId === "vehicle_length");
+  const toggle = lengthToggle();
+  assert.equal(toggle.checked, false);
+  toggle.checked = true;
+  center.dispatch("change", { target: toggle });
   assert.equal(hooks.state.rangeFilters.vehicle_length.max, "5000");
   assert.equal(hooks.state.rangeFilters.vehicle_height.max, "1500");
   assert.ok(!hooks.state.featureFilters.rear_wheel_steering);
   assert.ok(hooks.conditionMatches(hooks.state.rows[0], conditions.vehicle_length));
   assert.ok(hooks.conditionMatches(hooks.state.rows[0], conditions.vehicle_height));
   assert.equal(hooks.conditionMatches({ "长(mm)": "5001mm" }, conditions.vehicle_length), false);
+  hooks.restoreDefaultFilters();
+  assert.equal(lengthToggle().checked, false);
+  assert.equal(hooks.state.rangeFilters.vehicle_length, undefined);
+  assert.equal(hooks.state.rangeFilters.curb_weight.max, "2200");
   assert.equal(hooks.conditionMatches({ "高(mm)": "1501" }, conditions.vehicle_height), false);
   assert.equal(hooks.conditionMatches({}, conditions.vehicle_height), false);
   assert.ok(hooks.conditionMatches({ "能源类型": "纯电动|纯电" }, conditions.energy_type));
@@ -1710,7 +1724,7 @@ test("Pages range defaults keep acceleration at most 7, speed at least 180, and 
     zero_to_hundred: { min: "0", max: "7" },
     top_speed: { min: "180", max: "" },
     ev_range: { min: "150", max: "" },
-    curb_weight: { min: "", max: "2000" },
+    curb_weight: { min: "", max: "2200" },
     turning_radius: { min: "", max: "5.5" },
     drag_coefficient: { min: "", max: "0.25" }
   });
@@ -1983,9 +1997,8 @@ test("Pages restore-default semantics are schema-driven for range and energy con
     top_speed: { min: "180", max: "" },
     turning_radius: { min: "", max: "5.5" },
     drag_coefficient: { min: "", max: "0.25" },
-    vehicle_length: { min: "", max: "5000" },
     vehicle_height: { min: "", max: "1500" },
-    curb_weight: { min: "", max: "2000" }
+    curb_weight: { min: "", max: "2200" }
   });
   assert.equal(hooks.state.featureFilters.energy_type.join(","), "bev");
   assert.equal(hooks.state.search, "");
@@ -3634,7 +3647,7 @@ test("SPU card SKU titles strip redundant series prefix, unify leading year, and
   ]);
 });
 
-test("curb_weight core condition defaults to <= 2000 kg and filters multi-source weights safely", () => {
+test("curb_weight core condition defaults to <= 2200 kg and filters multi-source weights safely", () => {
   const { elements, hooks } = loadAppForTest();
   const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../docs/filter_conditions.json"), "utf8"));
   hooks.state.config = config;
@@ -3656,15 +3669,15 @@ test("curb_weight core condition defaults to <= 2000 kg and filters multi-source
   };
   hooks.initializeRows([
     base("轻盈版", "1850"),
-    base("临界版", "2000"),
-    base("超重版", "2001"),
-    base("冲突超重版", "汽车之家:1950|懂车帝:2050"),
+    base("临界版", "2200"),
+    base("超重版", "2201"),
+    base("冲突超重版", "汽车之家:1950|懂车帝:2250"),
     base("缺失质量版", undefined),
   ]);
   hooks.renderEverything();
   assert.deepEqual(Array.from(hooks.getFilteredRows(), (item) => item["车型名称"]), ["轻盈版", "临界版"]);
   const tags = elements.get("selectedTags").children.map((tag) => tag.textContent);
-  assert.ok(tags.includes("整备质量 ≤2000"));
+  assert.ok(tags.includes("整备质量 ≤2200"));
 });
 
 test("value-as-header cleanup folds paren values and hides low-brand option/package leaks while preserving real specs", () => {
@@ -4838,7 +4851,7 @@ test("consolidates warranty, V2L discharge, and rear seat folding aliases cleanl
       "首任车主电池组质保": "不限年限/不限里程",
     }),
   ]);
-  assert.equal(hooks.state.rows[0]["电池组质保"], "八年或16万公里");
+  assert.equal(hooks.state.rows[0]["电池组质保"], "8年或16万公里");
   assert.equal(hooks.state.rows[1]["电池组质保"], "终身质保/非营运");
   assert.equal(hooks.state.rows[2]["电池组质保"], "不限年限/不限里程");
   assert.equal(hooks.state.rows[0]["VTOL最大对外放电功率"], "6kW");
@@ -4877,7 +4890,7 @@ test("multi-value tire specs wrap standard vs optional wheel sizes onto separate
   const { elements, hooks, flushFrames } = loadAppForTest();
   hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
   assert.equal(hooks.formatTableCellDisplayText("前轮胎规格", "225/60 R18"), "225/60 R18");
-  assert.equal(hooks.formatTableCellDisplayText("前轮胎规格", "225/60 R18 / 255/45 R20|225/60 R18"), "225/60 R18\n255/45 R20");
+  assert.equal(hooks.formatTableCellDisplayText("前轮胎规格", "225/60 R18 / 255/45 R20|225/60 R18"), "● 225/60 R18\n○ 255/45 R20");
 
   hooks.initializeRows([
     Object.assign(row("汽车之家", 2026, "选装轮胎样本"), {
@@ -4894,7 +4907,17 @@ test("multi-value tire specs wrap standard vs optional wheel sizes onto separate
   const widthMap = hooks.computeTableColumnWidthMap(["车型名称", "前轮胎规格", "后轮胎规格"], hooks.state.rows);
   assert.ok(widthMap["前轮胎规格"] <= 110, `前轮胎规格 width=${widthMap["前轮胎规格"]}`);
   const rowCells = elements.get("tableBody").children[0].children;
-  assert.equal(rowCells[1].textContent, "225/60 R18\n255/45 R20");
+  for (const cell of [rowCells[1], rowCells[2]]) {
+    assert.deepEqual(cell.children.map(el => el.textContent), ["● 225/60 R18", "○ 255/45 R20"]);
+    assert.ok(cell.children[1].className.includes("equipment-optional"));
+    assert.ok(!cell.children[0].className.includes("equipment-optional"));
+  }
+  assert.equal(hooks.formatTableCellDisplayText("后轮胎规格", "225/60 R18|255/45 R20"),
+    "225/60 R18\n255/45 R20", "differing source reports alone do not prove optionality");
+  assert.equal(hooks.formatTableCellDisplayText("后轮胎规格", "245/45 R20 / 245/40 R21 / 255/45 R20"),
+    "● 245/45 R20\n○ 245/40 R21\n○ 255/45 R20");
+  assert.equal(hooks.formatTableCellDisplayText("前轮胎规格", "● 225/60 R18 / ○ 255/45 R20"),
+    "● 225/60 R18\n○ 255/45 R20");
   assert.ok(String(rowCells[1].className).split(/\s+/).includes("col-multiline-cell"));
 });
 
@@ -5218,4 +5241,32 @@ test("a standalone optional seat-count status belongs to the seat layout", () =>
   assert.equal(option["座位数(个)"], "5");
   assert.equal(option["7座_2"], undefined);
   assert.equal(bundle["座椅布局"], sample["座椅布局"]);
+});
+
+test("warranty terms retain restrictions while equivalent values and same listing months collapse", () => {
+  const { hooks } = loadAppForTest();
+  const note = "（责任免除条款以官方为准）";
+  const unlimited = "不限年限/不限里程(责任免除条款以官方为准)";
+  const limited = "终身质保/非营运" + note;
+  const sample = (name, launch, term) => ({ ...row("易车", 2026, name), 上市时间: launch, 整车质保: term });
+  hooks.initializeRows([
+    sample("甲", "汽车之家:2026-06-16|懂车帝:2026.06", "8年或16万公里|八年或16万公里"),
+    sample("乙", "易车:2026-09-15|懂车帝:2026.06|汽车之家:2026-09-02", unlimited + "|" + limited + "|终身质保" + note),
+    sample("丙", "2026-01-13", "汽车之家:十年或二十万公里|懂车帝:10年或20万公里"),
+    sample("丁", "2026.02", unlimited + "|首任车主" + limited),
+    sample("戊", "2026.05", "8年或16万公里|八年或15万公里"),
+  ]);
+  const [a,b,c,d,e] = hooks.state.rows;
+  assert.equal(a.上市时间, "2026-06");
+  assert.equal(a.整车质保, "8年或16万公里");
+  assert.equal(b.整车质保, limited);
+  assert.equal(b.上市时间, "懂车帝:2026-06|易车、汽车之家:2026-09");
+  assert.equal(c.上市时间, "2026-01");
+  assert.equal(c.整车质保, "10年或20万公里");
+  assert.equal(d.整车质保, "不限年限/不限里程" + note + "|首任车主" + limited);
+  assert.equal(e.整车质保, "8年或16万公里|8年或15万公里");
+  hooks.clearAllFilters();
+  hooks.state.sortLevels = [{field:"上市时间",dir:"asc"}];
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), r => r.上市时间.slice(0, 7)).slice(0, 3),
+    ["2026-01", "2026-02", "2026-05"]);
 });

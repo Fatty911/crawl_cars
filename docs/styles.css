@@ -1414,4 +1414,5 @@ td .equipment-line,
   white-space: normal;
   line-height: 1.45;
 }
-.equipment-optional { color: var(--muted); font-weight: 400; }
+td .equipment-optional,
+.card-meta .equipment-optional { color: #818b95; font-weight: 400; }

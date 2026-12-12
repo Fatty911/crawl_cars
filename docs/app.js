@@ -34,7 +34,7 @@
     zero_to_hundred: { min: "0", max: "7" },
     top_speed: { min: "180", max: "" },
     ev_range: { min: "150", max: "" },
-    curb_weight: { min: "", max: "2000" },
+    curb_weight: { min: "", max: "2200" },
     turning_radius: { min: "", max: "5.5" },
     drag_coefficient: { min: "", max: "0.25" }
   };
@@ -286,7 +286,7 @@
   function cloneDefaultRangeFilters() {
     var result = {};
     (state.config.conditions || []).forEach(function (condition) {
-      if (condition.type === "range") {
+      if (condition.type === "range" && condition.defaultEnabled !== false) {
         var norm = normalizeRangeBounds(
           condition.defaultMin != null ? String(condition.defaultMin) : "",
           condition.defaultMax != null ? String(condition.defaultMax) : "",
@@ -651,6 +651,35 @@
     return null;
   }
 
+  function warrantyText(text) {
+    // Only normalize quantities with units. Never rewrite 三电 or 首任车主.
+    var digits = "零一二三四五六七八九";
+    return text.replace(/[（(]责任免除条款以官方为准[）)]/g, "（责任免除条款以官方为准）")
+      .replace(/[一二三四五六七八九十两]+(?=年|万公里)/g, function (word) {
+        var match = /^([一二三四五六七八九]?)十([一二三四五六七八九]?)$/.exec(word);
+        if (match) { return String((match[1] ? digits.indexOf(match[1]) : 1) * 10 + digits.indexOf(match[2])); }
+        if (word === "两") { return "2"; }
+        return word.length === 1 ? String(digits.indexOf(word)) : word;
+      });
+  }
+
+  function displayListingMonths(value) {
+    var groups = new Map();
+    var parts = splitDisplaySegments(value);
+    for (var i = 0; i < parts.length; i += 1) {
+      var m = /^(?:(汽车之家|懂车帝|易车)\s*[:：]\s*)?((?:19|20)\d{2})\s*[.\/年-]\s*(0?[1-9]|1[0-2])(?:月(?:\d{1,2}日)?|[.\/-]\d{1,2})?$/.exec(parts[i]);
+      if (!m) { return value; }
+      var month = m[2] + "-" + m[3].padStart(2, "0");
+      if (!groups.has(month)) { groups.set(month, new Set()); }
+      if (m[1]) { groups.get(month).add(m[1]); }
+    }
+    if (!groups.size) { return value; }
+    return Array.from(groups.keys()).sort().map(function (month) {
+      var providers = Array.from(groups.get(month));
+      return (groups.size > 1 && providers.length ? providers.join("、") + ":" : "") + month;
+    }).join("|");
+  }
+
   function normalizeGeneralCellDisplay(column, rawValue) {
     if (GENERAL_CELL_SKIP_COLS[column] || typeof rawValue !== "string") { return rawValue; }
     var text = String(rawValue).trim();
@@ -665,6 +694,20 @@
       return { source: source, body: body };
     }).filter(function (entry) { return Boolean(entry.body); });
     if (!entries.length) { return rawValue; }
+
+    if (/质保|保修/.test(column)) {
+      entries.forEach(function (entry) { entry.body = warrantyText(entry.body); });
+      // Preserve the stricter wording only for matching scope and disclaimer.
+      var terms = new Set(entries.map(function (entry) { return entry.body; }));
+      entries = entries.filter(function (entry) {
+        var match = /^(首任车主)?(?:不限年限[／/]不限里程|终身质保)(（责任免除条款以官方为准）)?$/.exec(entry.body);
+        if (!match) { return true; }
+        var base = (match[1] || "") + "终身质保";
+        var notice = match[2] || "";
+        if (terms.has(base + "/非营运" + notice)) { return false; }
+        return entry.body === base + notice || !terms.has(base + notice);
+      });
+    }
 
     if (CONCRETE_SPEC_COLUMNS.has(column)) {
       var hasConcreteSpec = entries.some(function (entry) {
@@ -758,6 +801,7 @@
           writable: true
         });
       }
+      if (next["上市时间"]) { next["上市时间"] = displayListingMonths(next["上市时间"]); }
       if (next["能源类型"] != null) { next["能源类型"] = normalizeEnergyText(next["能源类型"]); }
       if (next["官方指导价"] != null) { next["官方指导价"] = normalizePriceText(next["官方指导价"]); }
       ["纯电续航(km)", "综合续航(km)", "综合油耗(L/100km)", "最低荷电状态油耗(L/100km)", "百公里加速(s)"].forEach(function (field) {
@@ -3684,8 +3728,8 @@
       if (ap === null || bp === null) { return ap === bp ? 0 : ap === null ? 1 : -1; }
       result = ap - bp;
     } else {
-      var an = firstNumber(av);
-      var bn = firstNumber(bv);
+      var an = level.field === "上市时间" ? listingYearMonth(av) : firstNumber(av);
+      var bn = level.field === "上市时间" ? listingYearMonth(bv) : firstNumber(bv);
       result = an !== null && bn !== null ? an - bn : String(av || "").localeCompare(String(bv || ""), "zh-Hans", { numeric: true });
     }
     return level.dir === "desc" ? -result : result;
@@ -4347,7 +4391,7 @@
     }
     if (!/[○●]|选配|选装|标配/.test(text)) { return text; }
     var regular = [], optional = [];
-    text.split(/\s*(?:\||\n|[／/](?=(?:前|后|主|副)?[●○])| +(?=[●○]))\s*/).forEach(function (part) {
+    text.replace(/&nbsp;/gi, " ").split(/\s*(?:\||\n|[／/](?=\s*(?:前|后|主|副)?(?:[●○]|选[装配](?=\s|[:：]|$)))| +(?=[●○]))\s*/).forEach(function (part) {
       if (!part) { return; }
       var pair = column === DRIVING_ASSIST_TOPS_COLUMN && PAIRED_DRIVING_ASSIST_TOPS.exec(part);
       if (pair) { part = pair[1] + " " + pair[3] + " TOPS"; }
@@ -4381,23 +4425,29 @@
     });
   }
 
+  function tireDisplayText(text) {
+    // A pipe separates reports, not trim levels. Split only between complete
+    // tire sizes and never at the aspect-ratio slash in 225/60 R18.
+    var lines = [];
+    splitDisplaySegments(text).forEach(function (report) {
+      var sizes = report.split(/\s*[／/]\s*(?=(?:[●○]\s*)?\d{3}[／/]\d{2}\s*(?:Z?R)\s*\d{2})/i);
+      var marked = /[●○]|标配|选装|选配/.test(report);
+      sizes.forEach(function (size, index) {
+        var line = size.trim();
+        if (!marked && sizes.length > 1) { line = (index ? "○ " : "● ") + line; }
+        if (line && lines.indexOf(line) < 0) { lines.push(line); }
+      });
+    });
+    return lines.filter(function (line) {
+      return !lines.includes("● " + line) && !lines.includes("○ " + line);
+    }).join("\n");
+  }
+
   function formatTableCellDisplayText(column, rawValue, row) {
     var text = rawValue == null || rawValue === "" ? "-" : String(rawValue);
-    var equipment = equipmentDisplayText(column, text, row);
-    if (equipment !== text) { return equipment; }
-    if (TIRE_SPEC_COLUMNS.has(column) && text !== "-" && /(?:\||\s+\/\s+|／)/.test(text)) {
-      var seen = [];
-      text.split(/\s*\|\s*|\s+\/\s+|\s*／\s*/).forEach(function (part) {
-        var trimmed = part.trim();
-        if (trimmed && seen.indexOf(trimmed) === -1) {
-          seen.push(trimmed);
-        }
-      });
-      if (seen.length > 1) {
-        return seen.join("\n");
-      }
-    }
-    return text;
+    if (TIRE_SPEC_COLUMNS.has(column)) { text = tireDisplayText(text); }
+    if (column === "上市时间") { return text.split("|").join("\n"); }
+    return equipmentDisplayText(column, text, row);
   }
 
   function formatTableModelDisplayName(row, visibleColumns) {
@@ -5533,7 +5583,7 @@
     if (level.field === "上市时间") {
       var rawDate = row[level.field];
       if (!rawDate) { return null; }
-      var dateNumber = firstNumber(rawDate);
+      var dateNumber = listingYearMonth(rawDate);
       if (dateNumber != null) { return dateNumber; }
       return String(rawDate);
     }
