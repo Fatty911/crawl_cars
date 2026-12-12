@@ -2588,6 +2588,24 @@ test("noncanonical equality-guard price keys never become NaN numeric representa
   assert.equal(hooks.skuPrice({"官方指导价":"35.80万|358000元"}),35.8);
 });
 
+test("custom ordering compares complete class sets without rewriting source reports", () => {
+  const { hooks } = loadAppForTest();
+  hooks.state.config = { conditions: [] };
+  hooks.state.saleScope = "all";
+  for (const [field, mixed, single, group, individual] of [
+    ["能源类型", "易车:纯电动|增程式|纯电", "纯电动", "增程|纯电", "纯电"],
+    ["驱动方式", "前置四驱|懂车帝:特殊驱动|双电机四驱", "双电机四驱", "特殊驱动|四驱", "四驱"]
+  ]) {
+    hooks.state.rows = [{ [field]: single }, { [field]: mixed }];
+    const ordered = customOrder => {
+      hooks.state.sortLevels = [{ field, dir: "asc", customOrder }];
+      return Array.from(hooks.getFilteredRows(), item => item[field]);
+    };
+    assert.deepEqual(ordered(group + "," + individual), [mixed, single]);
+    assert.deepEqual(ordered(individual + "," + group), [single, mixed]);
+  }
+});
+
 test("custom energy ordering distinguishes HEV from PHEV and retains mixed-energy observations", () => {
   const {hooks}=loadAppForTest();
   hooks.initializeRows([

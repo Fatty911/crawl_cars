@@ -4013,12 +4013,7 @@ const CarsCore = (() => {
     var text = normalizeText(value);
     if (field === "能源类型" || field === "驱动方式") {
       var classifier = field === "驱动方式" ? driveClassOf : energyClassOf;
-      var classes = [];
-      splitDisplaySegments(text).forEach(function (part) {
-        var token = classifier(part) || stripSourceSegmentPrefix(part);
-        if (token && classes.indexOf(token) === -1) { classes.push(token); }
-      });
-      return classes.sort().join("|");
+      return CarsCore.enumSetKey([text], splitDisplaySegments, part => classifier(part) || stripSourceSegmentPrefix(part));
     }
     return text;
   }
