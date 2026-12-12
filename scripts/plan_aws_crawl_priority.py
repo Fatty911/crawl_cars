@@ -71,7 +71,41 @@ def eligible_ranks(rankings, today, source):
     return result
 
 
-def plan(document, today, trim_budget, *, max_budget=30, max_series=30):
+def gap_catalogs(catalogs, today, history):
+    """Share a rank only across unambiguous exact brand/series peers.
+
+    Count accepted source-series observations for pacing, never as SKU matches.
+    Stale or missing ranks cannot justify slowing down the catch-up.
+    """
+    groups = {}
+    for source, catalog in catalogs.items():
+        signals = eligible_ranks(catalog.get("rankings", {}), today, source)
+        for item in catalog["targets"]:
+            t = item["target"]
+            sid = target_identity(source, t)
+            key = (t["brand"].strip().casefold(), (t["name"] if source == "dongchedi" else t["series"]).strip().casefold())
+            ranks = [values[sid] for values in signals.values() if sid in values]
+            groups.setdefault(key, []).append((source, sid, item, min(ranks, default=10**9)))
+    priorities = {source: {} for source in catalogs}
+    hot = covered = 0
+    for group in groups.values():
+        if len({entry[0] for entry in group}) != len(group):
+            continue
+        best = min(entry[3] for entry in group)
+        recent = {source for source, sid, _, _ in group if history.get(source, {}).get(sid)
+                  and age(history[source][sid], today) <= 30}
+        if best <= 100 and len(group) >= 2:
+            hot += 1
+            covered += int(len(recent) >= 2)
+        for source, sid, item, _ in group:
+            gap = item.get("missing_source") or (source not in recent and len(group) >= 2)
+            peers = len(recent - {source})
+            # A confirmed gap beats routine refresh. Prefer ready peers at equal rank.
+            priorities[source][sid] = (not gap, best, -peers)
+    return priorities, hot, covered
+
+
+def plan(document, today, trim_budget, *, max_budget=30, max_series=30, gap_order=None):
     if type(max_budget) is not int or not 1 <= max_budget <= 120:
         raise ValueError("max_budget must be 1 to 120")
     if type(max_series) is not int or not 1 <= max_series <= 30:
@@ -143,6 +177,12 @@ def plan(document, today, trim_budget, *, max_budget=30, max_series=30):
                 limit -= row["cost"]
         return limit
 
+    if gap_order is not None:
+        # Use the entire batch for the highest priority due gaps first.
+        queues["new_gap"] = sorted((row for row in candidates if row["id"] in gap_order
+                                    and due(row, "new_gap") and not gap_order[row["id"]][0]),
+                                   key=lambda row: (*gap_order[row["id"]], *oldest(row)))
+        budgets = {"hot": 0, "oldest": 0, "new_gap": trim_budget}
     for lane in ("new_gap", "hot", "oldest"):
         allocate(lane, budgets[lane])
     remaining = trim_budget - sum(used.values())

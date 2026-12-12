@@ -1,0 +1,15 @@
+{
+  "cadence": "semi_monthly",
+  "timezone_offset_hours": 8,
+  "window_start": "08:00",
+  "window_end": "20:00",
+  "start_days": [
+    1,
+    16
+  ],
+  "jitter_day_max": 1,
+  "start_time": "08:00",
+  "start_jitter_minutes": 119,
+  "daily_gap": true,
+  "backfill_cooldown_minutes": 15
+}
