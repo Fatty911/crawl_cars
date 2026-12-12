@@ -2465,7 +2465,7 @@ test("all table headers, column chooser and field filters share category/section
   assert.equal(header[0].className,"table-major-row");
   assert.equal(header[1].className,"table-minor-row");
   assert.equal(header[2].className,"table-column-row");
-  const tableCols = Array.from(hooks.visibleResultColumns());
+  const tableCols = Array.from(hooks.visibleResultColumns(hooks.state.rows));
   assert.equal(header[2].children.length, tableCols.length);
   assert.equal(header[0].children.reduce((n,c)=>n+c.colSpan,0), tableCols.length);
   assert.equal(header[1].children.reduce((n,c)=>n+c.colSpan,0), tableCols.length);
@@ -5484,4 +5484,80 @@ test("a charging endpoint and a malformed peer cannot block the independent manu
     assert.deepEqual(Array.from(feed.available),["GitHub"]);
   }
   assert.equal(calls,1);
+});
+
+test("result columns hide placeholders without changing selections and return for mixed energy across pages", async () => {
+  const {hooks:h,elements,downloads}=loadAppForTest();
+  h.state.config=JSON.parse(fs.readFileSync(path.join(__dirname,"../config/filter_conditions.json"),"utf8"));
+  const sample=(name,energy,attrs)=>({...row("汽车之家",2026,name), 车系:name, 能源类型:energy, ...attrs});
+  h.initializeRows([
+    sample("甲","纯电动",{"发动机型号":"T","排量(L)":"0.0", 进气形式:"-", 电机类型:"永磁同步", 示例列:"懂车帝:待查|易车:—", 座椅材质:"○", "6万公里保养总成本预估":"0元"}),
+    sample("乙","增程式纯电动",{发动机型号:"ABC", "排量(L)":"1.5", 进气形式:"自然吸气", 示例列:"已记录"}),
+    sample("丙","插电式混合动力",{发动机型号:"XYZ", 进气形式:"涡轮增压"}),
+    sample("丁","汽油",{发动机型号:"DEF", 进气形式:"自然吸气"}),
+  ]);
+  h.clearAllFilters();
+  h.state.mode="table";
+  h.state.pageSize=1;
+  const selected=["车型名称","能源类型","发动机型号","排量(L)","进气形式","电机类型","示例列","座椅材质","6万公里保养总成本预估(元)"];
+  h.state.visibleColumns=new Set(selected);
+  h.state.featureFilters.energy_type=["bev"];
+  h.renderEverything();
+  const visible=()=>Array.from(h.visibleResultColumns());
+  const headers=()=>elements.get("tableHead").children[2].children.map(th=>th.children[0].children[0].textContent);
+  function verifyLayout(){
+    const cols=visible();
+    assert.deepEqual(headers(),cols.map(c=>h.formatColumnHeaderText(c)));
+    assert.equal(Number(elements.get("columnCount").textContent),cols.length);
+    for(const group of elements.get("tableHead").children.slice(0,2)) {
+      assert.equal(group.children.reduce((n,c)=>n+c.colSpan,0),cols.length);
+    }
+    assert.equal(elements.get("tableBody").children[0].children.length,cols.length);
+  }
+  assert.equal(h.getFilteredRows().length,1);
+  for(const c of ["发动机型号","排量(L)","进气形式","示例列"])assert.ok(!visible().includes(c),c);
+  for(const c of ["电机类型","座椅材质","6万公里保养总成本预估(元)"])assert.ok(visible().includes(c),c);
+  assert.ok(descendants(elements.get("columnList")).find(el=>el.dataset?.column==="进气形式").checked);
+  assert.deepEqual(Array.from(h.snapshotFilters().visibleColumns),selected);
+  verifyLayout();
+  h.exportCurrentCsv();
+  assert.equal((await downloads.at(-1).text()).split("\n")[0],visible().join(","));
+  for(const fuel of ["erev","phev","ice"]){
+    h.state.featureFilters.energy_type=["bev",fuel];
+    h.renderResultsOnly();
+    assert.equal(h.getFilteredRows().length,2,fuel);
+    assert.ok(visible().includes("发动机型号")&&visible().includes("进气形式"),fuel);
+    assert.ok(visible().includes("电机类型"),"nonempty on another page");
+    verifyLayout();
+  }
+  h.state.search="甲"; h.renderResultsOnly();
+  assert.ok(!visible().includes("进气形式"));
+  h.state.search=""; h.renderResultsOnly();
+  assert.ok(visible().includes("进气形式"));
+  h.state.visibleColumns.delete("进气形式");
+  h.state.featureFilters.energy_type=["bev"]; h.renderResultsOnly();
+  h.state.featureFilters.energy_type=["bev","erev"]; h.renderResultsOnly();
+  assert.ok(!visible().includes("进气形式"),"manual deselection is respected");
+  h.state.visibleColumns=new Set(["发动机型号"]);
+  h.state.featureFilters.energy_type=["bev"]; h.renderResultsOnly();
+  assert.equal(elements.get("columnCount").textContent,"0");
+  assert.equal(elements.get("tableBody").children.length,0);
+  assert.match(elements.get("tableRenderStatus").textContent,/无数据/);
+});
+
+test("empty results keep filters editable and equal-width column swaps synchronize the header",()=>{
+  const {hooks:h,elements}=loadAppForTest();
+  h.state.config={conditions:[],defaultVisibleColumns:["车型名称","动力示例","底盘示例"]};
+  h.initializeRows([{...row("易车",2026,"A款"),动力示例:"●"},{...row("易车",2026,"B款"),底盘示例:"标准"}]);
+  h.state.mode="table";
+  h.state.search="A款"; h.renderEverything();
+  const cols=()=>elements.get("tableHead").children[2].children.map(th=>th.children[0].children[0].textContent);
+  assert.ok(cols().includes("动力示例")&&!cols().includes("底盘示例"));
+  h.state.search="B款"; h.renderResultsOnly();
+  assert.ok(!cols().includes("动力示例")&&cols().includes("底盘示例"));
+  h.state.search=""; h.state.columnFilters={"车型名称":{operator:"contains",value:"不存在的车型"}};
+  h.renderResultsOnly();
+  assert.equal(h.getFilteredRows().length,0);
+  assert.ok(cols().includes("车型名称"));
+  assert.equal(elements.get("emptyState").hidden,false);
 });
