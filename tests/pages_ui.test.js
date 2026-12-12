@@ -4261,6 +4261,23 @@ test("merges 辅助驾驶路段 into 导航辅助驾驶 while preserving strict 
   assert.equal(rows[2]["导航辅助驾驶"], "高快领航|城市领航");
   assert.equal(hooks.conditionMatches(rows[2], cityCond), true);
   assert.equal(hooks.conditionMatches(rows[3], cityCond), false);
+  const column = "NOA城市领航";
+  assert.equal(rows[0][column], undefined);
+  assert.equal(rows[1][column], "●");
+  assert.equal(rows[2][column], "●");
+  assert.equal(hooks.formatTableCellDisplayText(column, rows[1][column]), "●");
+
+  hooks.initializeRows([
+    Object.assign(row("易车", 2026, "缺省占位"), { [column]: "-", "导航辅助驾驶": "城市领航" }),
+    Object.assign(row("易车", 2026, "明确否定"), { [column]: "不支持", "导航辅助驾驶": "城市领航" }),
+    Object.assign(row("易车", 2026, "仅选装"), { [column]: "-", "导航辅助驾驶": "城市领航（选装）" })
+  ]);
+  assert.equal(hooks.state.rows[0][column], "●");
+  assert.equal(hooks.conditionMatches(hooks.state.rows[0], cityCond), true);
+  assert.equal(hooks.state.rows[1][column], "不支持");
+  assert.equal(hooks.conditionMatches(hooks.state.rows[1], cityCond), false);
+  assert.notEqual(hooks.state.rows[2][column], "●");
+  assert.equal(hooks.conditionMatches(hooks.state.rows[2], cityCond), false);
 });
 
 test("full hierarchy audit fixes frunk, engine, radar, climate, suspension and preserves front_seat_flat default false", () => {
@@ -4861,6 +4878,49 @@ test("normalizes VTOL discharge, L2 levels, TOPS compute + 2-line header, turnin
   const headerTexts = elements.get("tableHead").children[2].children
     .map((th) => th.children[0].children[0].textContent);
   assert.ok(headerTexts.includes("辅助驾驶芯片\n算力(TOPS)"));
+});
+
+test("Galaxy TT flagship matches each verified chip to its own TOPS reading and keeps filters numeric", () => {
+  const { hooks, elements } = loadAppForTest();
+  const column = "辅助驾驶芯片算力(TOPS)";
+  hooks.state.config = {
+    conditions: [],
+    defaultVisibleColumns: [column],
+    columnAliases: { [column]: ["芯片算力"] },
+  };
+  const base = {
+    ...row("仅汽车之家", 2026, "基础样本"),
+    "品牌": "吉利银河",
+    "车系": "银河TT",
+    "辅助驾驶芯片": "英伟达 Drive Thor-U / 地平线J6M",
+    "芯片总算力": "700 TOPS",
+    "选装包列表": JSON.stringify({ "科技舒享包套装": { "状态": "选配", "描述": "包含：千里浩瀚辅助驾驶H7方案、CCD底盘" } }),
+  };
+  const model = (id, name, overrides = {}) => ({ ...base, "车款ID": id, "车型名称": name, ...overrides });
+  hooks.initializeRows([
+    model("77777", "银河TT 2026款 640 后驱旗舰"),
+    model("79173", "银河TT 2026款 725 后驱旗舰"),
+    model("77841", "银河TT 2026款 Ultra"),
+    model("78853", "银河TT 2026款 640 后驱尊享", { "芯片算力": "●" }),
+    model("9999", "其他样本", { "辅助驾驶芯片": "地平线 J6M", [column]: "J6M" }),
+  ]);
+  const [flagship640, flagship725, ultra, unquantified] = hooks.state.rows;
+  const standard = "标配 地平线 J6M · 128 TOPS";
+  const optional = "选配 英伟达 Drive Thor-U · 700 TOPS";
+  assert.equal(flagship640[column], standard + "|" + optional);
+  assert.equal(flagship725[column], flagship640[column]);
+  assert.equal(hooks.formatTableCellDisplayText(column, flagship640[column]), standard + "\n" + optional);
+  assert.equal(ultra[column], undefined);
+  assert.equal(unquantified[column], "待查");
+  hooks.state.saleScope = "all";
+  hooks.state.visibleColumns = new Set([column]);
+  hooks.renderTableHead();
+  assert.equal(descendants(elements.get("tableHead")).filter(input => input.tagName === "INPUT" && input.type === "number").length, 2);
+  for (const value of ["128", "700", "6"]) {
+    hooks.state.columnFilters = { [column]: { operator: "range", min: value, max: value } };
+    const ids = Array.from(hooks.getFilteredRows(), result => result["车款ID"]);
+    assert.deepEqual(ids, value === "6" ? [] : ["77777", "79173"]);
+  }
 });
 
 test("ignores legacy series-polluted raw sensor counts when canonical unit count is already a clean single value", () => {
