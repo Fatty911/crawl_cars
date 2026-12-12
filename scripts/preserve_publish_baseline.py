@@ -556,6 +556,40 @@ def _can_reuse_published_autohome_name(base: dict, fresh: dict) -> bool:
     return True
 
 
+def _dongchedi_id(row):
+    ids = {str(row.get(key) or "").strip() for key in ("车款ID_懂车帝", "懂车帝车型ID")} - {"", "-"}
+    if len(ids) != 1:
+        return ""
+    value = next(iter(ids))
+    return value if re.fullmatch(r"[1-9][0-9]{0,11}", value) else ""
+
+
+def _published_observation(base, fresh, *, electric_alias=False):
+    """Use an established provider key only for an exact, compatible trim."""
+    if not base.get("品牌") or base["品牌"] != fresh.get("品牌") or not row_year(base):
+        return fresh
+    if not str(base.get("车系ID") or "").isdigit() or not base.get("车型名称"):
+        return fresh
+    name = str(fresh.get("车型名称") or "")
+    if electric_alias:
+        # A mixed catalogue may list EV trims under its hybrid series ID.
+        if not (base.get("能源类型") == fresh.get("能源类型") == "纯电动"
+                and str(base.get("车系", "")).endswith("EV")
+                and str(fresh.get("车系", "")).endswith("DM-i")):
+            return fresh
+        name = re.sub(r"(?<=款)\s*EV\s+", "", name)
+        if not name.replace(" ", "").startswith(base["车系"].replace(" ", "")):
+            return fresh
+    else:
+        if not base.get("车系") or fresh.get("车系") != base["车系"]:
+            return fresh
+        name = name.removeprefix(f'{base["车系"]} {row_year(base)}款 ')
+    if name.replace(" ", "") != base["车型名称"].replace(" ", ""):
+        return fresh
+    projected = {**fresh, **{key: base[key] for key in ("车系", "车系ID", "车型名称")}}
+    return projected if _can_reuse_published_autohome_name(base, projected) else fresh
+
+
 def preserve_partial_rows(
     baseline_rows: list[dict], candidate_rows: list[dict]
 ) -> tuple[list[dict], dict[str, int]]:
@@ -565,6 +599,7 @@ def preserve_partial_rows(
     # Reuse the published spelling for exact native matches whose trim label was
     # edited upstream without changing SKU identity or specs, preserving published keys.
     native_baseline: dict[str, list[dict]] = {}
+    dongchedi_baseline: dict[str, list[dict]] = {}
     legacy_p7: dict[str, list[tuple[int, dict]]] = {}
     for index, row in enumerate(baseline_rows):
         native = str(row.get("车款ID") or "").strip()
@@ -572,17 +607,33 @@ def preserve_partial_rows(
             legacy_p7.setdefault(native, []).append((index, row))
     verified_legacy_ids = {}
     for base in baseline_rows:
+        dcd = _dongchedi_id(base)
+        if dcd:
+            dongchedi_baseline.setdefault(dcd, []).append(base)
         native = autohome_trim_id(base)
         if native:
             native_baseline.setdefault(native, []).append(base)
     native_counts = Counter(autohome_trim_id(row) for row in candidate_rows)
+    dcd_counts = Counter(_dongchedi_id(row) for row in candidate_rows)
     normalized = []
     for fresh in candidate_rows:
         native = autohome_trim_id(fresh)
         matches = native_baseline.get(native, [])
+        dcd = _dongchedi_id(fresh)
+        peers = dongchedi_baseline.get(dcd, [])
+        if (native and native_counts[native] == 1 and len(peers) == 1
+                and dcd_counts[dcd] == 1 and fresh.get("数据来源") == "汽车之家+懂车帝(车系级)"
+                and str(fresh.get("车款ID") or native) == native
+                and ((not matches and atomic_source_names(peers[0].get("数据来源")) == ["懂车帝"]
+                      and missing_value(peers[0].get("车款ID")))
+                     or (len(matches) == 1 and matches[0] is peers[0]
+                         and str(peers[0].get("车款ID")) == native))):
+            fresh = _published_observation(peers[0], fresh)
         fields = ("车系", "车型名称")
         if len(matches) == 1 and native_counts[native] == 1 and set(atomic_source_names(fresh.get("数据来源"))) == {"汽车之家"}:
             base = matches[0]
+            if base.get("车系ID") != fresh.get("车系ID"):
+                fresh = _published_observation(base, fresh, electric_alias=True)
             old = [str(base.get(key) or "").strip() for key in fields]
             new = [str(fresh.get(key) or "").strip() for key in fields]
             if old != new and all(old) and all(new) and _can_reuse_published_autohome_name(base, fresh):
