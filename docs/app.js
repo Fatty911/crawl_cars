@@ -4347,7 +4347,7 @@ const CarsCore = (() => {
     var activeColumnFilterKeys = Object.keys(state.columnFilters).filter(function (column) {
       return isActiveColumnFilter(state.columnFilters[column]);
     });
-    var visibleColsForFilter = activeColumnFilterKeys.indexOf("车型名称") !== -1 ? visibleResultColumns() : null;
+    var visibleColsForFilter = activeColumnFilterKeys.indexOf("车型名称") !== -1 ? selectedResultColumns() : null;
     activeColumnFilterKeys.forEach(function (column) {
       var filter = state.columnFilters[column];
       rows = rows.filter(function (row) {
@@ -4717,7 +4717,7 @@ const CarsCore = (() => {
     return result;
   }
 
-  function visibleResultColumns() {
+  function selectedResultColumns() {
     var base = state.columns.filter(function (column) { return state.visibleColumns.has(column); });
     var filterCols = nonBooleanFilterColumns().filter(function (column) {
       return state.visibleColumns.has(column) && !IDENTITY_RESULT_COLUMNS.has(column);
@@ -4727,6 +4727,41 @@ const CarsCore = (() => {
     return base.filter(function (column) { return IDENTITY_RESULT_COLUMNS.has(column); })
       .concat(filterCols)
       .concat(base.filter(function (column) { return !IDENTITY_RESULT_COLUMNS.has(column) && !filterSet.has(column); }));
+  }
+
+  // A few sources fill combustion-only specs on BEVs with "0.0T", "T" or 0.
+  // Decide applicability per SKU; unrelated zero measurements remain valid.
+  var ENGINE_ONLY = new Set(["发动机", "供油方式", "进气形式", "排量(L)", "排量(mL)", "排量(L)分组",
+    "气缸数", "气缸数(个)", "气缸排列形式", "每缸气门数", "每缸气门数(个)", "配气机构", "缸盖材料",
+    "缸体材料", "燃油标号", "环保标准", "发动机型号", "发动机布局", "发动机启停技术"]);
+
+  function resultCellHasData(row, column, engineOnly) {
+    var value = row[column];
+    if (value == null || value === "" || value === "-") { return false; }
+    if (engineOnly) {
+      var energy = strictEnergyPresence(row["能源类型"] || row["燃料形式"]);
+      if (energy.bev && !energy.other) { return false; }
+    }
+    if (typeof value === "number") { return Number.isFinite(value); }
+    if (Array.isArray(value)) { return value.length > 0; }
+    // A negative answer, a real zero and an optional feature are all informative.
+    return splitDisplaySegments(value).some(function (part) {
+      var body = stripSourceSegmentPrefix(part);
+      return body && !isMissingColumnObservation(body) && !UNKNOWN_PLACEHOLDER_TOKEN.test(body)
+        && !/^(?:待公布|暂无数据|未披露|不详|null|none|nan|–+)$/i.test(body);
+    });
+  }
+
+  function visibleResultColumns(rows) {
+    var selected = selectedResultColumns();
+    var matches = rows || getFilteredRows();
+    // Leave header filters available to edit when a query returns no matches.
+    if (!matches.length) { return selected; }
+    var engineFields = (state.config.columnHierarchy || {})["发动机"] || [];
+    return selected.filter(function (column) {
+      var engineOnly = ENGINE_ONLY.has(column) || engineFields.includes(column);
+      return matches.some(function (row) { return resultCellHasData(row, column, engineOnly); });
+    });
   }
 
   function consecutiveColumnGroups(columns) {
@@ -4951,10 +4986,15 @@ const CarsCore = (() => {
     return "";
   }
 
-  function renderTableHead() {
+  function renderTableHead(visibleColumns, widthMap) {
+    var active = document.activeElement;
+    var editing = active && active.dataset && active.dataset.column && els.tableHead.contains(active)
+      && active.classList.contains("filter-input") ? active : null;
+    var replacement = null;
     closeEnumPopup();
-    var visibleColumns = visibleResultColumns();
-    var widthMap = computeTableColumnWidthMap(visibleColumns, state.lastRenderedTableRows || state.rows);
+    visibleColumns = visibleColumns || visibleResultColumns();
+    state.renderedTableColumns = visibleColumns;
+    widthMap = widthMap || computeTableColumnWidthMap(visibleColumns, state.lastRenderedTableRows || state.rows);
     els.tableHead.setAttribute("data-measured", "false");
     els.tableHead.textContent = "";
 
@@ -5033,6 +5073,9 @@ const CarsCore = (() => {
           input.inputMode = "decimal";
           input.dataset.columnBound = side;
         }
+        if (editing && editing.dataset.column === column && (editing.dataset.columnBound || "") === side) {
+          replacement = input;
+        }
         if (!numeric) { bindEnumInput(input, function () { return column; }, renderEverything); }
         input.value = filter && filter.operator === "oneOf" && Array.isArray(filter.values)
           ? filter.values.join("、") : rangeBoundText(side ? range[side] : filter && filter.value);
@@ -5047,6 +5090,12 @@ const CarsCore = (() => {
     });
     els.tableHead.appendChild(titleRow);
     els.tableHead.appendChild(filterRow);
+    if (replacement) {
+      replacement.focus({preventScroll:true});
+      if (typeof editing.selectionStart === "number") {
+        replacement.setSelectionRange(editing.selectionStart, editing.selectionEnd);
+      }
+    }
     syncTableHeaderOffsets();
   }
 
@@ -5392,18 +5441,29 @@ const CarsCore = (() => {
     return details;
   }
 
-  function renderTableBody(rows) {
+  function renderTableBody(rows, visibleColumns, refreshHeader) {
     var epoch = ++state.tableRenderEpoch;
-    var visibleColumns = visibleResultColumns();
+    visibleColumns = visibleColumns || visibleResultColumns(rows);
     var all = state.tableDisplayMode === "all";
     var start = all ? 0 : (state.page - 1) * state.pageSize;
     var pageRows = all ? rows : rows.slice(start, start + state.pageSize);
     state.lastRenderedTableRows = pageRows;
     var widthMap = computeTableColumnWidthMap(visibleColumns, pageRows);
-    applyTableColumnWidthsToHead(visibleColumns, widthMap);
+    var previous = state.renderedTableColumns;
+    if (refreshHeader || !previous || previous.length !== visibleColumns.length ||
+        visibleColumns.some(function (column, i) { return previous[i] !== column; })) {
+      renderTableHead(visibleColumns, widthMap);
+    } else {
+      applyTableColumnWidthsToHead(visibleColumns, widthMap);
+    }
     var offset = 0;
     els.tableBody.textContent = "";
     els.emptyState.hidden = rows.length !== 0;
+    if (!visibleColumns.length && rows.length) {
+      els.tableBody.setAttribute("aria-busy", "false");
+      if (els.tableRenderStatus) { els.tableRenderStatus.textContent = "所选列在当前结果中均无数据，请调整显示列或筛选条件"; }
+      return;
+    }
     if (all && state.mode !== "table") {
       els.tableBody.setAttribute("aria-busy", "false");
       if (els.tableRenderStatus) { els.tableRenderStatus.textContent = "进入数据表后显示全部匹配 SKU"; }
@@ -6567,7 +6627,7 @@ const CarsCore = (() => {
     });
   }
 
-  function renderResultsOnly() {
+  function renderResultsOnly(refreshHeader) {
     syncSeriesViewState();
     var filtered = getFilteredRows();
     var seriesGroups = sortSeriesGroups(groupRowsBySeries(filtered));
@@ -6582,7 +6642,10 @@ const CarsCore = (() => {
     els.totalCount.textContent = String(state.rows.length);
     var stats = document.getElementById("factStats");
     if (stats) { stats.textContent = state.auditStats || ""; }
-    els.columnCount.textContent = String(visibleResultColumns().length);
+    var displayed = visibleResultColumns(filtered);
+    els.columnCount.textContent = String(displayed.length);
+    var hiddenCount = state.visibleColumns.size - displayed.length;
+    els.columnCount.title = hiddenCount > 0 ? "当前结果中有 " + hiddenCount + " 个已勾选列全为空，已暂时隐藏" : "";
     els.verifiedCount.textContent = String(state.rows.filter(function (row) { return row["交叉核验"] === "双源核验"; }).length);
     if (els.tripleVerifiedCount) {
       els.tripleVerifiedCount.textContent = String(state.rows.filter(function (row) { return row["交叉核验"] === "三源核验"; }).length);
@@ -6605,7 +6668,7 @@ const CarsCore = (() => {
     if (els.mobileResultCount) { els.mobileResultCount.textContent = String(seriesGroups.length); }
     renderCards(seriesGroups);
     renderSelectedTags();
-    renderTableBody(filtered);
+    renderTableBody(filtered, displayed, refreshHeader);
     renderActiveFilters();
   }
 
@@ -6615,12 +6678,11 @@ const CarsCore = (() => {
     renderFilters();
     renderCenterFilters();
     renderConditions();
-    renderTableHead();
     renderColumnList();
     renderDownloads();
     renderHistory();
     renderCustomSortPanel();
-    renderResultsOnly();
+    renderResultsOnly(true);
   }
 
   function csvEscape(value) {
@@ -6642,7 +6704,7 @@ const CarsCore = (() => {
 
   function exportCurrentCsv() {
     var rows = getFilteredRows();
-    var columns = visibleResultColumns();
+    var columns = visibleResultColumns(rows);
     var lines = [columns.map(csvEscape).join(",")];
     rows.forEach(function (row) {
       lines.push(columns.map(function (column) { return csvEscape(row[column]); }).join(","));
@@ -7139,7 +7201,7 @@ const CarsCore = (() => {
       state.rangeFilters[conditionId] = { min: next.min, max: next.max };
       state.savedRangeFilters[conditionId] = { min: next.min, max: next.max };
       if (dom.checkbox) { dom.checkbox.checked = true; }
-      state.page = 1; state.cardLimit = 24; renderMobileCategoryBadges(); renderTableHead(); renderResultsOnly();
+      state.page = 1; state.cardLimit = 24; renderMobileCategoryBadges(); renderResultsOnly(true);
     }
 
     function syncFiltersFromDomAndRefresh() {
@@ -7158,7 +7220,7 @@ const CarsCore = (() => {
           }
         });
       }
-      state.page = 1; state.cardLimit = 24; renderConditions(); renderMobileCategoryBadges(); renderTableHead(); renderResultsOnly();
+      state.page = 1; state.cardLimit = 24; renderConditions(); renderMobileCategoryBadges(); renderResultsOnly(true);
     }
 
     if (els.applyFilterRefresh) { els.applyFilterRefresh.addEventListener("click", syncFiltersFromDomAndRefresh); }
@@ -7187,7 +7249,7 @@ const CarsCore = (() => {
         state.featureFilters[condition.id] = event.target.checked;
         if (!event.target.checked) { delete state.featureFilters[condition.id]; }
       }
-      state.page = 1; state.cardLimit = 24; renderConditions(); renderMobileCategoryBadges(); renderTableHead(); renderResultsOnly();
+      state.page = 1; state.cardLimit = 24; renderConditions(); renderMobileCategoryBadges(); renderResultsOnly(true);
     });
     els.centerConditionList.addEventListener("input", function (event) {
       if (!event.target.dataset.side) { return; }
@@ -7223,7 +7285,7 @@ const CarsCore = (() => {
       });
     }
     els.addSortLevel.addEventListener("click", function () { state.sortLevels.push({ field: state.columns[0] || "", dir: "asc", customOrder: "" }); state.sortField = ""; renderCustomSortPanel(); renderResultsOnly(); });
-    els.clearSortLevels.addEventListener("click", function () { state.sortLevels = []; state.sortField = ""; state.sortDir = "asc"; renderCustomSortPanel(); renderTableHead(); renderResultsOnly(); });
+    els.clearSortLevels.addEventListener("click", function () { state.sortLevels = []; state.sortField = ""; state.sortDir = "asc"; renderCustomSortPanel(); renderResultsOnly(true); });
     els.customSortLevels.addEventListener("change", function (event) {
       var row = event.target.closest(".sort-level"); if (!row) { return; }
       var level = state.sortLevels[Number(row.dataset.index)]; if (!level) { return; }
@@ -7313,8 +7375,7 @@ const CarsCore = (() => {
         state.sortField = column;
         state.sortDir = "asc";
       }
-      renderTableHead();
-      renderResultsOnly();
+      renderResultsOnly(true);
     });
 
     function updateHeaderFilter(input, commit) {
@@ -7406,8 +7467,7 @@ const CarsCore = (() => {
       renderFieldSelectOptions();
       renderColumnList();
       state.page = 1;
-      renderTableHead();
-      renderResultsOnly();
+      renderResultsOnly(true);
     }
 
     bindEnumInput(els.fieldValue, function () { return els.fieldSelect.value; }, finishFieldFilter);
@@ -7470,8 +7530,7 @@ const CarsCore = (() => {
         state.columnFilters = {};
         state.page = 1;
         renderFieldSelectOptions();
-        renderTableHead();
-        renderResultsOnly();
+        renderResultsOnly(true);
       });
     }
 
@@ -7482,8 +7541,7 @@ const CarsCore = (() => {
       delete state.columnFilters[event.target.dataset.column];
       state.page = 1;
       renderFieldSelectOptions();
-      renderTableHead();
-      renderResultsOnly();
+      renderResultsOnly(true);
     });
 
     els.columnList.addEventListener("change", function (event) {
@@ -7495,8 +7553,7 @@ const CarsCore = (() => {
       } else {
         state.visibleColumns.delete(event.target.dataset.column);
       }
-      renderTableHead();
-      renderResultsOnly();
+      renderResultsOnly(true);
     });
 
     els.columnSearch.addEventListener("input", function (event) {
@@ -7511,16 +7568,14 @@ const CarsCore = (() => {
           state.visibleColumns.add(column);
         }
       });
-      renderTableHead();
       renderColumnList();
-      renderResultsOnly();
+      renderResultsOnly(true);
     });
 
     els.showAllColumns.addEventListener("click", function () {
       state.visibleColumns = new Set(state.columns);
-      renderTableHead();
       renderColumnList();
-      renderResultsOnly();
+      renderResultsOnly(true);
     });
 
     els.resetFilters.addEventListener("click", restoreDefaultFilters);
