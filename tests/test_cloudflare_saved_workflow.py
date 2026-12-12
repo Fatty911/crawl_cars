@@ -127,9 +127,10 @@ def test_real_publication_metadata_preserves_source_provenance_and_all_assets(tm
     (release / 'manifest.json').write_bytes(original)
     (release / 'selected-release.txt').write_text('cnb-data-fixture-verified\n', encoding='utf-8')
     env = dict(os.environ, GITHUB_SHA='fixture-postprocess-commit', PYTHONPATH=str(ROOT))
-    # The workflow inserts scripts/ relative to cwd. Supply only the unchanged real checker.
+    # Exercise the packaged checker with its offline dependency.
     (tmp_path / 'scripts').mkdir()
-    (tmp_path / 'scripts/prepare_cnb_pages.py').write_bytes((ROOT / 'scripts/prepare_cnb_pages.py').read_bytes())
+    for name in ('prepare_cnb_pages.py', 'cars_data_core.py'):
+        (tmp_path / 'scripts' / name).write_bytes((ROOT / 'scripts' / name).read_bytes())
     result = subprocess.run([sys.executable, '-'], input=step_code('保留数据原件并无损封装Cloudflare发布面'),
                             cwd=tmp_path, env=env, text=True, encoding='utf-8', capture_output=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr

@@ -94,8 +94,8 @@ def test_frontend_overlay_keeps_verified_data_and_manifest_byte_identical(tmp_pa
     fixture_script = tmp_path / "scripts" / script.name
     fixture_script.parent.mkdir()
     fixture_script.write_bytes(script.read_bytes())
-    fixture_prep = fixture_script.with_name("prepare_cnb_pages.py")
-    fixture_prep.write_bytes(script.with_name(fixture_prep.name).read_bytes())
+    for dependency in ("prepare_cnb_pages.py", "cars_data_core.py"):
+        fixture_script.with_name(dependency).write_bytes(script.with_name(dependency).read_bytes())
     reference = tmp_path / "release.json"
     reference.write_bytes(manifest)
     result = subprocess.run([sys.executable, str(fixture_script), "--site", "site", "--manifest", str(reference)],
