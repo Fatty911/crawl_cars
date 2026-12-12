@@ -4304,11 +4304,57 @@
     return text;
   }
 
-  function formatTableCellDisplayText(column, rawValue) {
-    var text = rawValue == null || rawValue === "" ? "-" : String(rawValue);
-    if (column === DRIVING_ASSIST_TOPS_COLUMN && PAIRED_DRIVING_ASSIST_TOPS.test(splitDisplaySegments(text)[0])) {
-      return splitDisplaySegments(text).join("\n");
+  function equipmentDisplayText(column, text, row) {
+    // Keep the verified pair in the underlying row for numeric filters and exports.
+    if (column === "辅助驾驶芯片" && row) {
+      var pairs = splitDisplaySegments(row[DRIVING_ASSIST_TOPS_COLUMN]);
+      if (pairs.length && pairs.every(function (part) { return PAIRED_DRIVING_ASSIST_TOPS.test(part); })) {
+        text = pairs.map(function (part) {
+          var match = PAIRED_DRIVING_ASSIST_TOPS.exec(part);
+          return match[1] + " " + match[2];
+        }).join("|");
+      }
     }
+    if (!/[○●]|选配|选装|标配/.test(text)) { return text; }
+    var regular = [], optional = [];
+    text.split(/\s*(?:\||\n|[／/](?=(?:前|后|主|副)?[●○])| +(?=[●○]))\s*/).forEach(function (part) {
+      if (!part) { return; }
+      var pair = column === DRIVING_ASSIST_TOPS_COLUMN && PAIRED_DRIVING_ASSIST_TOPS.exec(part);
+      if (pair) { part = pair[1] + " " + pair[3] + " TOPS"; }
+      var source = /^(?:汽车之家|懂车帝|易车)\s*[:：]\s*/.exec(part);
+      var body = part.slice(source ? source[0].length : 0);
+      var marker = /^(前|后|主|副)?(●|○|标配|选配|选装)(?:\s*[:：]\s*|\s+|(?=[●○])|$)/.exec(body)
+        || /^(前|后|主|副)?(●|○)/.exec(body);
+      var suffix = /[（(](标配|选装|选配)[）)]$/.exec(body);
+      var line = part, bucket = regular;
+      if (marker || suffix) {
+        var option = /^(○|选配|选装)$/.test(suffix ? suffix[1] : marker[2]);
+        if (option) { bucket = optional; }
+        var value = body.slice(marker ? marker[0].length : 0, suffix ? suffix.index : undefined).trim();
+        if (/^(?:选配|选装|标配)$/.test(value)) { value = ""; }
+        line = ((option ? "○ " : "● ") + (source ? source[0] : "") +
+          (marker && marker[1] || "") + value).trim();
+      }
+      if (bucket.indexOf(line) < 0) { bucket.push(line); }
+    });
+    return optional.length || regular.some(function (line) { return line.startsWith("●"); })
+      ? regular.concat(optional).join("\n") : text;
+  }
+
+  function renderEquipmentText(element, text) {
+    if (!/(?:^|\n)○/.test(text)) { element.textContent = text; return; }
+    text.split("\n").forEach(function (line) {
+      var entry = document.createElement("span");
+      entry.className = line.startsWith("○") ? "equipment-line equipment-optional" : "equipment-line";
+      entry.textContent = line;
+      element.appendChild(entry);
+    });
+  }
+
+  function formatTableCellDisplayText(column, rawValue, row) {
+    var text = rawValue == null || rawValue === "" ? "-" : String(rawValue);
+    var equipment = equipmentDisplayText(column, text, row);
+    if (equipment !== text) { return equipment; }
     if (TIRE_SPEC_COLUMNS.has(column) && text !== "-" && /(?:\||\s+\/\s+|／)/.test(text)) {
       var seen = [];
       text.split(/\s*\|\s*|\s+\/\s+|\s*／\s*/).forEach(function (part) {
@@ -4389,7 +4435,7 @@
           ? formatTableModelDisplayName(sample[i], visibleColumns)
           : sample[i][column];
         if (raw == null || raw === "" || raw === "-") { continue; }
-        var formatted = formatTableCellDisplayText(column, raw);
+        var formatted = formatTableCellDisplayText(column, raw, sample[i]);
         var cellLines = String(formatted).split("\n");
         for (var j = 0; j < cellLines.length; j += 1) {
           var cellPx = visualTextWidthPx(cellLines[j]) + 14;
@@ -4529,7 +4575,7 @@
     var details = document.createElement("details");
     details.className = "sku-details";
     var summary = document.createElement("summary");
-    summary.textContent = title;
+    renderEquipmentText(summary, title);
     details.appendChild(summary);
     var filled = false;
     details.addEventListener("toggle", function () {
@@ -4596,8 +4642,8 @@
           if (widthClass) { classes.push(widthClass); }
           var text = column === "车型名称"
             ? formatTableModelDisplayName(row, visibleColumns)
-            : formatTableCellDisplayText(column, row[column]);
-          if ((TIRE_SPEC_COLUMNS.has(column) || column === DRIVING_ASSIST_TOPS_COLUMN) && String(text).indexOf("\n") !== -1) {
+            : formatTableCellDisplayText(column, row[column], row);
+          if (String(text).indexOf("\n") !== -1) {
             classes.push("col-multiline-cell");
           }
           if (classes.length) { td.className = classes.join(" "); }
@@ -4605,7 +4651,7 @@
           if (column === detailsColumn) {
             td.appendChild(skuDetails(row, String(text)));
           } else {
-            td.textContent = text;
+            renderEquipmentText(td, text);
           }
           tr.appendChild(td);
         });
@@ -5379,7 +5425,13 @@
           value = normEnumValue(String(value), field);
         }
         var chip = document.createElement("span");
-        chip.textContent = field + ": " + value;
+        var formatted = equipmentDisplayText(field, String(value), row);
+        if (formatted.startsWith("○") || formatted.includes("\n○")) {
+          chip.textContent = field + ": ";
+          var lines = document.createElement("bdi");
+          renderEquipmentText(lines, formatted);
+          chip.appendChild(lines);
+        } else { chip.textContent = field + ": " + formatted; }
         container.appendChild(chip);
       }
     });

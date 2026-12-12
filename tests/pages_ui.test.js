@@ -4958,7 +4958,19 @@ test("Galaxy TT flagship matches each verified chip to its own TOPS reading and 
   const optional = "选配 英伟达 Drive Thor-U · 700 TOPS";
   assert.equal(flagship640[column], standard + "|" + optional);
   assert.equal(flagship725[column], flagship640[column]);
-  assert.equal(hooks.formatTableCellDisplayText(column, flagship640[column]), standard + "\n" + optional);
+  assert.equal(hooks.formatTableCellDisplayText(column, flagship640[column]), "● 128 TOPS\n○ 700 TOPS");
+  assert.equal(hooks.formatTableCellDisplayText("辅助驾驶芯片", flagship640["辅助驾驶芯片"], flagship640),
+    "● 地平线 J6M\n○ 英伟达 Drive Thor-U");
+  assert.equal(hooks.formatTableCellDisplayText("座椅", "选配 通风|标配 加热"), "● 加热\n○ 通风");
+  assert.equal(hooks.formatTableCellDisplayText("侧气囊", "前●/后○"), "● 前\n○ 后");
+  assert.equal(hooks.formatTableCellDisplayText("音响", "○ 2000元|●"), "●\n○ 2000元");
+  assert.equal(hooks.formatTableCellDisplayText("座椅", "通风（选配）"), "○ 通风");
+  assert.equal(hooks.formatTableCellDisplayText("声道", "2|4"), "2|4");
+  hooks.state.visibleColumns = new Set(["辅助驾驶芯片", column]);
+  hooks.renderTableBody([flagship640]);
+  assert.deepEqual(descendants(elements.get("tableBody")).filter(el =>
+    el.className && el.className.includes("equipment-optional")).map(el => el.textContent).sort(),
+    ["○ 700 TOPS", "○ 英伟达 Drive Thor-U"]);
   assert.equal(ultra[column], undefined);
   assert.equal(unquantified[column], "待查");
   hooks.state.saleScope = "all";
