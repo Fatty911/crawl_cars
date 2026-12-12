@@ -5070,7 +5070,7 @@
         var key = spec[0] + "|" + rule.series;
         if (!index.has(key)) { index.set(key, []); }
         index.get(key).push({rule:rule, id:doc.id, digest:doc.sha256, url:doc.url + (doc.id === "benz" ? "#page=2" : ""),
-          date:new Date(feed.checked * 1000).toISOString().slice(0, 10)});
+          date:new Date((doc.checked || feed.checked) * 1000).toISOString().slice(0, 10) + (doc.provider ? " · " + doc.provider : "")});
       });
     });
     return index;
@@ -5150,19 +5150,75 @@
     return applied;
   }
 
+  var makerFeeds = [
+    ["GitHub", "https://cars.jiucai.eu.org/oem-verified.json"],
+    ["Cloudflare", "https://cars2.jiucai.eu.org/api/oem"],
+    ["Vercel", "https://crawl-cars-jiucai.vercel.app/api/oem"]
+  ];
+
+  function combineMakerFeeds(feeds, now) {
+    var pool = new Map();
+    var available = new Set();
+    var changes = new Map();
+    feeds.forEach(function (item) {
+      var feed = item.data;
+      if (!feed || feed.version !== 1 || !Number.isInteger(feed.checked) ||
+          feed.checked > now + 300 || now - feed.checked > 7 * 86400 ||
+          !Array.isArray(feed.documents) || feed.documents.length > 5) { return; }
+      Object.entries(feed.pending || {}).forEach(function (pair) {
+        if (["table_changed", "document_changed", "ValueError", "IndexError"].includes(pair[1])) {
+          changes.set(pair[0], Math.max(changes.get(pair[0]) || 0, feed.checked));
+        }
+      });
+      feed.documents.forEach(function (doc) {
+        if (!doc || !makerIndex({version:1,checked:feed.checked,documents:[doc]}, now).size) { return; }
+        if (!pool.has(doc.id)) { pool.set(doc.id, []); }
+        pool.get(doc.id).push({doc:doc, checked:feed.checked, provider:item.name});
+        available.add(item.name);
+      });
+    });
+    var documents = [], disputed = [];
+    pool.forEach(function (records, id) {
+      var active = records.filter(function (r) { return r.provider !== "本地快照"; });
+      var chosen = (active.length ? active : records).sort(function (a,b) { return b.checked - a.checked; });
+      var latest = chosen[0];
+      // Compare extracted claims, not HTML fingerprints (dynamic wrappers change).
+      function signature(r) {
+        return JSON.stringify(r.doc.rules.map(function (rule) {
+          return JSON.stringify([rule.series, rule.year, rule.variant, rule.price, rule.energy,
+            Object.entries(rule.values).sort()]);
+        }).sort());
+      }
+      if ((changes.get(id) || 0) >= latest.checked ||
+          chosen.some(function (r) { return signature(r) !== signature(latest); })) {
+        disputed.push(id);
+        return;
+      }
+      documents.push(Object.assign({}, latest.doc, {checked:latest.checked, provider:latest.provider}));
+    });
+    return {version:1, documents:documents, disputed:disputed, available:Array.from(available),
+      checked:documents.reduce(function (oldest, doc) { return Math.min(oldest, doc.checked); }, Math.floor(now))};
+  }
+
   function loadMakerFeed() {
-    // The site remains usable during outages. An expired snapshot cannot verify anything.
-    var seed = fetchJson("oem-snapshot.json").catch(function () { return null; });
-    if (typeof window.setTimeout !== "function") { return seed; }
-    var remote = fetchJson("https://crawl-cars-jiucai.vercel.app/api/oem").catch(function () { return null; });
-    return Promise.all([seed, Promise.race([remote, new Promise(function (resolve) {
-      window.setTimeout(function () { resolve(null); }, 10000);
-    })])]).then(function (both) {
-      var local = both[0], live = both[1], now = Date.now() / 1000;
-      if (!live || live.version !== 1 || !Array.isArray(live.documents) ||
-          !Number.isInteger(live.checked) || live.checked > now + 300 ||
-          (local && live.checked < local.checked)) { return local; }
-      return live;
+    var reads = [fetchJson("oem-snapshot.json").then(function (data) {
+      return {name:"本地快照",data:data};
+    }).catch(function () { return null; })];
+    if (typeof window.setTimeout === "function" && typeof AbortController === "function") {
+      makerFeeds.forEach(function (entry) {
+        var controller = new AbortController();
+        var deadline = window.setTimeout(function () { controller.abort(); }, 6500);
+        // Public documents only. Send no filter state, credentials or referrer.
+        reads.push(fetch(entry[1], {credentials:"omit", referrerPolicy:"no-referrer", redirect:"error",
+          signal:controller.signal}).then(function (r) {
+          if (!r.ok) { return null; }
+          return r.json();
+        }).then(function (data) { return {name:entry[0],data:data}; })
+          .catch(function () { return null; }).finally(function () { window.clearTimeout(deadline); }));
+      });
+    }
+    return Promise.all(reads).then(function (results) {
+      return combineMakerFeeds(results.filter(Boolean), Date.now()/1000);
     });
   }
 
@@ -7588,6 +7644,13 @@
     state.auditStats = "属性核对 · 多源一致 " + totals.agrees + " 项  ·  ⚠ 待核 " + totals.pending +
       " 项  ·  厂家依据 " + totals.official + " 项" +
       (totals.official ? "（" + new Date(state.makerFeed.checked * 1000).toISOString().slice(0, 10) + "）" : "（暂无有效凭据）");
+    if (state.makerFeed && state.makerFeed.available) {
+      var online = state.makerFeed.available.filter(function (name) { return name !== "本地快照"; });
+      state.auditStats += online.length ? " · 核验服务 " + online.join(" / ") : " · 无在线核验服务";
+      if (state.makerFeed.disputed.length) {
+        state.auditStats += " · ⚠ " + state.makerFeed.disputed.length + " 份厂家资料待复核";
+      }
+    }
     enumCache.clear();
     state.numericColumns.clear();
     state.numericSteps.clear();
