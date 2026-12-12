@@ -17,9 +17,9 @@ MONITOR = ROOT / ".github/workflows/AI_Auto_Fix_Monitor.yml"
 # 刷新：gh api 'repos/Fatty911/crawl_cars/actions/workflows?per_page=50'。
 # 更新 read_at 和完整状态表，保留停用项来验证双向覆盖。
 PLATFORM_READING = {
-    "read_at": "2026-11-28T03:32:26+00:00",
-    "source": "GET https://api.github.com/repos/Fatty911/crawl_cars/actions/workflows?per_page=50",
-    "total_count": 16,
+    "read_at": "2026-12-12T13:00:36+00:00",
+    "source": "gh workflow list -R Fatty911/crawl_cars --all --json name,state",
+    "total_count": 17,
     "states": {
         "AI Auto Fix Monitor": "active",
         "CI": "active",
@@ -36,7 +36,8 @@ PLATFORM_READING = {
         "爬虫外部触发器": "disabled_manually",
         "PR 自动合并": "disabled_manually",
         "易车爬虫": "disabled_manually",
-        "经销商报价增量爬虫": "disabled_manually"
+        "经销商报价增量爬虫": "disabled_manually",
+        "AWS 原始批次自动补处理": "active"
     }
 }
 ACTIVE = [name for name, state in PLATFORM_READING["states"].items()

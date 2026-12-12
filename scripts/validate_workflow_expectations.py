@@ -350,7 +350,7 @@ def check_ai_monitor(path: Path, errors: list[str]) -> None:
     workflows = set(workflow_run.get("workflows", []))
     expected = {"重合并并发布（不爬取）", "Deploy verified CNB Pages", "Deploy verified Codeberg Pages",
                 "部署前端展示", "Pages 跨平台巡检与自动对齐", "Markdown privacy (candidate)",
-                "Runtime proxy cache guard", "CI"}
+                "Runtime proxy cache guard", "AWS 原始批次自动补处理", "CI"}
 
     assert_condition(workflows == expected,
                      "AI 监控名单必须精确覆盖发布链、巡检链、保护链和 CI（实际：%s）" % sorted(workflows),
