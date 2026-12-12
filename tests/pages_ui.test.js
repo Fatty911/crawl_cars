@@ -293,7 +293,9 @@ test("published loader rejects missing, corrupted, truncated, and count-mismatch
 
 test("chunked full JSON download uses unmodified published rows instead of normalized UI rows", async () => {
   const app = loadAppForTest();
-  const raw = [{ "车型名称": "甲", "原始字段": "证据" }, { "车型名称": "乙", "年款": 2020 }];
+  const raw = [{ "车型名称": "甲", "上市时间": "2026-02", "原始字段": "证据" },
+    { "车型名称": "乙", "上市时间": "2018.06" },
+    { "车型名称": "丙", "上市时间": "2026.02", "能源类型": "纯电动", "纯电续航(km)": "300" }];
   app.hooks.state.manifest = { files: { latestJsonChunks: [{ path: "data/latest.0.json" }] } };
   app.hooks.state.publishedRawRows = raw;
   app.hooks.state.rows = [{ "车型名称": "normalized subset" }];
@@ -302,7 +304,9 @@ test("chunked full JSON download uses unmodified published rows instead of norma
   assert.ok(link);
   link.dispatch("click");
   assert.equal(app.downloads.length, 1);
-  assert.deepEqual(JSON.parse(await app.downloads[0].text()), raw);
+  assert.deepEqual(JSON.parse(await app.downloads[0].text()), [raw[0]]);
+  app.elements.get("downloadList").children.find(el => el.textContent === "完整 CSV").dispatch("click");
+  assert.doesNotMatch(await app.downloads[1].text(), /乙|丙/);
 });
 
 
@@ -360,7 +364,7 @@ class FakeElement {
   }
 }
 
-function loadAppForTest() {
+function loadAppForTest(Clock = Date) {
   const elements = new Map();
   const downloads = [];
   const frames = [];
@@ -377,6 +381,7 @@ function loadAppForTest() {
     }
   };
   const context = {
+    Date: Clock,
     Blob,
     TextDecoder,
     TextEncoder,
@@ -401,6 +406,7 @@ function loadAppForTest() {
       skuProviderConflict: skuProviderConflict,
       atomicSources: typeof atomicSources === "function" ? atomicSources : undefined,
       getFilteredRows: getFilteredRows,
+      keepListingMonth, beijingMonth, refreshListingMonth, shortRangeBev,
       groupRowsBySeries: groupRowsBySeries,
       sortSeriesGroups: sortSeriesGroups,
       renderCards: renderCards,
@@ -413,6 +419,7 @@ function loadAppForTest() {
       snapshotFilters: snapshotFilters,
       applySnapshot: applySnapshot,
       getFilteredRows: getFilteredRows,
+      keepListingMonth, beijingMonth, refreshListingMonth, shortRangeBev,
       conditionMatches: conditionMatches,
       defaultRangeFilters: DEFAULT_RANGE_FILTERS,
       normalizeRowColumns: normalizeRowColumns,
@@ -1362,7 +1369,7 @@ test("live Pages data satisfies the acceptance invariants (not a frozen snapshot
   const visible = Number(String(elements.get("visibleCount").textContent).replace(/\D/g, ""));
   const total = Number(String(elements.get("totalCount").textContent).replace(/\D/g, ""));
   // 展示层的契约不是"总数==输入行数"：`initializeRows` 会先 `mergeVerifiedRows`（跨源同一条目的合并）
-  // 再按 `keepDisplayYear` 收窄年份（近五年口径）。我第一版就是断在"总数==输入行数"上，
+  // 再按 `keepListingMonth` 收窄年份（近五年口径）。我第一版就是断在"总数==输入行数"上，
   // 红了之后去读 `docs/app.js:2540-2545` 才发现是**我的判据自造契约**，不是应用丢行。
   assert.ok(total > 0 && visible >= 0 && visible <= total,
     `可见 ${visible} / 总 ${total} 不自洽`);
@@ -1598,7 +1605,7 @@ test("Sale scope is always visible, defaults to evidenced in-sale, and preserves
   assert.equal(hooks.state.saleScope, "onSale");
   assert.equal(hooks.getFilteredRows().map(r => r["车型名称"]).join(","), "已上市在售");
   elements.get("saleScopeAll").dispatch("click");
-  assert.equal(hooks.getFilteredRows().length, 4);
+  assert.equal(hooks.getFilteredRows().length, 3, "future launches are outside both scopes");
   assert.equal(elements.get("saleScopeAll").className, "segment active");
   elements.get("saleScopeOnSale").dispatch("click");
   assert.equal(hooks.getFilteredRows().length, 1);
@@ -2009,9 +2016,9 @@ test("Pages first load renders and applies acceleration, speed, and EV range def
     return result;
   }
   hooks.initializeRows([
-    model("全部通过", 6.9, 181, 151),
-    model("加速失败", 7.1, 181, 151),
-    model("车速失败", 6.9, 179, 151),
+    model("全部通过", 6.9, 181, 301),
+    model("加速失败", 7.1, 181, 301),
+    model("车速失败", 6.9, 179, 301),
     model("续航失败", 6.9, 181, 149)
   ]);
   hooks.renderEverything();
@@ -2327,7 +2334,60 @@ test("default price is an adjustable SKU filter, excludes unknown and conflictin
   assert.equal(hooks.getFilteredRows().length,0);
 });
 
-test("recent-five-year lower bound rolls with the current year instead of freezing 2022", () => {
+test("Beijing launch month rolls across December, independent of model year and source order", () => {
+  const { hooks } = loadAppForTest();
+  const dec = hooks.beijingMonth(new Date("2026-12-31T15:59:59Z"));
+  const jan = hooks.beijingMonth(new Date("2026-12-31T16:00:00Z"));
+  assert.equal(jan, dec + 1);
+  const car = { "年款": "2026", "上市时间": "汽车之家:2022-01-31|易车:2022.02" };
+  assert.ok(hooks.keepListingMonth(car, dec));
+  assert.ok(!hooks.keepListingMonth(car, jan));
+  assert.ok(!hooks.keepListingMonth({ ...car, 上市时间: "易车:2022.02|汽车之家:2022-01-31" }, jan));
+  assert.ok(hooks.keepListingMonth({ 年款: "2020", 上市时间: "2022年2月" }, jan));
+  assert.ok(!hooks.keepListingMonth({ ...car, 上市时间: "2027/02" }, jan));
+});
+
+test("an open table refreshes at the Beijing month boundary without clearing user filters", () => {
+  let time = "2026-12-31T15:59:59Z";
+  class Clock extends Date {
+    constructor(...args) { super(...(args.length ? args : [time])); }
+  }
+  const { hooks } = loadAppForTest(Clock);
+  const raw = ["2022-01", "2022-02", "2027-01"].map(month =>
+    ({ ...row("易车", 2026, "车 " + month), 上市时间: month }));
+  hooks.state.publishedRawRows = raw;
+  hooks.state.manifest = {files: {}};
+  hooks.initializeRows(raw);
+  hooks.state.mode = "table";
+  hooks.state.search = "车";
+  assert.deepEqual(Array.from(hooks.state.rows, r => r.上市时间), ["2022-01", "2022-02"]);
+  time = "2026-12-31T16:00:00Z";
+  hooks.refreshListingMonth();
+  assert.deepEqual(Array.from(hooks.state.rows, r => r.上市时间), ["2022-02", "2027-01"]);
+  assert.equal(hooks.state.mode, "table");
+  assert.equal(hooks.state.search, "车");
+});
+
+test("short BEVs never enter either mode, regardless of sale scope or clearing filters", () => {
+  const { hooks } = loadAppForTest();
+  hooks.state.config = {conditions: [], columnAliases: {"纯电续航(km)": ["CLTC纯电续航(km)"]}};
+  const car = (name, km, energy="纯电动") => ({...row("易车", 2026, name), "能源类型":energy,
+    "上市时间":"2026.01", "纯电续航(km)":km});
+  hooks.initializeRows([car("边界", "300.00"), car("短", "CLTC:299 / WLTC:230"), car("长", "300.1"),
+    car("多标", "易车:CLTC:350|懂车帝:WLTC:298"), car("增程", "200", "增程式纯电动"),
+    car("插混", "120", "插电式混合动力"), car("未知", "待查"), car("哨兵", "999"),
+    {...car("别名", "", "BEV"), "CLTC纯电续航(km)": "260"},
+    car("历史", "300|999"), car("同值","纯电续航未知|250 km")]);
+  for (const mode of ["center", "table"]) {
+    hooks.state.mode = mode;
+    hooks.state.saleScope = "all";
+    hooks.state.featureFilters = {}; hooks.state.rangeFilters = {};
+    assert.deepEqual(Array.from(hooks.getFilteredRows(), r => r["车型名称"]).sort(),
+      ["长","多标","增程","插混","未知","哨兵"].sort());
+  }
+});
+
+test("missing listing month retains the rolling year fallback", () => {
   const {hooks}=loadAppForTest();
   const year=new Date().getFullYear();
   hooks.initializeRows([row("汽车之家",year-5,"更早"),row("汽车之家",year-4,"下界"),row("汽车之家",year,"当年")]);

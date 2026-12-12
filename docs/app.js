@@ -837,12 +837,40 @@
     return rowHasSource(row, "易车");
   }
 
-  function keepDisplayYear(row) {
-    var year = modelYear(row);
-    if (!year) {
-      return rowAllowsMissingYear(row);
+  function beijingMonth(now) {
+    var local = new Date((now || new Date()).getTime() + 8 * 3600000);
+    return local.getUTCFullYear() * 12 + local.getUTCMonth();
+  }
+
+  function keepListingMonth(row, current) {
+    // Earliest valid launch of this SKU, independent of provider ordering.
+    var first = Infinity;
+    var dates = /(?:^|[^\d])((?:19|20)\d{2})\s*[.\/年-]\s*(0?[1-9]|1[0-2])(?!\d)/g;
+    var text = String(row["上市时间"] || ""), match;
+    while ((match = dates.exec(text))) {
+      first = Math.min(first, Number(match[1]) * 12 + Number(match[2]) - 1);
     }
-    return Number(year) >= new Date().getFullYear() - 4;
+    if (first !== Infinity) { return first > current - 60 && first <= current; }
+    // Older archives without a month retain their previous year-only fallback.
+    var year = modelYear(row);
+    return year ? Number(year) >= Math.floor(current / 12) - 4 : rowAllowsMissingYear(row);
+  }
+
+  function shortRangeBev(row) {
+    var energy = strictEnergyPresence(row["能源类型"] || row["燃料形式"]);
+    if (!energy.bev || energy.other) { return false; }
+    var aliases = (state.config.columnAliases || {})[ELECTRIC_RANGE_STANDARD] || [];
+    var best = 0;
+    [ELECTRIC_RANGE_STANDARD].concat(aliases).forEach(function (key) {
+      if (row[key] == null) { return; }
+      String(row[key]).split(/[;；·|／/]/).forEach(function (part) {
+        (parseMeasurementValues(part, true) || []).forEach(function (entry) {
+          var km = Number(entry.number);
+          if (Number.isFinite(km) && km !== 999 && km > best) { best = km; }
+        });
+      });
+    });
+    return best > 0 && best <= 300;
   }
 
   function canonicalModelName(row) {
@@ -4829,7 +4857,7 @@
 
   function renderDownloads() {
     var files = state.manifest && state.manifest.files ? state.manifest.files : {};
-    var links = [["完整 JSON", files.latestJson], ["完整 CSV", files.latestCsv], ["默认筛选 JSON", files.filteredJson], ["默认筛选 CSV", files.filteredCsv]];
+    var links = [];
     var assets = Array.isArray(files.additionalDataAssets) ? files.additionalDataAssets : [];
     [
       ["显示列覆盖统计", "data/display-column-coverage.json"],
@@ -4848,33 +4876,48 @@
       anchor.download = "";
       els.downloadList.appendChild(anchor);
     });
-    if (files.latestJsonChunks && !files.latestJson && state.publishedRawRows) {
-      var fullJson = document.createElement("a");
-      fullJson.href = "#";
-      fullJson.textContent = "完整 JSON";
-      fullJson.addEventListener("click", function (event) {
+    // Never link the unscoped transport files directly. Keep original fields
+    // in the downloads, applying the same eligibility rules as the UI.
+    function addDownload(label, filtered, csv) {
+      var link = document.createElement("a");
+      link.href = "#";
+      link.textContent = label;
+      link.addEventListener("click", function (event) {
         event.preventDefault();
-        downloadBlob("car-config-full.json", "application/json;charset=utf-8", JSON.stringify(state.publishedRawRows));
+        function save(raw) {
+          var month = beijingMonth();
+          var rows = raw.filter(function (row) { return keepListingMonth(row, month) && !shortRangeBev(row); });
+          var name = filtered ? "car-config-default-filtered" : "car-config-full";
+          if (!csv) {
+            downloadBlob(name + ".json", "application/json;charset=utf-8", JSON.stringify(rows));
+            return;
+          }
+          var keys = new Set();
+          rows.forEach(function (row) { Object.keys(row).forEach(function (key) { keys.add(key); }); });
+          var fields = Array.from(keys);
+          var chunks = ["\ufeff" + fields.map(csvEscape).join(",") + "\r\n"];
+          rows.forEach(function (row) {
+            chunks.push(fields.map(function (key) {
+              var value = row[key];
+              return csvEscape(value && typeof value === "object" ? JSON.stringify(value) : value);
+            }).join(",") + "\r\n");
+          });
+          downloadBlob(name + ".csv", "text/csv;charset=utf-8", new Blob(chunks));
+        }
+        if (!filtered) { save(state.publishedRawRows); return; }
+        var chunks = files.filteredJsonChunks;
+        var pending = chunks ? loadPublishedChunks(chunks, state.manifest.filteredRowCount) : fetchJson(files.filteredJson);
+        pending.then(save).catch(function (error) { els.dataMeta.textContent = "下载校验失败：" + error.message; });
       });
-      els.downloadList.appendChild(fullJson);
+      els.downloadList.appendChild(link);
     }
-    if (files.filteredJsonChunks && !files.filteredJson) {
-      var filteredJson = document.createElement("a");
-      filteredJson.href = "#";
-      filteredJson.textContent = "默认筛选 JSON";
-      filteredJson.addEventListener("click", function (event) {
-        event.preventDefault();
-        var count = files.filteredJsonChunks.reduce(function (sum, chunk) { return sum + chunk.rowCount; }, 0);
-        loadPublishedChunks(files.filteredJsonChunks, count).then(function (rows) {
-          downloadBlob("car-config-default-filtered.json", "application/json;charset=utf-8", JSON.stringify(rows));
-        }).catch(function (error) { els.dataMeta.textContent = "下载校验失败：" + error.message; });
-      });
-      els.downloadList.appendChild(filteredJson);
+    if (state.publishedRawRows) {
+      addDownload("完整 JSON", false, false);
+      addDownload("完整 CSV", false, true);
     }
-    if (state.manifest && state.manifest.omittedDownloads && state.manifest.omittedDownloads.length) {
-      var note = document.createElement("span");
-      note.textContent = "完整车型数据已全部加载；超出托管文件大小限制的 CSV 不提供直链，可导出当前筛选结果。";
-      els.downloadList.appendChild(note);
+    if (files.filteredJson || files.filteredJsonChunks) {
+      addDownload("默认筛选 JSON", true, false);
+      addDownload("默认筛选 CSV", true, true);
     }
     if (!els.downloadList.children.length) {
       els.downloadList.textContent = "发布后会显示 Release 同款下载文件。";
@@ -5455,8 +5498,8 @@
   }
 
   function currentYearMonthKey(now) {
-    var d = now || new Date();
-    return d.getFullYear() * 100 + d.getMonth() + 1;
+    var month = beijingMonth(now);
+    return Math.floor(month / 12) * 100 + month % 12 + 1;
   }
 
   function rowIsOnSale(row, cutoffKey) {
@@ -6809,13 +6852,14 @@
   }
 
   function initializeRows(rows) {
+    state.scopeMonth = beijingMonth();
     var inputRows = Array.isArray(rows) ? rows.map(removeIncorrectSkuAssociation) : [];
     var displayRows = mergeVerifiedRows(inputRows).filter(function (row) {
-      return keepDisplayYear(row);
+      return keepListingMonth(row, state.scopeMonth);
     });
     state.rows = withDerivedDimensions(displayRows);
     state.rows = normalizeRowColumns(state.rows);
-    state.rows = normalizeDisplayValues(state.rows);
+    state.rows = normalizeDisplayValues(state.rows).filter(function (row) { return !shortRangeBev(row); });
     state.rows = state.rows.map(applyVerifiedDrivingAssistPairs);
     var cityCondition = (state.config.conditions || []).find(function (condition) {
       return condition.id === "city_navigation";
@@ -6947,6 +6991,19 @@
     return loadRemoteHistory();
   }
 
+  function refreshListingMonth() {
+    if (!state.publishedRawRows || state.scopeMonth === beijingMonth()) { return; }
+    var saved = snapshotFilters();
+    initializeRows(state.publishedRawRows);
+    renderDataMeta(state.manifest, state.rows.length);
+    applySnapshot(saved);
+  }
+
+  if (typeof window.setInterval === "function") {
+    window.setInterval(refreshListingMonth, 60000);
+    window.addEventListener("focus", refreshListingMonth);
+    window.addEventListener("pageshow", refreshListingMonth);
+  }
   bindEvents();
   if (typeof window.addEventListener === "function") { window.addEventListener("resize", syncTableHeaderOffsets); }
   if (typeof window.ResizeObserver === "function") {
