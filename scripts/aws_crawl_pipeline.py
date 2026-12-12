@@ -596,12 +596,27 @@ def _dispatch_processing_run(state, plan, actions, save, get_page, *, retry_coun
     manifest_url = process["pages_base"] + "data/manifest.json"
     baseline_payload = get_page(manifest_url, 1024 * 1024)
     baseline_manifest = json.loads(baseline_payload)
-    if baseline_manifest.get("provenance", {}).get("awsRawRelease") == tag:
+    provenance = baseline_manifest.get("provenance", {})
+    if provenance.get("awsRawRelease") == tag:
+        # Recover the run ID only. All acceptance checks below still apply.
+        run_id = str(provenance.get("workflowRunId", ""))
+        if (not retry_count and not dispatch and re.fullmatch(r"[1-9][0-9]{0,17}", run_id)
+                and provenance.get("awsRawProducerCommit") == producer
+                and provenance.get("awsRawManifestSha256") == state["raw_manifest_sha256"]):
+            verified_archive(actions, baseline_manifest, baseline_payload)
+            dispatch.update(status="pending", run_id=int(run_id), raw_tag=tag,
+                            head_sha=provenance.get("codeCommit"), ref="main",
+                            reconciled_from_pages_provenance=True)
+            save()
+            return
         raise Pending("live Pages already includes this raw tag; reconcile its existing dispatch")
     baseline_tag, baseline_sha = verified_archive(actions, baseline_manifest, baseline_payload)
     runs = actions.api("GET", "/actions/workflows/" + WORKFLOW + "/runs?event=workflow_dispatch&per_page=100")
     if get_page(manifest_url, 1024 * 1024) != baseline_payload:
         raise Pending("live Pages advanced during dispatch preflight")
+    if any(run.get("display_title") == "Process " + tag and run.get("head_branch") == "main"
+           and run.get("status") != "completed" for run in runs["workflow_runs"]):
+        raise Pending("processing already active for this raw release")
     dispatch.clear()
     dispatch.update(status="pending", before_ids=[x["id"] for x in runs["workflow_runs"]],
                     ref="main", head_sha=main_sha if follow_proc else process["commit"], raw_tag=tag,
@@ -626,8 +641,7 @@ def advance_processing(state, plan, actions, save, get_page=page_get):
     dispatch = state.setdefault("dispatch", {})
     remotes = plan.get("platforms", {})
     native_followup = (
-        remotes.get("gitlab", {}).get("pages") is not None
-        or remotes.get("cnb", {}).get("acceptance") is not None
+        any(name != "github" for name in remotes)
         or bool(process.get("page_mirrors"))
     )
     if native_followup and dispatch.get("status") == "accepted":
@@ -1388,6 +1402,14 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
                            check_only="github" in state["mirrors"], journal=github_journal, save=save)
         state["mirrors"]["github"] = {"verified": True, "producer_commit": plan["producer_commit"]}
         save()
+        if validate_plan(plan_path, repo)[1] != fingerprint:
+            raise PipelineError("source drift before processing dispatch")
+        pending = None
+        try:
+            advance_processing(state, plan, Actions(plan["platforms"]["github"]["repo"]), save)
+        except (Pending, QuarantineBatch) as error:
+            # Replicate during processing without advancing the cursor early.
+            pending = error
         for name, function, origin, _, _ in raw_mirror_routes():
             if name not in plan["platforms"]:
                 continue
@@ -1401,10 +1423,11 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
         if not all(state["mirrors"].get(name, {}).get("verified") is True for name in plan["platforms"]):
             raise PipelineError("not all configured raw mirrors verified")
         if validate_plan(plan_path, repo)[1] != fingerprint:
-            raise PipelineError("source drift before processing dispatch")
-        try:
-            advance_processing(state, plan, Actions(plan["platforms"]["github"]["repo"]), save)
-        except QuarantineBatch as error:
+            raise PipelineError("source drift during raw replication")
+        if pending is not None and not isinstance(pending, QuarantineBatch):
+            raise pending
+        if isinstance(pending, QuarantineBatch):
+            error = pending
             if schedule is None or not backfill_active:
                 raise PipelineError(f"{error.reason}; cursor was not advanced") from None
             max_consecutive = int(plan["processing"].get("max_consecutive_quarantines", 2))

@@ -273,10 +273,10 @@ class PlanTests(unittest.TestCase):
              patch.object(pipeline, "advance_processing", side_effect=pipeline.Pending("processing pending")) as process:
             with self.assertRaisesRegex(mirrors.PlatformError, "403"):
                 pipeline.execute(self.path, apply=True, repo=self.repo, state_root=state_root)
-            self.assertFalse(process.called)
+            self.assertEqual(process.call_count, 1)
             with self.assertRaisesRegex(mirrors.PlatformError, "Gitee pending"):
                 pipeline.execute(self.path, apply=True, repo=self.repo, state_root=state_root)
-            self.assertFalse(process.called)
+            self.assertEqual(process.call_count, 2)
             with self.assertRaises(pipeline.Pending):
                 pipeline.execute(self.path, apply=True, repo=self.repo, state_root=state_root)
             self.assertEqual(len(collected), 1)
@@ -482,6 +482,15 @@ class ProcessingTests(unittest.TestCase):
             "awsRawRelease": raw_tag, "awsRawManifestSha256": "c" * 64, "codeCommit": PRODUCER,
             "awsRawProducerCommit": PRODUCER, "workflowRunId": str(run_id), "workflowRunAttempt": "1",
             "inputRelease": "cnb-data-20261106-remerged-verified-r41a1"}}).encode()
+
+    def test_external_processing_requires_exact_verified_pages_and_no_redispatch(self):
+        actions = self.actions()
+        def page(url, limit):
+            return self.manifest(42) if url.endswith("manifest.json") else self.page(url, limit)
+        pipeline.advance_processing(self.state, self.plan, actions, self.save, page)
+        self.assertTrue(self.state["dispatch"]["reconciled_from_pages_provenance"])
+        self.assertTrue(self.state["complete"])
+        self.assertFalse(any(method == "POST" for method, _, _ in actions.calls))
 
     def test_lost_dispatch_response_is_durable_and_never_blindly_resent(self):
         actions = self.actions(post_error=True)

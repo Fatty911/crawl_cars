@@ -1,0 +1,29 @@
+name: AWS 原始批次自动补处理
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: aws-raw-processing-recovery
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@main
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install requests
+      - name: 按采集顺序补发缺失的处理任务
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.reconcile_aws_processing
