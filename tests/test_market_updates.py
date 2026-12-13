@@ -1,0 +1,51 @@
+import hashlib
+import json
+
+import pytest
+
+from scripts.aws_raw_bundle import pack
+from scripts.market_updates import ASSET, PRICE, previous, update
+
+
+def test_refresh_is_verified_sparse_ordered_and_excludes_hardware(tmp_path):
+    key = "汽车之家|73111|测试|甲|2027"
+    base = {"车款ID": "73111", "品牌": "测试", "车系": "甲", "车型名称": "2027款 Max", "年款": "2027款"}
+    data = {}
+
+    def ingest(stamp, **facts):
+        tag = "aws-raw-" + stamp + "Z"
+        raw = tmp_path / "input.json"
+        raw.write_text(json.dumps([{**base, **facts}]), encoding="utf8")
+        root = tmp_path / stamp
+        pack(root, tag, "a" * 40, {"autohome": raw})
+        update(data, root, tag)
+        return root
+
+    ingest("20261210T201500", 经销商报价="20万", 辅助驾驶芯片="X", 哨兵模式_千里眼="○")
+    assert data[key][PRICE][0] == "2026-12-11"
+    assert "辅助驾驶芯片" not in data[key]
+    ingest("20261212T010000", 经销商报价="0.0万", 哨兵模式_千里眼="●")
+    ingest("20261209T010000", 经销商报价="11万", 哨兵模式_千里眼="不支持")
+    assert data[key][PRICE][-1] == "20万"
+    assert data[key]["哨兵模式/千里眼"][-1] == "●"
+    last = ingest("20261213T010000", 经销商报价="18万起", 哨兵模式_千里眼="-", 辅助驾驶路段="○城市路段")
+    assert data[key][PRICE][-1] == "18万起"
+    assert data[key]["哨兵模式/千里眼"][0] == "2026-12-12"
+    assert data[key]["辅助驾驶路段"][-1] == "○城市路段"
+    (last / "autoHome_aws.json").write_bytes(b"[]")
+    with pytest.raises(ValueError):
+        update(data, last, "aws-raw-20261213T010000Z")
+
+
+def test_market_history_requires_manifest_binding(tmp_path):
+    target = tmp_path / ASSET
+    target.parent.mkdir()
+    manifest = target.with_name("manifest.json")
+    payload = b'[{"a": {}}]'
+    target.write_bytes(payload)
+    asset = {"path": ASSET, "sha256": hashlib.sha256(payload).hexdigest(), "size": len(payload)}
+    manifest.write_text(json.dumps({"files": {"additionalDataAssets": [asset]}}), encoding="utf8")
+    assert previous(tmp_path) == {"a": {}}
+    target.write_bytes(payload.replace(b"a", b"b"))
+    with pytest.raises(ValueError, match="manifest"):
+        previous(tmp_path)

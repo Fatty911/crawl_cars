@@ -141,6 +141,7 @@ def test_publish_boundary_rejects_blank_brand_and_model():
         "invalid_publish_boundary": 0,
         "invalid_yiche_identity": 2,
         "excluded_yiche_commercial_level": 0,
+        "excluded_acceleration_over_10s": 0,
     }
 
 
@@ -288,24 +289,25 @@ def test_cross_source_header_aliases_merge_without_losing_conflicting_values():
     assert merged["前轮胎规格"] == "汽车之家:235/50 R19|懂车帝:245/45 R20"
 
 
-def test_norm_rows_preserves_yiche_price_as_official_and_dealer_reference():
+def test_norm_rows_separates_list_prices_from_city_quotes():
     yiche = merge_data.norm_rows(
         [{"价格": "46.76万", "城市参考价": "29.90万起"}],
         "易车",
     )[0]
     assert yiche["官方指导价"] == "46.76万"
-    assert yiche["经销商参考价"] == "46.76万|29.90万起"
+    assert yiche["经销商参考价"] == "29.90万起"
 
     explicit = merge_data.norm_rows(
         [{"官方指导价": "48.00万", "价格": "46.76万"}],
         "易车",
     )[0]
     assert explicit["官方指导价"] == "48.00万"
-    assert explicit["经销商参考价"] == "46.76万"
+    assert "经销商参考价" not in explicit
+    assert "经销商参考价" not in merge_data.norm_rows([{"城市参考价": "0.0万"}], "易车")[0]
 
     dongchedi = merge_data.norm_rows([{"价格": "46.76万"}], "懂车帝")[0]
-    assert "官方指导价" not in dongchedi
-    assert dongchedi["经销商参考价"] == "46.76万"
+    assert dongchedi["官方指导价"] == "46.76万"
+    assert "经销商参考价" not in dongchedi
 
     invalid = merge_data.norm_rows([{"价格": "暂无报价"}], "易车")[0]
     assert "官方指导价" not in invalid

@@ -11,6 +11,7 @@ Exit codes: 0 = ok (may be partial), 1 = hard failure (no data).
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import sys
@@ -137,6 +138,10 @@ def main() -> int:
             continue
         cars = extract_cars(payload)
         if cars:
+            # An incremental file may contain untouched series from older runs.
+            today = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+            for car in cars:
+                car["observed_on"] = today
             result["series"][sid] = cars
         fetched += 1
         if fetched % 200 == 0:

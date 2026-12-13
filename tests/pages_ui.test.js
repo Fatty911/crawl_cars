@@ -5685,3 +5685,45 @@ test("multi-source, multi-position choices use the same precise terms for sugges
   assert.deepEqual(match("地图品牌","高德"),["甲","乙"].sort());
   assert.deepEqual(match("地图品牌","高德/腾讯"),["甲"]);
 });
+
+test("dealer quote is a dated sibling of list price with exact trim and MSRP guards", () => {
+  const { hooks:h } = loadAppForTest();
+  h.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  assert.equal(h.state.config.columnHierarchy["官方指导价"], undefined);
+  assert.equal(h.columnPath("经销商参考价").id, "basic/budget");
+  assert.equal(h.columnPath("官方指导价").id, "basic/budget");
+  h.state.marketReferences = JSON.parse(fs.readFileSync(path.join(__dirname, "../docs/dealer-references.json"), "utf8"));
+  const car = {...row("仅汽车之家", 2026, "银河TT 2026款 Ultra"), 车系:"银河TT", 官方指导价:"19.59万", 经销商参考价:"暂无报价"};
+  h.initializeRows([car]);
+  const observed = h.state.rows[0];
+  assert.equal(observed.经销商参考价, "18.59万");
+  h.state.visibleColumns.add("经销商参考价");
+  assert.equal(h.visibleResultColumns([observed]).includes("经销商参考价"), true);
+  assert.match(h.formatTableCellDisplayText("经销商参考价", observed.经销商参考价, observed), /北京经销商\n.*2026-12-11/);
+  h.initializeRows([{...car, 官方指导价:"20万"}]);
+  assert.notEqual(h.state.rows[0].经销商参考价, "18.59万");
+  h.state.visibleColumns.add("经销商参考价");
+  assert.equal(h.visibleResultColumns(h.state.rows).includes("经销商参考价"), false);
+  assert.equal(car.经销商参考价, "暂无报价");
+});
+
+test("dated batch updates exact source software and quote without changing hardware or awarding options", () => {
+  const { hooks:h } = loadAppForTest();
+  h.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  const input = {...row("仅汽车之家", 2026, "测试车系 2026款 A"), "车款ID":"99012", "哨兵模式/千里眼":"○",
+    "辅助驾驶路段":"●城市路段", "辅助驾驶芯片":"芯片A", "经销商参考价":"20万"};
+  const fact = value => ["2026-12-12","aws-raw-20261212T041804Z",value];
+  h.state.marketFeed = {"汽车之家|99012|测试品牌|测试车系|2026": {
+    "哨兵模式/千里眼":fact("●"), "辅助驾驶路段":fact("○城市路段"), "辅助驾驶芯片":fact("芯片B"), "经销商参考价":fact("18万起")
+  }};
+  h.initializeRows([input]);
+  const r = h.state.rows[0], condition = id => h.state.config.conditions.find(c=>c.id===id);
+  assert.equal(r.经销商参考价, "18万起");
+  assert.match(h.formatTableCellDisplayText("经销商参考价", r.经销商参考价, r), /采集 2026-12-12/);
+  assert.equal(r.辅助驾驶芯片, "芯片A");
+  assert.equal(h.conditionMatches(r, condition("sentry_mode")), true);
+  assert.equal(h.conditionMatches(r, condition("city_navigation")), false);
+  h.initializeRows([{...input, 车款ID:"99013"}]);
+  assert.equal(h.state.rows[0].经销商参考价, "20万");
+  assert.equal(input["哨兵模式/千里眼"], "○");
+});

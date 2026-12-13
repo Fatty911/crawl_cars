@@ -173,6 +173,12 @@ class DongchediApiPayloadTest(unittest.TestCase):
             {"262806": "在售", "253394": "停售", "253395": "停售"},
         )
 
+    def test_garage_dealer_quote_requires_one_real_price_per_id(self):
+        entries = [{"info": {"id": i, "price": "99万", "dealer_price": v}}
+                   for i, v in [(1, "12万"), (2, "0.0万"), (3, "10万"), (3, "11万"), (4, "暂无报价")]]
+        data = {"data": {"list": [{"data": [{"data": entries}]}]}}
+        self.assertEqual(self.module._garage_quotes(data), {"1": "12万"})
+
     def test_fetch_series_entity_payload_keeps_garage_sale_status(self):
         responses = iter(
             [
@@ -205,6 +211,8 @@ class DongchediApiPayloadTest(unittest.TestCase):
             "series_info": {"id": "3504", "name": "测试车系", "brand": "测试"},
             "car_ids": ["256890", "256891"],
             "car_sale_status": {"256890": "在售", "256891": "停售"},
+            "dealer_quotes": {"256891": "9.8万"},
+            "dealer_observed": "2026-12-12",
             "data": {
                 "car_info": [
                     {"car_id": 256890, "car_name": "A", "car_year": "2026款", "official_price": "10万", "brand_name": "测试",
@@ -222,6 +230,9 @@ class DongchediApiPayloadTest(unittest.TestCase):
         by_name = {row["车型名称"]: row for row in rows}
         self.assertEqual(by_name["A"]["上市状态_懂车帝"], "在售")
         self.assertEqual(by_name["B"]["上市状态_懂车帝"], "停售")
+        self.assertEqual(by_name["B"]["经销商参考价"], "9.8万")
+        self.assertEqual(by_name["B"]["报价采集日期"], "2026-12-12")
+        self.assertNotEqual(by_name["A"].get("经销商参考价"), "9.8万")
 
     def test_fetch_series_entity_payload_accepts_successful_empty_entity_data(self):
         responses = iter(

@@ -10725,20 +10725,14 @@ def norm_rows(rows, source):
 
 
 
-        # 易车原始 `价格` 是车型官方指导价；通用表头映射仍将其保留为经销商参考价。
+        # 易车和懂车帝旧版的「价格」来自指导价，不是经销商报价。
 
 
 
 
 
 
-        if source == "易车":
-
-
-
-
-
-
+        if source in ("易车", "懂车帝"):
             official_price = valid_official_price(row.get("官方指导价"))
 
 
@@ -10831,27 +10825,11 @@ def norm_rows(rows, source):
 
 
         for key, val in row.items():
-
-
-
-
-
-
-            if key in FIXED:
-
-
-
-
-
-
+            if key in FIXED or (source in ("易车", "懂车帝") and key == "价格"):
                 continue
-
-
-
-
-
-
             unified = norm(key)
+            if unified == "经销商参考价" and re.fullmatch(r"0+(?:\.0+)?(?:万元?|元)?起?", str(val).strip()):
+                continue
 
 
 

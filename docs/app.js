@@ -5054,6 +5054,14 @@ const CarsCore = (() => {
     if (measurementPatterns.has(column) && Array.isArray(rawValue)) { return rawValue.join(" | "); }
     var text = rawValue == null || rawValue === "" ? "-" : String(rawValue);
     if (TIRE_SPEC_COLUMNS.has(column)) { text = tireDisplayText(text); }
+    if (column === DEALER && row) {
+      var quotes = (row[MARKET] || []).filter(function (e) { return e.field === DEALER; });
+      if (quotes.length) { return quotes.map(quoteLine).join("\n"); }
+      if (/\d/.test(text)) {
+        var date = row["报价采集日期"];
+        return text + "\n" + (/^\d{4}-\d\d-\d\d$/.test(date) ? "采集 " + date : "历史 · 日期不详");
+      }
+    }
     if (column === "上市时间") { return text.split("|").join("\n"); }
     return equipmentDisplayText(column, text, row);
   }
@@ -5612,6 +5620,17 @@ const CarsCore = (() => {
         unavailable.textContent = "暂无可确认的来源车款链接";
         list.appendChild(unavailable);
       }
+      (row[MARKET] || []).forEach(function (item) {
+        var node = document.createElement("li");
+        var a = document.createElement("a");
+        a.href = item.url;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = item.field === DEALER ? quoteLine(item) :
+          item.source + " · " + item.date + " · " + item.field + " " + item.value;
+        node.appendChild(a);
+        list.appendChild(node);
+      });
       details.appendChild(list);
       evidenceDetails(details, row);
     });
@@ -5669,7 +5688,15 @@ const CarsCore = (() => {
           if (column === detailsColumn) {
             td.appendChild(skuDetails(row, String(text)));
           } else {
-            renderFactCell(td, text, row[AUDIT] && row[AUDIT].notes.get(column));
+            var note = row[AUDIT] && row[AUDIT].notes.get(column);
+            if (column === DEALER && flagged(note) && row[MARKET] && row[MARKET].some(function (e) {
+              return e.field === DEALER;
+            })) {
+              var dated = document.createElement("div");
+              dated.textContent = text;
+              td.appendChild(dated);
+            }
+            renderFactCell(td, text, note);
           }
           tr.appendChild(td);
         });
@@ -7863,19 +7890,166 @@ const CarsCore = (() => {
     return next;
   }
 
+  // Observations live outside the immutable baseline. A batch never re-dates
+  // an unrelated field or changes a trim's hardware or identity.
+  var MARKET = Symbol("market");
+  var DEALER = "经销商参考价";
+  var SOFTWARE = new Set(["哨兵模式/千里眼", "辅助驾驶系统", "辅助驾驶操作系统", "辅助驾驶路段",
+    "导航辅助驾驶", "NOA城市领航", "OTA升级", "远程启动", "车载智能系统", "手机App远程控制", "远程控制"]);
+
+  function loadMarket(manifest) {
+    var assets = (manifest.files || {}).additionalDataAssets || [];
+    var found = assets.filter(function (item) { return item.path === "data/market-observations.json"; });
+    if (!found.length) { return Promise.resolve(null); }
+    if (found.length !== 1) { return Promise.reject(new Error("动态证据清单重复")); }
+    return loadPublishedChunks([Object.assign({}, found[0], {rowCount:1})], 1).then(function (rows) {
+      return rows[0];
+    });
+  }
+
+  function marketKey(row, source, id) {
+    return [source, id, row["品牌"], row["车系"], modelYear(row)].join("|");
+  }
+
+  function datedInputs(rows) {
+    var facts = state.marketFeed;
+    var matches = new Map();
+    if (facts) {
+      rows.forEach(function (row, index) {
+        var sources = atomicSources(row["数据来源"]);
+        skuSourceLinks(row).forEach(function (link) {
+          var key = marketKey(row, link.source, link.id);
+          if (!facts[key] || sources.indexOf(link.source) === -1) { return; }
+          matches.set(key, matches.has(key) ? null : {index:index, source:link.source, link:link.url});
+        });
+      });
+      matches.forEach(function (hit, key) {
+        if (!hit) { return; }
+        var row = Object.assign({}, rows[hit.index]);
+        var evidence = (row[MARKET] || []).slice();
+        var single = atomicSources(row["数据来源"]).length === 1;
+        Object.keys(facts[key]).forEach(function (field) {
+          if (field !== DEALER && !SOFTWARE.has(field)) { return; }
+          var fact = facts[key][field];
+          if (!Array.isArray(fact) || !/^\d{4}-\d\d-\d\d$/.test(fact[0]) ||
+              typeof fact[2] !== "string" || !fact[2] || isMissingColumnObservation(fact[2])) { return; }
+          if (field === DEALER) {
+            if (!/^\d+(?:\.\d+)?万元?起?$/.test(fact[2]) || !/[1-9]/.test(fact[2])) { return; }
+          } else {
+            // A composite historical row cannot be attributed to just one provider.
+            if (!single && row[field] && !isMissingColumnObservation(row[field]) && row[field] !== fact[2]) {
+              row[field] = mergeDistinctColumnValues(row[field], fact[2]);
+            } else { row[field] = fact[2]; }
+          }
+          var link = {field:field, value:fact[2], date:fact[0], source:hit.source, url:hit.link, batch:fact[1]};
+          if (field === DEALER && hit.source === "易车") { link.condition = "城市参考价"; }
+          evidence.push(link);
+        });
+        row[MARKET] = evidence;
+        rows[hit.index] = row;
+      });
+    }
+    return rows.map(function (row) {
+      if (!row[DEALER]) { return row; }
+      var yiche = row["数据来源"] === "仅易车" || row["数据来源"] === "易车";
+      if (!yiche && !/^0+(?:\.0+)?万起?$/.test(row[DEALER])) { return row; }
+      // Old exports echoed 易车's list price into the quote field.
+      if (row["报价采集日期"] && row["报价采集日期"] !== "-") { return row; }
+      var msrp = yiche && priceSegment(row["官方指导价"]);
+      var kept = splitDisplaySegments(row[DEALER]).filter(function (part) {
+        return !/^0+(?:\.0+)?万起?$/.test(part) && !(msrp && priceSegment(part) === msrp);
+      });
+      return Object.assign({}, row, { [DEALER]: kept.join("|") || "-" });
+    });
+  }
+
+  function trimKey(series, name, year, price) {
+    var msrp = priceSegment(price);
+    var model = cleanText(name), prefix = cleanText(series);
+    if (model.startsWith(prefix)) { model = model.slice(prefix.length); }
+    if (model.startsWith(year + "款")) { model = model.slice(5); }
+    // Range suffix written as either "750" or "750km" in dealer bulletins.
+    model = model.replace(/^(\d{3})km(?=[^\da-z])/, "$1");
+    return msrp && prefix && model && year ? [prefix, year, model, msrp].join("|") : "";
+  }
+
+  function attachMarket(rows, references) {
+    var index = new Map();
+    rows.forEach(function (row) {
+      var key = trimKey(row["车系"], row["车型名称"], modelYear(row), row["官方指导价"]);
+      if (key) {
+        index.set(key, index.has(key) ? null : row);
+        (row[SKU_SOURCE_LINKS] || []).forEach(function (link) {
+          if (link.source !== "汽车之家") { return; }
+          var exact = key + "|" + link.id;
+          index.set(exact, index.has(exact) ? null : row);
+        });
+      }
+      var observed = (row[SKU_INPUTS] || []).flatMap(function (item) { return item[MARKET] || []; });
+      if (observed.length) { row[MARKET] = observed; }
+    });
+    (references.dealers || []).forEach(function (group) {
+      if (!/^https:\/\/dealer\.autohome\.com\.cn\/\d+\/news_\d+\.html$/.test(group.url)) { return; }
+      group.offers.forEach(function (offer) {
+        var key = trimKey(group.series, offer[0], offer[0].slice(0, 4), offer[1]);
+        var row = offer[3] ? index.get(key + "|" + offer[3]) : index.get(key);
+        // One independently named provider may be the only record for this trim.
+        if (!row && index.get(key) && !(index.get(key)[SKU_SOURCE_LINKS] || []).some(function (link) {
+          return link.source === "汽车之家";
+        })) { row = index.get(key); }
+        if (!row || !/^\d+\.\d+万$/.test(offer[2]) || !/[1-9]/.test(offer[2])) { return; }
+        (row[MARKET] ||= []).push({field:DEALER, value:offer[2], source:group.city + "经销商",
+          date:group.date, url:group.url, condition:group.condition});
+      });
+    });
+    (references.software || []).forEach(function (entry) {
+      if (!/^https:\/\/www\.autohome\.com\.cn\/config\/spec\/\d+\.html$/.test(entry.url)) { return; }
+      var row = index.get(trimKey(entry.series, entry.trim, entry.trim.slice(0, 4), entry.price));
+      if (!row) { return; }
+      Object.keys(entry.fields).forEach(function (field) {
+        if (!SOFTWARE.has(field) || (row[MARKET] || []).some(function (e) {
+          return e.field === field && e.source === "汽车之家" && e.date >= entry.date;
+        })) { return; }
+        var value = entry.fields[field];
+        if (!row[field] || isMissingColumnObservation(row[field])) { row[field] = value; }
+        else if (row[field] !== value) { row[field] = mergeDistinctColumnValues(row[field], value); }
+        (row[MARKET] ||= []).push({field:field, value:value, date:entry.date, url:entry.url, source:"汽车之家"});
+      });
+    });
+  }
+
+  function quoteLine(item) {
+    var historical = Date.now() - Date.parse(item.date + "T00:00:00+08:00") > 30 * 86400000;
+    return item.value + " · " + item.source + "\n" + (historical ? "历史 " : "") +
+      (item.batch ? "采集 " : "行情 ") + item.date + (item.condition ? "\n" + item.condition : "");
+  }
+
+  function finalizeQuotes(row) {
+    var quotes = (row[MARKET] || []).filter(function (e) { return e.field === DEALER; });
+    if (!quotes.length) { return; }
+    quotes.sort(function (a, b) { return b.date.localeCompare(a.date); });
+    row[DEALER] = Array.from(new Set(quotes.map(function (e) { return e.value; }))).join("|");
+    // Regional offers differ in date and scope. Keep the underlying sources in SKU details.
+    row[MARKET] = row[MARKET].filter(function (e) { return e.field !== DEALER; }).concat(quotes);
+  }
+
   function initializeRows(rows) {
     state.scopeMonth = beijingMonth();
     var inputRows = Array.isArray(rows) ? rows.map(removeIncorrectSkuAssociation) : [];
-    var displayRows = mergeVerifiedRows(inputRows).filter(function (row) {
+    var displayRows = mergeVerifiedRows(datedInputs(inputRows)).filter(function (row) {
       return keepListingMonth(row, state.scopeMonth);
     });
+    attachMarket(displayRows, state.marketReferences || {});
     state.rows = withDerivedDimensions(displayRows);
     state.rows = normalizeRowColumns(state.rows);
     state.rows = normalizeDisplayValues(state.rows).filter(function (row) { return !shortRangeBev(row); });
     var aliases = Object.assign(Object.create(null), columnAliasMap());
     var reversed = Object.create(null);
     Object.keys(aliases).forEach(function (name) { reversed[aliases[name]] = true; });
-    state.rows.forEach(function (row) { fieldAudit(row, aliases, reversed); });
+    state.rows.forEach(function (row) {
+      fieldAudit(row, aliases, reversed);
+      finalizeQuotes(row);
+    });
     applyManufacturerEvidence(state.rows, state.makerFeed);
     state.rows = state.rows.map(applyVerifiedDrivingAssistPairs);
     var cityCondition = (state.config.conditions || []).find(function (condition) {
@@ -8006,7 +8180,8 @@ const CarsCore = (() => {
       loadFilterConfig(),
       fetchJson("data/manifest.json").catch(function () { return null; }),
       fetchJson("yiche-sku-series.json").catch(function () { return {}; }),
-      fetchJson("yiche-sku-series-additions.json").catch(function () { return {}; })
+      fetchJson("yiche-sku-series-additions.json").catch(function () { return {}; }),
+      fetchJson("dealer-references.json").catch(function () { return {}; })
     ]).then(function (results) {
       state.config = Object.assign({}, fallbackConfig, results[0] || {});
       state.manifest = results[1];
@@ -8017,7 +8192,9 @@ const CarsCore = (() => {
         return;
       }
       els.dataMeta.textContent = "正在加载并校验完整车型数据…";
-      return Promise.all([loadPublishedRows(state.manifest), maker]).then(function (loaded) {
+      state.marketReferences = results[4];
+      return Promise.all([loadPublishedRows(state.manifest), maker, loadMarket(state.manifest)]).then(function (loaded) {
+        state.marketFeed = loaded[2];
         var latest = loaded[0];
         state.makerFeed = loaded[1];
         state.publishedRawRows = latest;

@@ -12,7 +12,7 @@ import random
 import re
 import csv
 import argparse
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 from crawl_state.registry import ModelRegistry
 
@@ -869,6 +869,21 @@ def _extract_car_ids(value):
 DCD_SALE_STATUS_LABELS = {0: "在售", 1: "停售", 2: "停售"}
 
 
+def _garage_quotes(payload):
+    """One unambiguous, positive dealer quote per native trim, never MSRP."""
+    values = {}
+    data = payload.get("data")
+    for group in (data.get("list") or []) if isinstance(data, dict) else []:
+        for section in group.get("data") or []:
+            for entry in section.get("data") or []:
+                info = entry.get("info") or {}
+                native = _extract_dcd_car_id(info.get("id"))
+                value = str(info.get("dealer_price") or "").strip()
+                if native and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?万元?起?", value) and re.search("[1-9]", value):
+                    values.setdefault(native, set()).add(value)
+    return {key: next(iter(items)) for key, items in values.items() if len(items) == 1}
+
+
 def _extract_car_sale_status(payload):
     """Map car_id -> 在售/停售 from the garage payload; unknown ids stay absent."""
     result = {}
@@ -924,6 +939,8 @@ def fetch_series_entity_payload(series, *, max_cars=None):
         raise RuntimeError(f"garage API status={garage_payload.get('status')} message={garage_payload.get('message')}")
 
     car_sale_status = _extract_car_sale_status(garage_payload)
+    quote_date = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+    quotes = _garage_quotes(garage_payload)
     car_ids = _extract_car_ids(garage_payload.get("data", garage_payload))
     if max_cars is not None and len(car_ids) > max_cars:
         on_sale_ids = [cid for cid in car_ids if car_sale_status.get(cid) == "在售"]
@@ -980,6 +997,8 @@ def fetch_series_entity_payload(series, *, max_cars=None):
         "series_info": series,
         "car_ids": car_ids,
         "car_sale_status": car_sale_status,
+        "dealer_quotes": quotes,
+        "dealer_observed": quote_date,
         "data": {"car_info": car_info, "properties": properties},
     }
     if empty_car_ids:
@@ -1216,6 +1235,15 @@ def parse_config_pages(series_list):
                             car_data[DCD_CAR_ID_FIELD] = car_id_values
                             if DCD_CAR_ID_FIELD not in all_headers:
                                 all_headers.append(DCD_CAR_ID_FIELD)
+
+                        offers = payload.get("dealer_quotes") or {}
+                        values = [offers.get(native, "-") for native in car_id_values]
+                        if any(v != "-" for v in values) and payload.get("dealer_observed"):
+                            car_data["经销商参考价"] = values
+                            car_data["报价采集日期"] = [payload["dealer_observed"] if v != "-" else "-" for v in values]
+                            for key in ("经销商参考价", "报价采集日期"):
+                                if key not in all_headers:
+                                    all_headers.append(key)
 
                         # 在售/停售来自 garage 的 sale_status；没有观测就留空（未知不冒充在售）。
                         car_sale_status = payload.get("car_sale_status") or {}
