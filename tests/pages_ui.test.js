@@ -3761,6 +3761,24 @@ test("curb_weight core condition defaults to <= 2200 kg and filters multi-source
   assert.ok(tags.includes("整备质量 ≤2200"));
 });
 
+test("equipment coverage counts effective cells once and keeps unbranded evidence out of the brand count", () => {
+  const { hooks } = loadAppForTest();
+  const rows = [
+    { "品牌": "甲", "舒适照明": "○|○" },
+    { "品牌": "乙", "舒适照明": "未知" },
+    { "品牌": "丙", "舒适照明": "不支持" }
+  ];
+  const hidden = (...extra) => hooks.isEquipmentColumn("舒适照明", rows.concat(extra));
+  assert.equal(hidden(), false, "repeated signals in one cell give only one observation");
+  const second = { "品牌": "乙", "舒适照明": "○" };
+  const unbranded = { "品牌": "-", "舒适照明": "○" };
+  assert.equal(hidden(second), true, "only two brands have usable options");
+  assert.equal(hidden(second, { "品牌": "丙", "舒适照明": "○" }), false);
+  assert.equal(hidden(unbranded), true, "unbranded cells still contribute");
+  assert.equal(hidden(second, unbranded), true, "a missing brand does not create a third brand");
+  assert.equal(hidden(second, { "舒适照明": "●" }), false, "standard evidence vetoes option-only");
+});
+
 test("value-as-header cleanup folds paren values and hides low-brand option/package leaks while preserving real specs", () => {
   const { hooks } = loadAppForTest();
   const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../docs/filter_conditions.json"), "utf8"));

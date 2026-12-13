@@ -2461,13 +2461,8 @@ const CarsCore = (() => {
     var specificOptions = new Set();
     var specificStandardValues = new Set();
     var datasetBrands = new Set();
-    var columnBrands = new Map();
-    var columnObservedCounts = new Map();
-    var columnHasAnyObserved = new Set();
-    var columnHasNonMissing = new Set();
+    var columnObservations = new Map();
     var columnHasExplicitOption = new Set();
-    var columnHasOptionValue = new Set();
-    var columnHasNonOptionValue = new Set();
     var columnHasPackDesc = new Set();
     var columnHasNonPackDesc = new Set();
     var columnHasMixedOptDesc = new Set();
@@ -2487,25 +2482,22 @@ const CarsCore = (() => {
       return text.length >= 8 && (/[、,，+＋\n]/.test(text) || /(?:搭载|含|配备|标配|带|（)/.test(text)) && !/质保|公里|营运/.test(text);
     }
     function recordColumnObservation(column, value, brand, rawSignals, signals) {
-      columnHasAnyObserved.add(column);
-      var strippedSegments = rawSignals.map(stripSourceSegmentPrefix).filter(Boolean);
       var effectiveSignals = signals.filter(function (part) {
         return part && !/^[-－—]+$/.test(part) && !isMissingColumnObservation(part) && !/^(?:不提供|否|无|不支持)$/.test(part);
       });
-      if (!effectiveSignals.length) { return; }
-      columnHasNonMissing.add(column);
-      columnObservedCounts.set(column, (columnObservedCounts.get(column) || 0) + 1);
-      if (brand && brand !== "-") {
-        if (!columnBrands.has(column)) { columnBrands.set(column, new Set()); }
-        columnBrands.get(column).add(brand);
+      // Count a cell once, even if several sources reported the same option.
+      var kind = !effectiveSignals.length ? "missing" :
+        effectiveSignals.every(part => part === "○") ? "option" : "other";
+      if (!columnObservations.has(column)) {
+        columnObservations.set(column, {missing: Object.create(null), option: Object.create(null), other: Object.create(null)});
       }
-      if (effectiveSignals.every(function (part) { return part === "○"; })) {
-        columnHasOptionValue.add(column);
-        if (strippedSegments.some(function (part) { return /(?:选配|选装|暂无价格|元)/.test(part); })) {
-          columnHasExplicitOption.add(column);
-        }
-      } else {
-        columnHasNonOptionValue.add(column);
+      var byBrand = columnObservations.get(column)[kind];
+      var brandKey = brand && brand !== "-" ? brand : "";
+      byBrand[brandKey] = (byBrand[brandKey] || 0) + 1;
+      if (kind === "missing") { return; }
+      var strippedSegments = rawSignals.map(stripSourceSegmentPrefix).filter(Boolean);
+      if (kind === "option" && strippedSegments.some(function (part) { return /(?:选配|选装|暂无价格|元)/.test(part); })) {
+        columnHasExplicitOption.add(column);
       }
       if (value.length >= 16 && /[、,，+＋\n]/.test(value) && !/质保|公里|营运/.test(value)) {
         columnHasPackDesc.add(column);
@@ -2658,12 +2650,26 @@ const CarsCore = (() => {
         columns.add(name);
       }
     });
-    // 识别未成对的 _1/_2 选装包后缀、自反值列名、仅缺测占位列及低品牌覆盖的“属性值作列名”字段。
+    var columnStats = new Map();
+    columnObservations.forEach(function (byKind, column) {
+      var observed = CarsCore.subsetCounts(byKind, {acceptPartition: kind => kind !== "missing"});
+      if (!observed) {
+        if (hasMultiBrandDataset && !declared.has(column)) { columns.add(column); }
+        return;
+      }
+      // Unbranded observations affect the total and option status only.
+      columnStats.set(column, {
+        brandCount: Object.keys(observed.counts).filter(Boolean).length,
+        onlyOption: !observed.partitions.includes("other"),
+        total: observed.total
+      });
+    });
+    // 识别未成对的 _1/_2 选装包后缀、自反值列名及低品牌覆盖的“属性值作列名”字段。
     unpairedSuffixValues.forEach(function (items, column) {
       if (declared.has(column) || columns.has(column)) { return; }
       var suffix = items[0].suffix;
       var baseKey = normHeaderCompare(items[0].base);
-      var brandCount = columnBrands.has(column) ? columnBrands.get(column).size : 0;
+      var brandCount = columnStats.get(column)?.brandCount || 0;
       if (suffix === "1" && items.every(function (it) {
         var txt = it.value;
         var valKey = normHeaderCompare(txt);
@@ -2687,14 +2693,7 @@ const CarsCore = (() => {
         columns.add(column);
       }
     });
-    if (hasMultiBrandDataset) {
-      columnHasAnyObserved.forEach(function (column) {
-        if (!declared.has(column) && !columnHasNonMissing.has(column)) {
-          columns.add(column);
-        }
-      });
-    }
-    columnHasNonMissing.forEach(function (column) {
+    columnStats.forEach(function (stats, column) {
       if (declared.has(column) || columns.has(column)) { return; }
       // Presence-only columns that encode a combination or a measurement value
       // are evidence about equipment, not independent attribute headers.
@@ -2715,14 +2714,14 @@ const CarsCore = (() => {
         columns.add(column);
         return;
       }
-      var brandCount = columnBrands.has(column) ? columnBrands.get(column).size : 0;
+      var brandCount = stats.brandCount;
       var isLowBrand = brandCount >= 1 && brandCount <= 2;
       if (!isLowBrand) { return; }
-      var onlyOption = columnHasOptionValue.has(column) && !columnHasNonOptionValue.has(column);
+      var onlyOption = stats.onlyOption;
       var onlyPackDesc = columnHasPackDesc.has(column) && !columnHasNonPackDesc.has(column);
       var onlyMixedOptDesc = columnHasMixedOptDesc.has(column) && columnHasDescInMixed.has(column) && !columnHasNonOptOrDesc.has(column);
       var onlyPresence = !columnHasNonPresence.has(column);
-      var obsCount = columnObservedCounts.get(column) || 0;
+      var obsCount = stats.total;
       var isBundlePackageHeader = /(?:组件增强版|空气动力学组件|纪念版内饰|内外部标识|NAD服务)$|^(?:一|二|三|\d+)号格栅$/i.test(column);
       var isValueShapedHeader =
         /(?:包|组件|套装|套件|装备|礼包|套餐|方案)(?:\s*[-+＋（(]|\s*[A-Za-z0-9]+|\s*(?:Pro|Plus|Max|I{1,3}|基础版|高级版|豪华版|尊享版|运动版|哑光版|限量版|增强版|已停售))*$/i.test(column) ||
@@ -2758,7 +2757,7 @@ const CarsCore = (() => {
     // Legacy BYD status cells duplicate a standard image value where both
     // were recorded. Optional or contradictory observations keep their column.
     var legacySurroundColumn = "360°全景透明影像系统_2";
-    if (columnHasNonMissing.has(legacySurroundColumn) && rows.every(function (row) {
+    if (columnStats.has(legacySurroundColumn) && rows.every(function (row) {
         var statuses = splitDisplaySegments(row[legacySurroundColumn]).map(stripSourceSegmentPrefix).filter(function (status) {
           return status && !/^[-－—]+$/.test(status);
         });

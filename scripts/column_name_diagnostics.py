@@ -193,10 +193,6 @@ def confirmed_value_suffix(column: str) -> tuple[str, str, str] | None:
     return None
 
 
-def _column_counts(rows: list[dict[str, Any]]) -> Counter[str]:
-    return Counter(str(key) for row in rows for key in row)
-
-
 def _record(
     *,
     kind: str,
@@ -225,18 +221,36 @@ def _record(
     return item
 
 
-def _sample_value_counts(rows: list[dict[str, Any]]) -> dict[str, Counter[str]]:
-    """Single pass over all rows collecting non-empty value counts per column.
+def _column_observations(
+    rows: list[dict[str, Any]],
+) -> tuple[Counter[str], dict[str, Counter[str]], dict[str, int], int]:
+    """Count field occurrences, sample values and brand coverage in one pass."""
+    brands: set[str] = set()
 
-    The diagnosis loop then looks samples up from this map instead of
-    rescanning every row per column (O(rows*columns) -> O(rows*fields))."""
-    def classify(cell: tuple[str, Any]) -> tuple[str, str] | None:
-        key, value = cell
-        text = str(value if value is not None else "").strip()
-        return (str(key), text) if text else None
+    def cells() -> Iterator[tuple[str, str, str]]:
+        for row in rows:
+            brand = str(row.get("品牌") or "").strip()
+            if brand in ("-", "—"):
+                brand = ""
+            if brand:
+                brands.add(brand)
+            for key, value in row.items():
+                text = str(value if value is not None else "").strip()
+                yield str(key), text, brand
 
-    cells = (cell for row in rows for cell in row.items())
-    return group_counts(cells, classify=classify)
+    # Keep placeholders in the samples without attributing them to a brand.
+    samples, by_brand = group_counts(
+        cells(),
+        classify=lambda cell: (cell[0], cell[1]),
+        partition=lambda cell: cell[2] if cell[1] not in ("", "-", "—", "待查", "未知") else "",
+    )
+    occurrences: Counter[str] = Counter()
+    brand_counts: dict[str, int] = {}
+    for column, values in samples.items():
+        occurrences[column] = sum(values.values())
+        values.pop("", None)  # Empty cells count towards occurrences only.
+        brand_counts[column] = sum(1 for brand in by_brand[column] if brand)
+    return occurrences, samples, brand_counts, len(brands)
 
 
 def _sample_values(
@@ -323,8 +337,7 @@ def diagnose_columns(rows: list[dict[str, Any]], *, limit: int = 120) -> dict[st
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise TypeError("rows must be a list of objects")
 
-    counts = _column_counts(rows)
-    value_counts = _sample_value_counts(rows)
+    counts, value_counts, brand_counts, dataset_brand_count = _column_observations(rows)
     vn_bases = _collect_vn_bases(counts)
     suspects: list[dict[str, Any]] = []
     suspect_columns: set[str] = set()
@@ -689,17 +702,6 @@ def diagnose_columns(rows: list[dict[str, Any]], *, limit: int = 120) -> dict[st
 
     # Low-brand (<= 2 brands) option-only, package-description, or self-echoing
     # headers typically represent single-brand option items leaked as columns.
-    all_brands: set[str] = set()
-    brand_sets: dict[str, set[str]] = {}
-    for row in rows:
-        brand = str(row.get("品牌") or "").strip()
-        if not brand or brand in ("-", "—"):
-            continue
-        all_brands.add(brand)
-        for column, value in row.items():
-            if str(value if value is not None else "").strip() not in ("", "-", "—", "待查", "未知"):
-                brand_sets.setdefault(str(column), set()).add(brand)
-
     for column, occurrences in counts.items():
         if column in proven_columns or column in suspect_columns or column in PROTECTED_ATTRIBUTES:
             continue
@@ -754,7 +756,7 @@ def diagnose_columns(rows: list[dict[str, Any]], *, limit: int = 120) -> dict[st
                 ))
                 suspect_columns.add(column)
                 continue
-        brands_n = len(brand_sets.get(column, set()))
+        brands_n = brand_counts[column]
         if 1 <= brands_n <= 2 and "：" in column:
             left_part, right_part = column.split("：", 1)
             right_key = re.sub(r"\s+", "", right_part).casefold()
@@ -802,7 +804,7 @@ def diagnose_columns(rows: list[dict[str, Any]], *, limit: int = 120) -> dict[st
             )
             suspect_columns.add(column)
 
-    if len(all_brands) >= 10:
+    if dataset_brand_count >= 10:
         known_attrs = (
             set(PROTECTED_ATTRIBUTES)
             | set(KNOWN_ENGLISH_ATTRIBUTES)
@@ -812,7 +814,7 @@ def diagnose_columns(rows: list[dict[str, Any]], *, limit: int = 120) -> dict[st
         for column, occurrences in counts.items():
             if column in proven_columns or column in suspect_columns or column in known_attrs:
                 continue
-            if len(brand_sets.get(column, set())) != 1:
+            if brand_counts[column] != 1:
                 continue
             values = [
                 v for v, _ in value_counts.get(column, Counter()).items()
