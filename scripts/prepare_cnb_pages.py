@@ -18,7 +18,7 @@ except ModuleNotFoundError:
 
 FRONTEND_FILTER_CONFIG = "frontend-filter-conditions.json"
 FRONTEND_REQUIRED_ASSETS = ("index.html", "app.js", "styles.css", "filter_conditions.json")
-FRONTEND_OPTIONAL_ASSETS = ("yiche-sku-series.json", "yiche-sku-series-additions.json")
+FRONTEND_OPTIONAL_ASSETS = ("yiche-sku-series.json", "yiche-sku-series-additions.json", "dealer-references.json")
 
 
 def safe_path(value):

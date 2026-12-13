@@ -260,6 +260,7 @@ jobs:
             --data site/data/latest.json --repo-root . \
             --history column-scan-history.json --out column-scan-report.json
           cp column-scan-history.json site/data/column-scan-history.json
+          python -m scripts.market_updates
           python - "$DATE" <<'PY'
           import hashlib, json, os, shutil, sys
           from datetime import datetime, timezone

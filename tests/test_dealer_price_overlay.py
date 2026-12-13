@@ -95,6 +95,19 @@ class OverlaySemanticTests(unittest.TestCase):
         """构造一个必定命中索引 1296/2025 的行。"""
         return self._row("1296", "2025", self.name_with_space, price)
 
+    def test_old_or_unrelated_price_cannot_displace_dated_observation(self) -> None:
+        row = {**self._hit_row("18万"), "报价采集日期": "2026-12-10", "懂车帝车型ID": "321"}
+        self.mod.overlay_dealer_prices([row], refresh_existing=True)
+        self.assertEqual(row["经销商参考价"], "18万")
+        for native in ("123", "321"):
+            self.mod.load_dealer_index = lambda: {key: (price, "2026-12-12", native)
+                                                   for key, price in self.index.items()}
+            self.mod.overlay_dealer_prices([row], refresh_existing=True)
+            if native == "123":
+                self.assertEqual(row["经销商参考价"], "18万")
+        self.assertEqual(row["报价采集日期"], "2026-12-12")
+        self.assertEqual(row["经销商参考价"], "17.88万")
+
     def test_empty_price_is_filled(self) -> None:
         for empty in ("", "-", "暂无报价", "None"):
             with self.subTest(value=empty):

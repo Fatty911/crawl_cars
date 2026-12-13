@@ -38,7 +38,10 @@ EMPTY_PRICE_VALUES = {"", "-", "暂无报价", "None", "null", "暂无", "无"}
 MULTI_VALUE_SEPARATORS = "|、,，;；/和"
 
 
-def load_dealer_index() -> dict[tuple[str, str, str], str]:
+Quote = str | tuple[str, str, str]
+
+
+def load_dealer_index() -> dict[tuple[str, str, str], Quote]:
     """Load data/dealer_prices.json into {(车系ID, 年款, 归一名称): dealer_price}.
 
     Returns an empty dict when the file is missing or malformed.
@@ -51,7 +54,7 @@ def load_dealer_index() -> dict[tuple[str, str, str], str]:
     except (OSError, ValueError):
         return {}
     by_series = data.get("series") or {}
-    index: dict[tuple[str, str, str], str] = {}
+    index: dict[tuple[str, str, str], Quote] = {}
     for sid, cars in by_series.items():
         for car in cars:
             if not car.get("dealer_price"):
@@ -60,7 +63,12 @@ def load_dealer_index() -> dict[tuple[str, str, str], str]:
                    _norm_name(str(car.get("name", ""))))
             # 用 setdefault：同一(车系,年款,车型)出现多次时取第一次，
             # 避免遍历顺序影响结果（dict 保序，但仍取决于源数据顺序）。
-            index.setdefault(key, str(car["dealer_price"]))
+            price = str(car["dealer_price"]).strip()
+            if _is_empty_price(price) or not re.search("[1-9]", price):
+                continue
+            day = str(car.get("observed_on") or "")
+            native = str(car.get("id") or "")
+            index.setdefault(key, (price, day, native) if re.fullmatch(r"20\d\d-\d\d-\d\d", day) else price)
     return index
 
 
@@ -109,23 +117,25 @@ def overlay_dealer_prices(
         year = _norm_year(str(row.get("年款") or "").strip())
         name = _norm_name(str(row.get("车型名称") or ""))
         cur = str(row.get("经销商参考价") or "").strip()
-        price = index.get((sid, year, name))
-        if not price:
+        entry = index.get((sid, year, name))
+        if not entry or (row.get("数据来源") and "懂车帝" not in str(row["数据来源"])):
+            continue
+        price, day, native = entry if isinstance(entry, tuple) else (entry, "", "")
+        known = str(row.get("车款ID_懂车帝") or row.get("懂车帝车型ID") or "").strip()
+        if native and known not in {"", "-", native}:
+            continue
+        previous_day = str(row.get("报价采集日期") or "").strip(" -")
+        if previous_day and day <= previous_day:
             continue
         if _is_empty_price(cur):
-            row["经销商参考价"] = price
             filled += 1
-            continue
-        if not refresh_existing:
-            continue
-        # 同值无需写入，避免无意义的 diff 噪音
-        if price == cur:
-            continue
-        # 区间值信息量更高，用单值覆盖是信息降级
-        if _is_multi_value(cur):
+        elif refresh_existing and not _is_multi_value(cur) and (cur != price or day):
+            refreshed += 1
+        else:
             continue
         row["经销商参考价"] = price
-        refreshed += 1
+        if day:
+            row["报价采集日期"] = day
     if filled or refreshed:
         print(f"[dealer overlay] 补空 {filled} 行, 刷新 {refreshed} 行")
     return rows
