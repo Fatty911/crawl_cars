@@ -561,8 +561,12 @@ def _ensure_cycle_start(directory, schedule, ctx):
 
 
 def maintenance_only(stats):
+    # A short top-sellers list can be exhausted in a single batch even when
+    # most unambiguously shared series have never been observed twice.
     return bool(stats and stats["prior_rows"] and stats["hot"] >= 10
-                and stats["covered"] * 5 >= stats["hot"] * 4)
+                and stats["covered"] * 5 >= stats["hot"] * 4
+                and stats.get("shared", 0) >= stats["hot"]
+                and stats.get("shared_covered", 0) * 5 >= stats["shared"] * 4)
 
 
 def daily_task(directory, schedule, ctx, prior):
@@ -601,8 +605,11 @@ def _ensure_backfill_cooldown_and_cycle(directory, schedule, ctx, prior_state):
     record = private_json(schedule_path) if schedule_path.exists() else {}
     if not isinstance(record, dict):
         raise PipelineError("schedule state file is invalid")
-    if prior_state.get("complete") and str(prior_state.get("cycle", "")).startswith("BF-"):
-        prior_tag = prior_state.get("tag")
+    # A reviewed cutover may copy the schedule but cannot reuse a journal
+    # bound to another producer. Honor the existing cooldown on first entry.
+    inherited = schedule.get("daily_gap") and not prior_state.get("tag") and record.get("backfill_after_tag")
+    if inherited or (prior_state.get("complete") and str(prior_state.get("cycle", "")).startswith("BF-")):
+        prior_tag = inherited or prior_state.get("tag")
         if record.get("backfill_after_tag") != prior_tag:
             completed_raw = prior_state.get("completed_at")
             base_dt = ctx["now_local"]
@@ -1147,7 +1154,7 @@ def plan_run_targets(plan, period, history, *, gap_stats=None):
         catalogs[source] = catalog
     orders = {}
     if gap_stats is not None:
-        orders, hot, covered = priority.gap_catalogs(catalogs, observed_on, history)
+        orders, hot, covered = priority.gap_catalogs(catalogs, observed_on, history, coverage=gap_stats)
         gap_stats.update(hot=hot, covered=covered)
     for source, catalog in catalogs.items():
         entry = plan["targets"][source]
@@ -1412,8 +1419,8 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
             refresh_priority_rankings(plan, directory, today, repo)
             targets = plan_run_targets(plan, today, history, gap_stats=gap_stats)
             if maintenance_only(gap_stats):
-                # Once 80% of ranked shared series have recent observations from
-                # two sources, limit catch-up to a single batch each day.
+                # Slow down only after both ranked and overall shared-series
+                # coverage reach the target from recent accepted observations.
                 return {"status": "DAILY_GAP_MAINTENANCE", **gap_stats}
             if not targets:
                 return {"status": "NO_DUE_TARGETS", "period": today}
