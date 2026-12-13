@@ -1441,7 +1441,7 @@ const CarsCore = (() => {
   var SKU_SOURCE_LINKS = Symbol("sku-source-links");
   var WIPER_MODE = "感应雨刷方式";
   var WIPER_FIELDS = new Set([WIPER_MODE, "感应雨刷功能", "雨量感应式雨刷"]);
-  var RAIN_WIPER_MATCH = Symbol("standard-rain-wiper");
+  var RAIN_WIPER_MATCH = Symbol("available-rain-wiper");
 
   function wiperMode(text) {
     if (/^(?:雨量|雨水)感应(?:式)?(?:雨刷|雨刮)?$/.test(text)) { return "雨量感应式"; }
@@ -1482,8 +1482,8 @@ const CarsCore = (() => {
   }
 
   function hasRainWiper(observations) {
-    return observations.some(function (v) { return v.mode === "雨量感应式" && v.state === "standard"; }) &&
-      !observations.some(function (v) { return (!v.mode || v.mode === "雨量感应式") && v.state !== "standard"; });
+    return observations.some(function (v) { return v.mode === "雨量感应式" && v.state !== "absent"; }) &&
+      !observations.some(function (v) { return (!v.mode || v.mode === "雨量感应式") && v.state === "absent"; });
   }
 
   function setWiperDisplay(row, observations) {
@@ -3336,7 +3336,8 @@ const CarsCore = (() => {
           if (evidenceColumns.has(strictEquipmentKey(parent))) {
             var explicit = typedEquipmentValueEvidence(value, [], true);
             if (explicit.positive && !explicit.negative) {
-              next[parent] = mergeDistinctColumnValues(next[parent], valueMatch[2].trim());
+              var label = (explicit.optional ? "○ " : "") + valueMatch[2].trim();
+              next[parent] = mergeDistinctColumnValues(next[parent], label);
             }
             return; // Keep the source column, including optional/negative evidence.
           }
@@ -3544,11 +3545,14 @@ const CarsCore = (() => {
     splitDisplaySegments(value).forEach(function (part) {
       var text = stripSourceSegmentPrefix(part).replace(/\s+/g, "");
       if (!text || text === "-") { return; }
-      var denied = /不支持|不提供|不具备|不配备|不带|未支持|未标配|未配备|未安装|没有|选装|选配|○/.test(text) ||
+      var optional = /○|选配|选装/.test(text);
+      var denied = /不支持|不提供|不具备|不配备|不带|未支持|未配备|未安装|没有|不可选|不能选|无法选|不开放|不选[装配]|停止选[装配]|已取消|×/.test(text) ||
+        (!optional && /未标配/.test(text)) ||
         /^无(?!线|钥匙)/.test(text) ||
         /^否(?:$|定|不)/.test(text);
-      if (denied) { negative = true; }
-      var affirmed = /●|支持|标配|标准配置|配备|具备|已装/.test(text) ||
+      if (denied) { negative = true; return; }
+      if (/待开通|未开通|未开放|未激活|未提供|待推出|未知|待查|待定|暂无(?!价格)/.test(text)) { return; }
+      var affirmed = optional || /●|支持|标配|标准配置|配备|具备|已装/.test(text) ||
         /^是(?:$|[（(，,；;、])/.test(text) ||
         /^有(?:$|[（(，,；;、])/.test(text);
       if (options.requireExplicitValue) {
@@ -3573,41 +3577,47 @@ const CarsCore = (() => {
     return result;
   }
 
-  function typedEquipmentValueEvidence(value, acceptedValues, allowStandard, requireMarkedValue) {
-    var result = { positive: false, negative: !requireMarkedValue && strictEquipmentEvidence(value, {}).negative };
+  // A provider can explicitly offer a feature without including it in the base trim.
+  // Match only the requested operation. An optional highway function says nothing
+  // about city driving, and a price alone never establishes a feature.
+  function typedEquipmentValueEvidence(value, acceptedValues, allowPresence, requireMarkedValue) {
+    var result = { positive: false, negative: false, optional: false };
     var accepted = acceptedValues.map(strictEquipmentKey);
-    var unknown = false;
     splitDisplaySegments(value).forEach(function (part) {
       var text = stripSourceSegmentPrefix(part).replace(/\s+/g, "");
-      if (/未知|待定|暂无|待开通|未开通|未开放|未激活|未提供/.test(text)) {
-        unknown = true;
-      }
       text.split(/[/／、,，;；]/).forEach(function (piece) {
-        piece = stripSourceSegmentPrefix(piece);
-        if (requireMarkedValue && strictEquipmentEvidence(piece, {}).negative) {
+        piece = stripSourceSegmentPrefix(piece).replace(/[（(]?(?:暂无价格|[\d.]+元)[）)]?$/, "");
+        if (!piece || /未知|待定|待查|暂无|待开通|未开通|未开放|未激活|未提供|待推出/.test(piece)) { return; }
+        if (strictEquipmentEvidence(piece, {}).negative) {
+          // Road aliases are also present in the general navigation field.
+          // A denial scoped to motorway driving does not rule out urban driving.
+          if (accepted.includes("城市领航") && /高速|高快/.test(piece) && !/城市|城区/.test(piece)) { return; }
           var deniedToken = strictEquipmentKey(piece
-            .replace(/^(?:○|选装|选配|不支持|不提供|不具备|不配备|不带|未支持|未标配|未配备|未安装|没有|无|否|[-－—])+/g, "")
+            .replace(/^(?:[●○×]|选装|选配|不支持|不提供|不具备|不配备|不带|未支持|未标配|未配备|未安装|没有|无|否|不可选装|不可选配|[-－—])+/g, "")
             .replace(/[（(](?:选装|选配|不支持|未标配)[）)]$/, ""));
-          if (accepted.indexOf(deniedToken) !== -1) { result.negative = true; }
+          if (!requireMarkedValue || accepted.indexOf(deniedToken) !== -1) { result.negative = true; }
+          return;
         }
-        var standard = /^(?:●(?:标配|标准配置)?|支持|标配|标准配置|是|有)(?:[（(](?:标配|标准配置)[）)])?$/.test(piece);
-        var token = strictEquipmentKey(piece.replace(/^(?:●|支持|标配|具备|配备|有)/, "")
-          .replace(/[（(](?:标配|标准配置)[）)]$/, ""));
-        var marked = /^(?:●|支持|标配|具备|配备|有)/.test(piece) || /[（(](?:标配|标准配置)[）)]$/.test(piece);
-        if ((allowStandard && standard) ||
+        var optional = /^(?:○|选装|选配)|[（(](?:选装|选配)[）)]$/.test(piece);
+        var token = strictEquipmentKey(piece
+          .replace(/^(?:(?:●|○|支持|标配|标准配置|具备|配备|选装|选配|有)[:：]?)+/, "")
+          .replace(/[（(](?:标配|标准配置|选配|选装)[）)]$/, ""));
+        var presence = /^(?:[●○]?(?:支持|标配|标准配置|选装|选配|是|有)|[●○])(?:[（(](?:标配|标准配置|选装|选配)[）)])?$/.test(piece);
+        var marked = token !== strictEquipmentKey(piece);
+        if ((allowPresence && presence) ||
             (accepted.indexOf(token) !== -1 && (!requireMarkedValue || marked))) {
           result.positive = true;
+          result.optional = result.optional || optional;
         }
       });
     });
-    result.positive = result.positive && !unknown;
     return result;
   }
 
-  function typedEquipmentFieldEvidence(row, fields, acceptedValues, allowStandard, requireMarkedValue) {
+  function typedEquipmentFieldEvidence(row, fields, acceptedValues, allowPresence, requireMarkedValue) {
     var expected = fields.map(strictEquipmentKey);
     var accepted = acceptedValues.map(strictEquipmentKey);
-    var result = { positive: false, negative: false };
+    var result = { positive: false, negative: false, optional: false };
     Object.keys(row).forEach(function (key) {
       if (expected.indexOf(strictEquipmentKey(key)) === -1) {
         var option = VALUE_COLUMN_PATTERN.exec(key);
@@ -3616,9 +3626,11 @@ const CarsCore = (() => {
         var optionEvidence = typedEquipmentValueEvidence(row[key], [], true);
         result.positive = result.positive || optionEvidence.positive;
         result.negative = result.negative || optionEvidence.negative;
+        result.optional = result.optional || optionEvidence.optional;
         return;
       }
-      var evidence = typedEquipmentValueEvidence(row[key], acceptedValues, allowStandard, requireMarkedValue);
+      var evidence = typedEquipmentValueEvidence(row[key], acceptedValues, allowPresence, requireMarkedValue);
+      result.optional = result.optional || evidence.optional;
       result.positive = result.positive || evidence.positive;
       result.negative = result.negative || evidence.negative;
     });
@@ -3768,10 +3780,10 @@ const CarsCore = (() => {
     return { min: filter.value, max: filter.value };
   }
 
-  function hasStandardCityNavigation(row, condition) {
+  function cityNavigationMarker(row, condition) {
     var values = condition.cityNavigationValues || [];
     var city = typedEquipmentFieldEvidence(row, condition.fields || [], values, true);
-    if (city.negative) { return false; }
+    if (city.negative) { return ""; }
     var genericFields = condition.genericFields || [];
     var roadField = "辅助驾驶路段";
     var roadRow = Object.prototype.hasOwnProperty.call(row, roadField) ? row
@@ -3779,15 +3791,15 @@ const CarsCore = (() => {
     var road = typedEquipmentFieldEvidence(roadRow, genericFields.filter(function (field) {
       return field === roadField;
     }), values, false, true);
-    if (road.negative) { return false; }
-    if (city.positive) { return true; }
+    if (road.negative) { return ""; }
     var navValues = values.filter(function (item) {
       return item !== "城市路段" && item !== "城区路段";
     });
     var navigation = typedEquipmentFieldEvidence(row, genericFields.filter(function (field) {
       return field !== roadField;
     }), navValues, false);
-    return (navigation.positive || road.positive) && !navigation.negative;
+    if (navigation.negative || !(city.positive || navigation.positive || road.positive)) { return ""; }
+    return city.optional || road.optional || navigation.optional ? "○" : "●";
   }
 
   function conditionMatches(row, condition) {
@@ -3857,11 +3869,23 @@ const CarsCore = (() => {
         });
         return hasRainWiper(wipers);
       }
+      if (condition.id === "seat_memory") {
+        var seatFields = (condition.fields || []).concat(["电动座椅记忆", "电动座椅记忆功能", "座椅记忆功能"]);
+        var seats = strictEquipmentFieldEvidence(row, seatFields, {});
+        if (seats.negative) { return false; }
+        if (seats.positive || seatFields.some(function (name) {
+          return /主驾|副驾|驾驶位|乘客位|前排|后排|第二排|第三排/.test(row[name] || "");
+        })) { return true; }
+        var functions = typedEquipmentFieldEvidence(row,
+          ["前排座椅功能", "主驾驶座椅功能", "副驾驶座椅功能", "第二排座椅功能", "第三排座椅功能", "座椅功能"],
+          ["记忆", "座椅记忆", "位置记忆", "电动座椅记忆"], false);
+        return functions.positive && !functions.negative;
+      }
       if (condition.id === "mirror_memory") {
         var memory = typedEquipmentFieldEvidence(row, condition.fields || [], MIRROR_MEMORY_VALUES, true);
         return memory.positive && !memory.negative;
       }
-      if (condition.id === "rear_wheel_steering" || condition.type === "pagesEquipment") {
+      if (condition.id === "auto_headlight" || condition.id === "rear_wheel_steering" || condition.type === "pagesEquipment") {
         var equipment = strictEquipmentFieldEvidence(row, condition.fields || [], {});
         return equipment.positive && !equipment.negative;
       }
@@ -3885,7 +3909,7 @@ const CarsCore = (() => {
         return appStart.positive && !appStart.negative;
       }
       if (condition.id === "city_navigation") {
-        return hasStandardCityNavigation(row, condition);
+        return Boolean(cityNavigationMarker(row, condition));
       }
       if (condition.id === "sentry_mode") {
         var sentry = strictEquipmentFieldEvidence(row, condition.fields || [], {});
@@ -3906,23 +3930,14 @@ const CarsCore = (() => {
       }
       if (condition.keyTechnologies) {
         return condition.keyTechnologies.some(function (names) {
-          var expected = names.map(strictEquipmentKey);
           var dedicatedFields = names.filter(function (name) {
             return condition.fields.indexOf(name) !== -1;
           });
           var dedicated = strictEquipmentFieldEvidence(row, dedicatedFields, {});
           if (dedicated.negative) { return false; }
-          if (dedicated.positive) { return true; }
-          return condition.fields.some(function (field) {
-            var optional = false;
-            return splitDisplaySegments(row[field]).some(function (part) {
-              var text = stripSourceSegmentPrefix(part);
-              if (text !== part || /^(?:●|标配|标准配置)$/.test(text)) { optional = false; }
-              if (/^(?:○|选配|选装)(?:$|\s|[:：])/.test(text)) { optional = true; }
-              return !optional && text.split(/\s+[/／]\s+|、/).some(function (value) {
-                return expected.indexOf(strictEquipmentKey(value)) !== -1;
-              });
-            });
+          return dedicated.positive || condition.fields.some(function (field) {
+            var evidence = typedEquipmentValueEvidence(row[field], names, false);
+            return evidence.positive && !evidence.negative;
           });
         });
       }
@@ -4529,7 +4544,11 @@ const CarsCore = (() => {
       var filter = state.columnFilters[column];
       rows = rows.filter(function (row) {
         if (filter.operator === "oneOf") {
-          return CarsCore.matchesEnum(filter.values, enumTerms(column, row[column]), columnObservedTerms(row[column]));
+          var terms = enumTerms(column, row[column]);
+          // In the Chinese catalogue the plain choice means available. Keep
+          // the qualified choice for users explicitly requesting optional trims.
+          var available = terms.map(function (term) { return term.replace(/（选配）$/, ""); });
+          return CarsCore.matchesEnum(filter.values, terms.concat(available), columnObservedTerms(row[column]));
         }
         if (filter.operator === "present") { return columnObservedTerms(row[column]).length > 0; }
         if (filter.operator === "range") {
@@ -8058,8 +8077,9 @@ const CarsCore = (() => {
     if (cityCondition) {
       state.rows.forEach(function (row) {
         var displayed = String(row["NOA城市领航"] || "").trim();
-        if ((!displayed || isMissingColumnObservation(displayed)) && hasStandardCityNavigation(row, cityCondition)) {
-          row["NOA城市领航"] = "●";
+        if (!displayed || isMissingColumnObservation(displayed)) {
+          var marker = cityNavigationMarker(row, cityCondition);
+          if (marker) { row["NOA城市领航"] = marker; }
         }
       });
     }

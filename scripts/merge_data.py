@@ -7873,7 +7873,7 @@ def has_positive_value(value):
 
 
 
-EQUIPMENT_PRESENCE_MARKERS = {"●", "√", "✓", "标配", "支持", "是", "有"}
+EQUIPMENT_PRESENCE_MARKERS = {"●", "√", "✓", "标配", "支持", "是", "有", "○", "选配", "选装"}
 
 
 
@@ -15160,7 +15160,7 @@ SOURCE_COVERAGE_SOURCES = ("懂车帝", "汽车之家", "易车")
 
 
 
-def has_standard_rain_wiper(row):
+def has_available_rain_wiper(row):
     """Read just wiper equipment evidence for the filter diagnostics."""
     fields = {"感应雨刷方式", "感应雨刷功能", "雨量感应式雨刷"}
     rain = r"(?:雨量|雨水)感应(?:式)?(?:雨刷|雨刮)?"
@@ -15177,13 +15177,13 @@ def has_standard_rain_wiper(row):
             prefix = re.match(r"^\s*(汽车之家|懂车帝|易车)\s*[:：]\s*", segment)
             if prefix:
                 source, segment = prefix[1], segment[prefix.end():]
-            standard = True
+            available = True
             for part in re.split(r"[/／、]", segment):
                 text = re.sub(r"\s*[（(]?\s*(?:暂无价格|\d+(?:\.\d+)?\s*元)\s*[）)]?$", "", part).strip()
-                if re.search(r"^(?:不支持|未配备|无|否|×)|○|选配|选装", text):
-                    standard = False
-                elif re.match(r"^(?:●|标配|支持)", text):
-                    standard = True
+                if re.search(r"^(?:不支持|未配备|无|否|×)", text):
+                    available = False
+                elif re.search(r"^(?:●|标配|支持)|○|选配|选装", text):
+                    available = True
                 body = re.sub(r"^(?:●|○|不支持|未配备|无|否|×|选配|选装|标配|支持)\s*", "", text)
                 body = re.sub(r"[（(](?:标配|选装|选配)[）)]$", "", body).strip()
                 if not (re.fullmatch(f"{rain}|{speed}", body) or re.fullmatch(marker, text) or
@@ -15192,7 +15192,7 @@ def has_standard_rain_wiper(row):
                 method = subtype or body
                 if re.fullmatch(speed, method):
                     continue
-                if not standard:
+                if not available:
                     return False
                 if re.fullmatch(rain, method) or (
                     field == "雨量感应式雨刷" and source == "懂车帝" and re.fullmatch(marker, text)
@@ -15217,7 +15217,7 @@ def first_blocked_condition(row):
 
     for condition in FILTER_CONDITIONS:
         if condition.get("id") == "rain_sensor_wiper":
-            if not has_standard_rain_wiper(row):
+            if not has_available_rain_wiper(row):
                 return "rain_sensor_wiper"
             continue
 

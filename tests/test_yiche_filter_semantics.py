@@ -34,15 +34,15 @@ def test_bluetooth_key_condition_requires_keyword() -> None:
     assert _condition("bluetooth_key").get("requireKeyword") is True
 
 
-def test_symbol_marker_satisfies_require_keyword_condition_by_field_name() -> None:
-    """易车把「蓝牙/数字钥匙」整项标为 ●，值里没有关键词，但字段名本身就是该配置。"""
-    row = {"数据来源": "仅易车", "蓝牙/数字钥匙": "●"}
-    assert MD.check_feature(
-        row,
-        _condition("bluetooth_key")["fields"],
-        _condition("bluetooth_key")["keywords"],
-        True,
-    )
+def test_key_presence_requires_bluetooth_or_uwb_evidence() -> None:
+    """A generic digital-key marker does not identify the technology."""
+    condition = _condition("bluetooth_key")
+    for marker in ("●", "○", "选配", "选装"):
+        for name in ("蓝牙钥匙", "UWB数字钥匙", "蓝牙/数字钥匙"):
+            assert MD.check_feature(
+                {"数据来源": "仅易车", name: marker},
+                condition["fields"], condition["keywords"], True,
+            ) == (name != "蓝牙/数字钥匙")
 
 
 def test_negative_marker_does_not_satisfy_require_keyword_condition() -> None:
@@ -80,7 +80,10 @@ def test_rain_filter_uses_the_sensing_method_and_equipment_status(monkeypatch) -
         ({"感应雨刷功能 - 雨量感应式": "●"}, True),
         ({"数据来源": "仅易车", "雨量感应式雨刷": "●"}, False),
         ({"数据来源": "仅懂车帝", "雨量感应式雨刷": "●"}, True),
-        ({"雨量感应式雨刷": "懂车帝:●|易车:○ 雨量感应式"}, False),
+        ({"雨量感应式雨刷": "懂车帝:●|易车:○ 雨量感应式"}, True),
+        ({"感应雨刷功能 - 雨量感应式": "选装"}, True),
+        ({"感应雨刷方式": "雨量感应式（选配）"}, True),
+        ({"雨量感应式雨刷": "懂车帝:○|易车:不支持雨量感应式"}, False),
         ({"感应雨刷方式": "汽车之家:雨量感应式|易车:选装 车速感应式"}, True),
         ({"感应雨刷功能 - 雨量感应式": "未知"}, False),
     ]:

@@ -951,7 +951,7 @@ test("core energy, dimensions and rear-wheel steering have the requested default
   assert.ok(hooks.conditionMatches({ "能源类型": "增程式纯电动" }, conditions.energy_type));
   hooks.state.featureFilters.rear_wheel_steering = true;
   assert.ok(hooks.conditionMatches({ "主动后轮转向": "●" }, conditions.rear_wheel_steering));
-  assert.equal(hooks.conditionMatches({ "后轮转向": "选装" }, conditions.rear_wheel_steering), false);
+  assert.equal(hooks.conditionMatches({ "后轮转向": "选装" }, conditions.rear_wheel_steering), true);
   assert.equal(hooks.conditionMatches({ "四轮驱动": "●" }, conditions.rear_wheel_steering), false);
 });
 
@@ -2759,8 +2759,8 @@ test("phone control requires actual operations, with independent source evidence
     [{ "手机远程控制": "●（标配）" }, true],
     [{ "远程控制": "支持（车辆监控）" }, false],
     [{ "手机App远程控制": "不支持车门控制" }, false],
-    [{ "手机App远程控制": "车门控制|选装" }, false],
-    [{ "手机远程控制": "●（选装）" }, false],
+    [{ "手机App远程控制": "车门控制|选装" }, true],
+    [{ "手机远程控制": "●（选装）" }, true],
     [{ "销售说明": "手机APP远程控制|车门控制" }, false],
     [{ "手机App远程控制": "车辆监控|服务预约", "远程控制": "空调控制" }, true],
     [{ "手机App远程控制": "不支持", "手机APP远程功能": "车门控制" }, true]
@@ -2777,11 +2777,11 @@ test("remote start needs its own equipment or a typed explicit startup action", 
   assert.equal(hooks.conditionMatches({ "手机App远程控制": "车门控制" }, start), false);
   assert.equal(hooks.conditionMatches({ "手机APP远程功能": "车辆启动" }, control), true);
   assert.equal(hooks.conditionMatches({ "手机APP远程功能": "车辆启动" }, start), true);
-  assert.equal(hooks.conditionMatches({ "远程启动功能": "选装" }, start), false);
+  assert.equal(hooks.conditionMatches({ "远程启动功能": "选装" }, start), true);
   assert.equal(hooks.conditionMatches({ "远程启动": "不支持", "销售说明": "车辆启动" }, start), false);
 });
 
-test("merged phone control retains both raw source columns and does not promote optional enums", () => {
+test("merged phone control retains source columns and recognizes optional operations", () => {
   const { hooks, condition } = strictFilterContext("remote_control");
   const original = Object.assign(row("易车", 2026, "独立控制来源"), {
     "级别": "中型车", "手机App远程控制": "车辆监控|服务预约", "手机APP远程功能": "车门控制"
@@ -2801,7 +2801,7 @@ test("merged phone control retains both raw source columns and does not promote 
   const optional = { "手机App远程控制 - 远程控制": "选装" };
   const normalized = hooks.normalizeRowColumns([optional])[0];
   assert.equal(normalized["手机App远程控制 - 远程控制"], "选装");
-  assert.equal(hooks.conditionMatches(normalized, condition), false);
+  assert.equal(hooks.conditionMatches(normalized, condition), true);
   assert.equal(hooks.conditionMatches(hooks.normalizeRowColumns([
     { "手机App远程控制 - 车门控制": "●" }
   ])[0], condition), true);
@@ -2924,37 +2924,37 @@ test("city navigation requires dedicated or typed urban driving evidence, never 
     [{ "导航辅助驾驶": "城区NOA" }, true],
     [{ "辅助驾驶路段": "城市路段 / 高速路段" }, false],
     [{ "辅助驾驶路段": "●高速路段 / 城市路段" }, false],
-    [{ "辅助驾驶路段": "汽车之家:●城市路段 / 高速路段|易车:○城市路段" }, false],
+    [{ "辅助驾驶路段": "汽车之家:●城市路段 / 高速路段|易车:○城市路段" }, true],
     [{ "辅助驾驶路段 - 城市路段": "●" }, true],
-    [{ "NOA城市领航": "●", "辅助驾驶路段": "易车:○城市路段 / ●高速路段" }, false],
+    [{ "NOA城市领航": "●", "辅助驾驶路段": "易车:○城市路段 / ●高速路段" }, true],
     [{ "NOA城市领航": "●", "辅助驾驶路段 - 城市路段": "不支持" }, false],
     [{ "辅助驾驶路段": "●城市路段 / ○高速路段" }, true],
     [{ "NOA城市领航": "●", "辅助驾驶路段": "不支持高速路段" }, true],
-    [{ "导航辅助驾驶": "城市领航", "辅助驾驶路段": "城市路段（选配）" }, false],
+    [{ "导航辅助驾驶": "城市领航", "辅助驾驶路段": "城市路段（选配）" }, true],
     [{ "导航辅助驾驶": "高速导航驾驶辅助 / 城市导航驾驶辅助" }, true],
     [{ "导航辅助驾驶": "城区导航驾驶辅助" }, true],
     [{ "导航辅助驾驶": "高速导航驾驶辅助" }, false],
-    [{ "导航辅助驾驶": "城市导航驾驶辅助（选装）" }, false],
+    [{ "导航辅助驾驶": "城市导航驾驶辅助（选装）" }, true],
     [{ "辅助驾驶路段": "●城市路段 / 高速路段" }, true],
-    [{ "辅助驾驶路段": "○城市路段 / 高速路段" }, false],
+    [{ "辅助驾驶路段": "○城市路段 / 高速路段" }, true],
     [{ "辅助驾驶路段": "不支持城市路段 / 高速路段" }, false],
     [{ "辅助驾驶路段": "高速路段" }, false],
     [{ "辅助驾驶路段": "●" }, false],
-    [{ "辅助驾驶路段": "城市路段（选装）" }, false],
+    [{ "辅助驾驶路段": "城市路段（选装）" }, true],
     [{ "辅助驾驶路段": "城区路段", "NOA城市领航": "不支持" }, false],
     [{ "导航辅助驾驶": "城市地图|城市导航" }, false],
     [{ "地图导航": "城市领航", "销售说明": "NOA城市领航" }, false],
     [{ "NOA城市领航": "●" }, true],
     [{ "城市领航辅助": "支持" }, true],
     [{ "NOA城市领航": "未知" }, false],
-    [{ "NOA城市领航": "选装" }, false],
-    [{ "导航辅助驾驶": "城市领航（选装）" }, false],
+    [{ "NOA城市领航": "选装" }, true],
+    [{ "导航辅助驾驶": "城市领航（选装）" }, true],
     [{ "NOA城市领航": "不支持", "导航辅助驾驶": "城市领航" }, false],
     [{ "NOA城市领航": "未知", "导航辅助驾驶": "城市领航" }, true]
   ].forEach(([input, expected]) => assert.equal(hooks.conditionMatches(input, condition), expected, JSON.stringify(input)));
 });
 
-test("city alias denial survives display normalization and optional one-hot values stay unproven", () => {
+test("city aliases retain both explicit denials and optional status", () => {
   const { hooks, condition } = strictFilterContext("city_navigation");
   const original = Object.freeze(Object.assign(row("懂车帝", 2026, "城市否定冲突"), {
     "城市领航辅助": "不支持", "导航辅助驾驶": "高快领航|城市领航"
@@ -2966,7 +2966,7 @@ test("city alias denial survives display normalization and optional one-hot valu
   assert.equal(JSON.stringify(original), before);
   ["选装", "不支持", "○"].forEach((value) => {
     const normalized = hooks.normalizeRowColumns([{ "导航辅助驾驶 - 城市领航": value }])[0];
-    assert.equal(hooks.conditionMatches(normalized, condition), false, value);
+    assert.equal(hooks.conditionMatches(normalized, condition), value !== "不支持", value);
   });
   const standard = hooks.normalizeRowColumns([{ "导航辅助驾驶 - 城市领航": "●" }])[0];
   assert.equal(hooks.conditionMatches(standard, condition), true);
@@ -2991,7 +2991,7 @@ test("SKU display merging preserves typed negative evidence without changing raw
   const control = config.conditions.find((item) => item.id === "remote_control");
   assert.equal(hooks.conditionMatches(hooks.state.rows[0], control), true, "independent standard operation survives the optional source");
   delete hooks.state.rows[0]["手机APP远程功能"];
-  assert.equal(hooks.conditionMatches(hooks.state.rows[0], control), false, "support plus optional in the same source column is not standard");
+  assert.equal(hooks.conditionMatches(hooks.state.rows[0], control), true, "both providers report availability");
   assert.equal(JSON.stringify(inputs), before);
 });
 
@@ -3007,21 +3007,21 @@ test("sentry mode requires dedicated affirmative evidence instead of camera or r
   assert.equal(matches({ "哨兵（千里眼）模式": "懂车帝:支持|易车:待查" }), true,
     "未知来源段不能抹掉另一来源的明确肯定");
   assert.equal(matches({ "哨兵模式": "待查" }), false);
-  assert.equal(matches({ "哨兵模式": "○" }), false);
-  assert.equal(matches({ "哨兵模式": "选装" }), false);
+  assert.equal(matches({ "哨兵模式": "○" }), true);
+  assert.equal(matches({ "哨兵模式": "选装" }), true);
   assert.equal(matches({ "哨兵模式": "无" }), false);
 });
 
-test("tire pressure display rejects alarms, monitoring dots, optional equipment and composite packages", () => {
+test("tire pressure display accepts options but rejects alarms, generic dots and packages", () => {
   const { hooks, condition } = strictFilterContext("tire_pressure_display");
   const matches = (row) => hooks.conditionMatches(row, condition);
   assert.equal(matches({ "胎压监测系统": "●" }), false, "笼统的监测●不能证明胎压显示");
   assert.equal(matches({ "胎压监测系统": "胎压报警" }), false);
   assert.equal(matches({ "胎压报警": "●" }), false);
   assert.equal(matches({ "胎压监测功能": "支持胎压监测" }), false);
-  assert.equal(matches({ "胎压显示": "选装" }), false);
-  assert.equal(matches({ "胎压显示": "选配" }), false);
-  assert.equal(matches({ "胎压显示": "○" }), false);
+  assert.equal(matches({ "胎压显示": "选装" }), true);
+  assert.equal(matches({ "胎压显示": "选配" }), true);
+  assert.equal(matches({ "胎压显示": "○" }), true);
   assert.equal(matches({ "精品礼包": "胎压显示+脚垫" }), false, "礼包复合字段不能证明单项已配备");
 });
 
@@ -3033,14 +3033,14 @@ test("tire pressure display accepts explicit generic values and rejects source c
   assert.equal(matches({ "胎压显示": "●" }), true);
   assert.equal(matches({ "胎压显示功能": "标配" }), true);
   assert.equal(matches({ "胎压监测系统": "懂车帝:胎压显示|易车:不支持" }), false);
-  assert.equal(matches({ "胎压显示": "懂车帝:●|易车:选装" }), false);
+  assert.equal(matches({ "胎压显示": "懂车帝:●|易车:选装" }), true);
 });
 
 test("phone-key negative evidence survives initializeRows and stays isolated by technology", () => {
   const { hooks, condition } = strictFilterContext("bluetooth_key");
   [
     [{ "手机蓝牙钥匙": "不支持", "遥控钥匙类型": "手机蓝牙钥匙" }, false],
-    [{ "UWB钥匙": "选装", "遥控钥匙类型": "UWB数字钥匙" }, false],
+    [{ "UWB钥匙": "选装", "遥控钥匙类型": "UWB数字钥匙" }, true],
     [{ "手机蓝牙钥匙": "不支持", "UWB钥匙": "●" }, true],
     [{ "UWB钥匙": "不支持", "手机蓝牙钥匙": "●" }, true],
     [{ "手机蓝牙钥匙": "不支持", "UWB钥匙": "不支持", "遥控钥匙类型": "手机蓝牙钥匙|UWB数字钥匙" }, false],
@@ -3071,12 +3071,12 @@ test("typed App startup actions survive initializeRows without admitting unrelat
     [{ "手机APP远程功能": "支持" }, false],
     [{ "手机App远程控制": "车门控制" }, false],
     [{ "手机App远程控制": "车辆监控|服务预约" }, false],
-    [{ "手机App远程控制": "车辆启动|选装" }, false],
+    [{ "手机App远程控制": "车辆启动|选装" }, true],
     [{ "远程启动功能": "不支持", "手机APP远程功能": "车辆启动" }, false],
-    [{ "远程启动": "选装", "手机App远程控制": "发动机启动" }, false],
+    [{ "远程启动": "选装", "手机App远程控制": "发动机启动" }, true],
     [{ "销售说明": "车辆启动" }, false],
     [{ "手机App远程控制 - 车辆启动": "●" }, true],
-    [{ "手机App远程控制 - 车辆启动": "选装" }, false]
+    [{ "手机App远程控制 - 车辆启动": "选装" }, true]
   ].forEach(([fields, expected]) => {
     const source = Object.freeze(Object.assign(row("懂车帝", 2026, "启动管线反例"), fields));
     const before = JSON.stringify(source);
@@ -3102,7 +3102,7 @@ test("phone key accepts either Bluetooth or UWB and requires technology evidence
   assert.equal(matches({ "销售说明": "UWB数字钥匙" }), false);
   assert.equal(matches({ "蓝牙": "●" }), false);
   assert.equal(matches({ "遥控钥匙类型": "遥控钥匙 / 蓝牙钥匙" }), true);
-  assert.equal(matches({ "遥控钥匙类型": "○ 暂无价格|手机蓝牙钥匙" }), false);
+  assert.equal(matches({ "遥控钥匙类型": "○ 暂无价格|手机蓝牙钥匙" }), true);
   assert.equal(matches({ "遥控钥匙类型": "懂车帝:○ 暂无价格|手机蓝牙钥匙|易车:UWB数字钥匙" }), true);
   assert.equal(matches({ "蓝牙/数字钥匙": "○|手机蓝牙钥匙|●|UWB数字钥匙" }), true);
   assert.equal(matches({ "蓝牙/数字钥匙": "汽车之家:遥控钥匙 / 蓝牙钥匙|懂车帝:●|○ 599元" }), true);
@@ -3120,12 +3120,12 @@ test("BEV heat pump filtering requires dedicated affirmative evidence", () => {
   assert.equal(matches({ "能源类型": "懂车帝:纯电动", "热泵管理系统": "支持" }), true);
   assert.equal(matches({ "能源类型": "纯电动", "CO2热泵空调包": "标配" }), true);
   assert.equal(matches({ "能源类型": "纯电动", "热泵空调": "无" }), false);
-  assert.equal(matches({ "能源类型": "纯电动", "热泵空调": "○" }), false);
+  assert.equal(matches({ "能源类型": "纯电动", "热泵空调": "○" }), true);
   assert.equal(matches({ "能源类型": "纯电动", "热泵空调": "待查" }), false);
   assert.equal(matches({ "能源类型": "纯电动" }), false);
   assert.equal(matches({ "能源类型": "纯电动", "220V后备箱电源+热泵空调礼包": "支持" }), false,
     "复合礼包字段不能单独证明热泵空调");
-  assert.equal(matches({ "能源类型": "纯电动", "热泵空调": "懂车帝:标配|易车:选装" }), false);
+  assert.equal(matches({ "能源类型": "纯电动", "热泵空调": "懂车帝:标配|易车:选装" }), true);
 });
 
 test("known non-BEV energy types are exempt without heat pump evidence", () => {
@@ -3156,14 +3156,14 @@ test("strict filters reject source-positive/source-negative conflicts while reta
   assert.equal(sentry.hooks.conditionMatches({ "哨兵模式": "懂车帝:支持|易车:待查" }, sentry.condition), true);
   assert.equal(sentry.hooks.conditionMatches({ "哨兵模式": "懂车帝:未知|易车:●" }, sentry.condition), true);
   assert.equal(sentry.hooks.conditionMatches({ "哨兵模式": "懂车帝:支持|易车:无" }, sentry.condition), false);
-  assert.equal(sentry.hooks.conditionMatches({ "哨兵模式": "懂车帝:○|易车:待查" }, sentry.condition), false);
+  assert.equal(sentry.hooks.conditionMatches({ "哨兵模式": "懂车帝:○|易车:待查" }, sentry.condition), true);
   const tire = strictFilterContext("tire_pressure_display");
   assert.equal(tire.hooks.conditionMatches({ "胎压监测系统": "懂车帝:胎压显示|易车:未知" }, tire.condition), true);
   assert.equal(tire.hooks.conditionMatches({ "胎压监测系统": "懂车帝:胎压显示|易车:不支持" }, tire.condition), false);
-  assert.equal(tire.hooks.conditionMatches({ "胎压监测系统": "懂车帝:胎压显示|易车:选装" }, tire.condition), false);
+  assert.equal(tire.hooks.conditionMatches({ "胎压监测系统": "懂车帝:胎压显示|易车:选装" }, tire.condition), true);
   const heat = strictFilterContext("bev_heat_pump");
   assert.equal(heat.hooks.conditionMatches({ "能源类型": "纯电动", "热泵空调": "懂车帝:标配|易车:待查" }, heat.condition), true);
-  assert.equal(heat.hooks.conditionMatches({ "能源类型": "纯电动", "热泵空调": "懂车帝:标配|易车:○" }, heat.condition), false);
+  assert.equal(heat.hooks.conditionMatches({ "能源类型": "纯电动", "热泵空调": "懂车帝:标配|易车:○" }, heat.condition), true);
 });
 
 test("three strict filters default on, remain independently disableable, and keep both configs and taxonomy aligned", () => {
@@ -3443,7 +3443,7 @@ test("known remote-operation parents prove startup only through explicit start a
       ["发动机启动", true], ["远程启动", true],
       ["车门控制 / 空调控制 / 车况查询/诊断", false],
       ["远程控制", false], ["支持", false], ["●", false],
-      ["车辆启动|选装", false], ["车辆启动|不支持", false]
+      ["车辆启动|选装", true], ["车辆启动|不支持", false]
     ].forEach(([value, expected]) => {
       const input = Object.freeze(Object.assign(row("汽车之家", 2026, "已知远程操作父列"), { [parent]: value }));
       const before = JSON.stringify(input);
@@ -4362,7 +4362,7 @@ test("merges 辅助驾驶路段 into 导航辅助驾驶 while preserving strict 
   assert.equal(hooks.conditionMatches(rows[1], cityCond), true);
   assert.equal(rows[2]["导航辅助驾驶"], "高快领航|城市领航");
   assert.equal(hooks.conditionMatches(rows[2], cityCond), true);
-  assert.equal(hooks.conditionMatches(rows[3], cityCond), false);
+  assert.equal(hooks.conditionMatches(rows[3], cityCond), true);
   const column = "NOA城市领航";
   assert.equal(rows[0][column], undefined);
   assert.equal(rows[1][column], "●");
@@ -4378,8 +4378,8 @@ test("merges 辅助驾驶路段 into 导航辅助驾驶 while preserving strict 
   assert.equal(hooks.conditionMatches(hooks.state.rows[0], cityCond), true);
   assert.equal(hooks.state.rows[1][column], "不支持");
   assert.equal(hooks.conditionMatches(hooks.state.rows[1], cityCond), false);
-  assert.notEqual(hooks.state.rows[2][column], "●");
-  assert.equal(hooks.conditionMatches(hooks.state.rows[2], cityCond), false);
+  assert.equal(hooks.state.rows[2][column], "○");
+  assert.equal(hooks.conditionMatches(hooks.state.rows[2], cityCond), true);
 });
 
 test("full hierarchy audit fixes frunk, engine, radar, climate, suspension and preserves front_seat_flat default false", () => {
@@ -4423,7 +4423,7 @@ test("full hierarchy audit fixes frunk, engine, radar, climate, suspension and p
   hooks.state.featureFilters = {};
   assert.equal(hooks.getFilteredRows().length, 3);
   hooks.state.featureFilters.front_seat_flat = true;
-  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["支持放平"]);
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["支持放平", "选装放平"]);
 });
 
 test("acceleration and climate dimensions are independent selectable columns", () => {
@@ -4461,7 +4461,7 @@ test("rain filtering uses sensing mode and equipment status rather than the old 
     ["仅汽车之家", { "感应雨刷功能": "雨量感应式/速度感应式" }, true],
     ["仅易车", { "感应雨刷功能": "●" }, false],
     ["仅懂车帝", { "雨量感应式雨刷": "●" }, true],
-    ["仅懂车帝", { "雨量感应式雨刷": "选装" }, false],
+    ["仅懂车帝", { "雨量感应式雨刷": "选装" }, true],
     ["仅易车", { "舒适包说明": "雨量感应式雨刷" }, false],
   ];
   hooks.initializeRows(samples.map(([source, fields], i) => ({ ...row(source, 2026, String(i)), ...fields })));
@@ -5617,7 +5617,7 @@ test("individual key choices match compound reports in both filter pickers witho
   elements.get("fieldValue").dispatch("focus");
   assert.deepEqual(boxes().map(n=>n.value),entries);
   pick("蓝牙钥匙");apply();
-  assert.deepEqual(names(),["全部","部分"].sort(),"optional-only is not the standard choice");
+  assert.deepEqual(names(),["全部","部分","选装"].sort(),"a plain choice accepts an optional implementation too");
   assert.equal(h.state.rows.find(r=>r.车型名称==="全部")[key],all);
   h.state.columnFilters={[key]:{operator:"oneOf",values:[all]}};
   assert.deepEqual(names(),["全部"]);
@@ -5680,7 +5680,7 @@ test("multi-source, multi-position choices use the same precise terms for sugges
     h.state.columnFilters={[c]:{operator:"oneOf",values:[v]}};
     return Array.from(h.getFilteredRows(),r=>r.车型名称).sort();
   };
-  assert.deepEqual(match("驻车雷达","前"),["甲"]);
+  assert.deepEqual(match("驻车雷达","前"),["甲","乙"].sort());
   assert.deepEqual(match("驻车雷达","前（选配）"),["乙"]);
   assert.deepEqual(match("地图品牌","高德"),["甲","乙"].sort());
   assert.deepEqual(match("地图品牌","高德/腾讯"),["甲"]);
@@ -5707,7 +5707,7 @@ test("dealer quote is a dated sibling of list price with exact trim and MSRP gua
   assert.equal(car.经销商参考价, "暂无报价");
 });
 
-test("dated batch updates exact source software and quote without changing hardware or awarding options", () => {
+test("dated batch updates exact source software and quote without changing hardware or making options standard", () => {
   const { hooks:h } = loadAppForTest();
   h.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
   const input = {...row("仅汽车之家", 2026, "测试车系 2026款 A"), "车款ID":"99012", "哨兵模式/千里眼":"○",
@@ -5722,8 +5722,62 @@ test("dated batch updates exact source software and quote without changing hardw
   assert.match(h.formatTableCellDisplayText("经销商参考价", r.经销商参考价, r), /采集 2026-12-12/);
   assert.equal(r.辅助驾驶芯片, "芯片A");
   assert.equal(h.conditionMatches(r, condition("sentry_mode")), true);
-  assert.equal(h.conditionMatches(r, condition("city_navigation")), false);
+  assert.equal(h.conditionMatches(r, condition("city_navigation")), true);
+  assert.equal(r["NOA城市领航"], "○");
   h.initializeRows([{...input, 车款ID:"99013"}]);
   assert.equal(h.state.rows[0].经销商参考价, "20万");
   assert.equal(input["哨兵模式/千里眼"], "○");
+});
+
+test("optional availability is scoped to the requested feature and preserves explicit denials", () => {
+  for (const [id, name, positive, negative] of [
+    ["sentry_mode", "哨兵模式", "○ 暂无价格", "不可选装"],
+    ["front_seat_flat", "前排座椅放平", "○ 3000元", "停止选装"],
+    ["rear_wheel_steering", "后轮转向", "选配", "不提供选配"],
+    ["tire_pressure_display", "胎压监测系统", "胎压显示（选配）", "○ 胎压报警"],
+    ["rain_sensor_wiper", "感应雨刷方式", "○ 雨量感应式", "○ 车速感应式"],
+    ["mirror_memory", "外后视镜记忆", "○", "不支持"],
+    ["seat_memory", "座椅记忆", "选装", "未提供"],
+    ["seat_memory", "前排座椅功能", "加热|记忆|通风", "加热|通风"],
+    ["seat_memory", "前排座椅功能", "加热 / ○记忆 / 通风", "按摩 / 不支持记忆"],
+    ["seat_memory", "电动座椅记忆功能", "驾驶位", "未配备"],
+    ["auto_headlight", "自动大灯", "○", "未知"],
+    ["remote_start", "手机App远程控制", "○ 车辆启动", "○ 车窗控制"],
+    ["bluetooth_key", "遥控钥匙类型", "选配：UWB数字钥匙", "○ NFC/RFID钥匙"],
+    ["city_navigation", "辅助驾驶路段", "○城市路段 / 不支持高速路段", "○高速路段 / 城市路段"]
+  ]) {
+    const { hooks, condition } = strictFilterContext(id);
+    assert.equal(hooks.conditionMatches({[name]:positive}, condition), true, id);
+    assert.equal(hooks.conditionMatches({[name]:negative}, condition), false, id);
+    assert.equal(hooks.conditionMatches({[name]:"-"}, condition), false, id);
+  }
+  const { hooks, condition } = strictFilterContext("city_navigation");
+  for (const values of [
+    { "辅助驾驶路段": "不支持城市路段 / ○高速路段" },
+    { "NOA城市领航": "○|不支持" },
+    { "NOA城市领航": "选装（待开通）" },
+    { "辅助驾驶路段": "○" },
+    { "导航辅助驾驶": "○ 高速领航" }
+  ]) assert.equal(hooks.conditionMatches(values, condition), false, JSON.stringify(values));
+});
+
+test("Model 3 dated city option passes the normal filter and remains a hollow circle", () => {
+  const { hooks, condition } = strictFilterContext("city_navigation");
+  hooks.state.marketReferences = JSON.parse(fs.readFileSync(path.join(__dirname, "../docs/dealer-references.json"), "utf8"));
+  const seats = hooks.state.config.conditions.find(c => c.id === "seat_memory");
+  hooks.state.featureFilters.seat_memory = true;
+  assert.equal(hooks.conditionMatches({"方向盘记忆":"●", "外后视镜记忆":"●", "电动尾门记忆":"●"}, seats), false);
+  const trims = hooks.state.marketReferences.software.filter(e => e.series === "Model 3");
+  assert.equal(trims.length, 4);
+  hooks.initializeRows(trims.map(e => ({
+    ...row("仅懂车帝",2027,e.trim), "车系":"Model 3", "品牌":"特斯拉", "官方指导价":e.price,
+    "上市时间":"2026.10", "NOA城市领航":"-", "前排座椅功能":"加热|记忆|通风"
+  })));
+  assert.equal(hooks.state.rows.length, 4);
+  for (const car of hooks.state.rows) {
+    assert.equal(hooks.conditionMatches(car,condition),true);
+    assert.equal(hooks.conditionMatches(car,seats),true);
+    assert.equal(car["NOA城市领航"],"○");
+    assert.equal(car["哨兵模式/千里眼"],"●");
+  }
 });
