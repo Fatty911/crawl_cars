@@ -2419,6 +2419,34 @@ test("missing listing month retains the rolling year fallback", () => {
   assert.ok(!hooks.state.rows.some(r=>r["车型名称"]==="更早"));
 });
 
+test("pagination disappears for a single page and returns when results or page size change", () => {
+  const {hooks:h,elements} = loadAppForTest();
+  h.initializeRows(["甲", "乙", "丙"].map(name => row("易车",2026,name)));
+  h.clearAllFilters();
+  h.state.mode = "table";
+  const pager=elements.get("tablePager");
+  h.state.pageSize=3;
+  h.renderResultsOnly();
+  assert.equal(pager.hidden,true);
+  h.state.pageSize=2;
+  h.renderResultsOnly();
+  assert.equal(pager.hidden,false);
+  elements.get("nextPage").dispatch("click");
+  assert.equal(h.state.page,2);
+  h.state.search="甲";
+  h.renderResultsOnly();
+  assert.equal(pager.hidden,true);
+  assert.equal(h.state.page,1);
+  h.state.search="未命中";
+  h.renderResultsOnly();
+  assert.equal(pager.hidden,true);
+  h.state.search="";
+  h.renderResultsOnly();
+  assert.equal(pager.hidden,false);
+  elements.get("tableDisplayMode").dispatch("change",{target:{value:"all"}});
+  assert.equal(pager.hidden,true);
+});
+
 test("SKU table supports arbitrary positive page size and untruncated all mode, cancels stale batches and keeps snapshots", () => {
   const app=loadAppForTest(); const {hooks,elements}=app;
   hooks.initializeRows(Array.from({length:1207},(_,i)=>row("易车",2026,"SKU "+String(i).padStart(4,"0"))));

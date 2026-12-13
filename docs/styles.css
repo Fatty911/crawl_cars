@@ -204,9 +204,9 @@ button {
 }
 
 #pageJump {
-  width: 64px;
-  min-height: 34px;
-  padding: 0 8px;
+  width: 60px;
+  min-height: 26px;
+  padding: 0 5px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--surface);
@@ -226,13 +226,13 @@ button {
 
 .workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 310px;
-  gap: 16px;
-  padding: 16px;
+  grid-template-columns: minmax(0, 1fr) clamp(244px, 18vw, 264px);
+  gap: 12px;
+  padding: 12px;
 }
 
 /* 数据表模式：筛选栏保留并跨两栏，表格回主栏、侧栏留右栏。
-   不写显式列时，隐藏卡片区后 grid 自动排布会把 table 塞进 310px 侧栏列（10-21 实测）。 */
+   不写显式列时，隐藏卡片区后 grid 自动排布会把 table 塞进侧栏列（10-21 实测）。 */
 .column-option-group {
   margin-top: 10px;
   padding-top: 8px;
@@ -308,7 +308,7 @@ button {
 
 .table-wrap {
   position: relative;
-  height: calc(100vh - 252px);
+  height: calc(100vh - 238px + var(--pager-space, 0px));
   min-height: 420px;
   overflow: auto;
   border: 1px solid var(--border);
@@ -501,14 +501,23 @@ td.col-multiline-cell {
   color: var(--muted);
 }
 
+/* Return the full pager height to the table when the result fits on one page. */
+.table-region:has(> .pager[hidden]) { --pager-space: 30px; }
+
 .pager {
   justify-content: center;
-  margin-top: 10px;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 13px;
 }
 
 .pager button {
-  padding: 0 12px;
+  min-height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
 }
+
+#pageInfo { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 .pager button:disabled {
   cursor: not-allowed;
@@ -756,6 +765,19 @@ td.col-multiline-cell {
   text-decoration: none;
 }
 
+@media (min-width: 981px) {
+  .side-panel { gap: 8px; }
+  .side-panel section { padding: 10px; min-width: 0; }
+  .side-panel .panel-title-row { gap: 4px; }
+  .side-panel .history-actions, .side-panel .field-filter { gap: 6px; }
+  .side-panel .field-actions { width: 100%; gap: 4px; flex-wrap: wrap; }
+  .side-panel .field-actions button { padding-inline: 5px; font-size: 12px; }
+  .side-panel .history-sync, .side-panel .download-list { grid-template-columns: minmax(0, 1fr); }
+  .side-panel .download-list, .side-panel .history-status, .side-panel .filter-chip { overflow-wrap: anywhere; }
+  .side-panel .column-search { gap: 6px; }
+  .side-panel .column-search input { width: 0; flex: 1; }
+}
+
 @media (max-width: 980px) {
   .topbar {
     position: static;
@@ -783,7 +805,7 @@ td.col-multiline-cell {
   }
 
   .table-wrap {
-    height: 62vh;
+    height: calc(62vh + var(--pager-space, 0px));
   }
 }
 
@@ -1080,9 +1102,16 @@ td.col-multiline-cell {
     grid-column: 1 / -1;
   }
 
+  .table-region:has(> .pager[hidden]) { --pager-space: 48px; }
+
   .pager {
     flex-wrap: wrap;
+    gap: 4px;
   }
+
+  .pager button { padding-inline: 5px; }
+  .page-jump { gap: 3px; }
+  #pageJump { width: 52px; }
 
   .table-wrap {
     min-height: 360px;
@@ -1114,6 +1143,12 @@ td.col-multiline-cell {
   display: none;
 }
 
+@media (max-width: 420px) {
+  .page-jump span { display: none; }
+  .pager button { padding-inline: 3px; font-size: 14px; min-width: 44px; }
+  .pager { font-size: 12px; }
+}
+
 @media (max-width: 720px) {
   .center-region {
     display: flex;
@@ -1126,11 +1161,13 @@ td.col-multiline-cell {
   }
 
   .center-hero { order: 1; }
+  .selected-tags-bar .apply-refresh-btn { flex: none; width: auto; }
   .selected-tags {
     order: 2;
     flex-wrap: nowrap;
-    margin: 0 -10px 12px;
-    padding: 0 10px 4px;
+    min-width: 0;
+    margin: 0 0 8px;
+    padding-bottom: 4px;
     overflow-x: auto;
     overscroll-behavior-inline: contain;
     scrollbar-width: none;

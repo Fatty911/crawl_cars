@@ -2,7 +2,9 @@
   "cadence": "semi_monthly",
   "timezone_offset_hours": 8,
   "window_start": "08:00",
-  "window_end": "20:00",
+  "window_end": "22:00",
+  "gap_window_start": "08:30",
+  "gap_window_end": "22:00",
   "start_days": [
     1,
     16
