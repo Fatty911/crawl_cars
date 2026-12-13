@@ -1046,6 +1046,32 @@ test("card sort by price orders series groups", () => {
   assert.equal(groups[0].rows[0]["数据来源"].includes("汽车之家"), true);
 });
 
+test("missing prices tie on both models and series so the next sort level decides", () => {
+  const { hooks } = loadAppForTest();
+  const sample = (series, name, price) => ({ ...row("示例", 2026, name), 车系: series, 官方指导价: price });
+  hooks.state.rows = [sample("A", "Y", "-"), sample("B", "X", "0万"), sample("C", "Z", "10万")];
+  hooks.state.sortLevels = [{ field: "官方指导价", dir: "desc" }, { field: "车型名称", dir: "asc" }];
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), item => item.车型名称), ["Z", "X", "Y"]);
+  assert.deepEqual(Array.from(hooks.groupRowsBySeries(hooks.state.rows), group => group.name), ["C", "B", "A"]);
+});
+
+test("card sorting keeps zero and puts missing values last within and across series", () => {
+  const { hooks } = loadAppForTest();
+  const field = "纯电续航(km)";
+  const groups = hooks.groupRowsBySeries([
+    { 车系: "A" }, { 车系: "B", [field]: "-" }, { 车系: "B", [field]: 0 },
+    { 车系: "B", [field]: 80 }, { 车系: "C", [field]: 90 }
+  ]);
+  for (const dir of ["asc", "desc"]) {
+    hooks.state.cardSort = { field, dir };
+    const sorted = hooks.sortSeriesGroups(groups);
+    assert.deepEqual(Array.from(sorted, group => group.name), dir === "asc" ? ["B", "C", "A"] : ["C", "B", "A"]);
+    const mixed = sorted.find(group => group.name === "B");
+    assert.deepEqual(Array.from(mixed.rows, item => item[field]), dir === "asc" ? [0, 80, "-"] : [80, 0, "-"]);
+    assert.equal(mixed.representative, mixed.rows[0]);
+  }
+});
+
 test("official price is the default for models and series, with unknowns last", () => {
   const { hooks } = loadAppForTest();
   hooks.initializeRows([
@@ -5590,6 +5616,19 @@ test("result columns hide placeholders without changing selections and return fo
   assert.equal(elements.get("columnCount").textContent,"0");
   assert.equal(elements.get("tableBody").children.length,0);
   assert.match(elements.get("tableRenderStatus").textContent,/无数据/);
+});
+
+test("configured engine fields hide only for inapplicable rows and remain selected on empty searches", () => {
+  const { hooks } = loadAppForTest();
+  hooks.state.config = { columnHierarchy: { 发动机: ["缸径(mm)"] } };
+  const columns = ["缸径(mm)", "读数", "备注"];
+  hooks.state.columns = columns;
+  hooks.state.visibleColumns = new Set(columns);
+  const electric = { 能源类型: "纯电动", "缸径(mm)": 0, 读数: 0, 备注: "待公布" };
+  assert.deepEqual(Array.from(hooks.visibleResultColumns([electric])), ["读数"]);
+  assert.deepEqual(Array.from(hooks.visibleResultColumns([])), columns);
+  assert.deepEqual(Array.from(hooks.visibleResultColumns([electric, { 能源类型: "汽油", "缸径(mm)": 80 }])), columns.slice(0, 2));
+  assert.deepEqual(Array.from(hooks.state.visibleColumns), columns);
 });
 
 test("empty results keep filters editable and equal-width column swaps synchronize the header",()=>{

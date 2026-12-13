@@ -4092,6 +4092,15 @@ const CarsCore = (() => {
     return value.split("+").length;
   }
 
+  function comparePresentValues(a, b, level) {
+    var result = typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b), "zh-Hans");
+    return level.dir === "desc" ? -result : result;
+  }
+
+  var compareRowPrices = CarsCore.compareByValue((row, level) => validPrice(row, level.field), comparePresentValues);
+  var compareSeriesPrices = CarsCore.compareByValue(group => group.price, comparePresentValues);
+  var compareCardRows = CarsCore.compareByValue(cardSortValue, comparePresentValues);
+
   function compareRowsByLevel(a, b, level) {
     var av = a[level.field];
     var bv = b[level.field];
@@ -4107,10 +4116,7 @@ const CarsCore = (() => {
         result = String(av || "").localeCompare(String(bv || ""), "zh-Hans", { numeric: true });
       }
     } else if (level.field === DEFAULT_SORT_FIELD) {
-      var ap = validPrice(a, level.field);
-      var bp = validPrice(b, level.field);
-      if (ap === null || bp === null) { return ap === bp ? 0 : ap === null ? 1 : -1; }
-      result = ap - bp;
+      return compareRowPrices(a, b, level);
     } else {
       var an = level.field === "上市时间" ? listingYearMonth(av) : firstNumber(av);
       var bn = level.field === "上市时间" ? listingYearMonth(bv) : firstNumber(bv);
@@ -4219,12 +4225,8 @@ const CarsCore = (() => {
     });
 
     return groups.sort(function (a, b) {
-      if (a.price === null || b.price === null) {
-        if (a.price === null && b.price !== null) { return 1; }
-        if (a.price !== null && b.price === null) { return -1; }
-      } else if (a.price !== b.price) {
-        return priceLevel.dir === "desc" ? b.price - a.price : a.price - b.price;
-      }
+      var byPrice = compareSeriesPrices(a, b, priceLevel);
+      if (byPrice) { return byPrice; }
       for (var i = 1; i < levels.length; i += 1) {
         var result = compareRowsByLevel(a.representative, b.representative, levels[i]);
         if (result !== 0) {
@@ -5009,13 +5011,12 @@ const CarsCore = (() => {
   function visibleResultColumns(rows) {
     var selected = selectedResultColumns();
     var matches = rows || getFilteredRows();
-    // Leave header filters available to edit when a query returns no matches.
-    if (!matches.length) { return selected; }
     var engineFields = (state.config.columnHierarchy || {})["发动机"] || [];
-    return selected.filter(function (column) {
-      var engineOnly = ENGINE_ONLY.has(column) || engineFields.includes(column);
-      return matches.some(function (row) { return resultCellHasData(row, column, engineOnly); });
-    });
+    var engineOnly = new Set([...ENGINE_ONLY, ...engineFields]);
+    // Leave header filters available to edit when a query returns no matches.
+    return CarsCore.populatedFields(selected, matches, function (row, column) {
+      return resultCellHasData(row, column, engineOnly.has(column));
+    }, { keepWhenEmpty: true });
   }
 
   function consecutiveColumnGroups(columns) {
@@ -6724,22 +6725,8 @@ const CarsCore = (() => {
   function sortSeriesGroups(groups) {
     var level = state.cardSort;
     if (!level || !level.field) { return groups; }
-    var dir = level.dir === "desc" ? -1 : 1;
-    function compareValues(a, b) {
-      if (a == null && b == null) { return 0; }
-      if (a == null) { return 1; }
-      if (b == null) { return -1; }
-      if (typeof a === "number" && typeof b === "number") { return a - b; }
-      return String(a).localeCompare(String(b), "zh-Hans");
-    }
     function dirCompare(left, right) {
-      // nulls always sort last, independent of the direction.
-      var leftNull = cardSortValue(left, level) == null;
-      var rightNull = cardSortValue(right, level) == null;
-      if (leftNull || rightNull) {
-        return compareValues(cardSortValue(left, level), cardSortValue(right, level));
-      }
-      return compareValues(cardSortValue(left, level), cardSortValue(right, level)) * dir;
+      return compareCardRows(left, right, level);
     }
     groups.forEach(function (group) {
       group.rows.sort(dirCompare);

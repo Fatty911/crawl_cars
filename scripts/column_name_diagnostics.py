@@ -39,7 +39,13 @@ import json
 import os
 import re
 from collections import Counter
+from collections.abc import Iterator
 from typing import Any
+
+if __package__:
+    from .cars_data_core import group_counts
+else:
+    from cars_data_core import group_counts
 
 # These are the documented DCD v4 attribute bases.  A header such as
 # ``driving_assist_op_system_v4_DiPilot`` therefore encodes the value
@@ -224,14 +230,13 @@ def _sample_value_counts(rows: list[dict[str, Any]]) -> dict[str, Counter[str]]:
 
     The diagnosis loop then looks samples up from this map instead of
     rescanning every row per column (O(rows*columns) -> O(rows*fields))."""
-    samples: dict[str, Counter[str]] = {}
-    for row in rows:
-        for key, value in row.items():
-            text = str(value if value is not None else "").strip()
-            if not text:
-                continue
-            samples.setdefault(str(key), Counter())[text] += 1
-    return samples
+    def classify(cell: tuple[str, Any]) -> tuple[str, str] | None:
+        key, value = cell
+        text = str(value if value is not None else "").strip()
+        return (str(key), text) if text else None
+
+    cells = (cell for row in rows for cell in row.items())
+    return group_counts(cells, classify=classify)
 
 
 def _sample_values(
@@ -269,22 +274,28 @@ def scan_data_quality(rows: list[dict[str, Any]]) -> dict[str, Any]:
     import re
     pipe_counts: dict[str, int] = {}
     year_dup: list[str] = []
-    enum_variants: dict[str, dict[str, int]] = {}
-    for row in rows:
-        for key, value in row.items():
-            if not isinstance(value, str):
-                continue
-            if "|" in value:
-                pipe_counts[key] = pipe_counts.get(key, 0) + 1
-            if key in ("能源类型", "驱动方式", "级别", "车身结构"):
-                v = value.strip()
-                if v and v != "-":
-                    d = enum_variants.setdefault(key, {})
-                    d[v] = d.get(v, 0) + 1
-        name = str(row.get("车型名称") or "")
-        year = str(row.get("年款") or "")
-        if year and re.search(r"\d{4}款", name) and year in name:
-            year_dup.append(name)
+
+    def scan_rows() -> Iterator[tuple[str, str]]:
+        # Collect the other diagnostics while streaming enum cells in source order.
+        for row in rows:
+            for key, value in row.items():
+                if not isinstance(value, str):
+                    continue
+                if "|" in value:
+                    pipe_counts[key] = pipe_counts.get(key, 0) + 1
+                if key in ("能源类型", "驱动方式", "级别", "车身结构"):
+                    yield key, value
+            name = str(row.get("车型名称") or "")
+            year = str(row.get("年款") or "")
+            if year and re.search(r"\d{4}款", name) and year in name:
+                year_dup.append(name)
+
+    def classify_variant(cell: tuple[str, str]) -> tuple[str, str] | None:
+        key, value = cell
+        text = value.strip()
+        return (key, text) if text and text != "-" else None
+
+    enum_variants = group_counts(scan_rows(), classify=classify_variant)
     # 枚举变体：同字段出现多个写法（含同义词/来源前缀）时报告
     variant_report = {}
     for key, counts in enum_variants.items():
