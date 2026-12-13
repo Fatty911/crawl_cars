@@ -5047,14 +5047,8 @@ const CarsCore = (() => {
     var snapshot = state.equipmentSnapshot || {};
     var records = snapshot.records || {};
     var batches = state.marketFeed || {};
-    var owners = new Map();
-    rows.forEach(function (row) {
-      (row[SKU_SOURCE_LINKS] || []).forEach(function (link) {
-        var key = marketKey(row, link.source, link.id);
-        if (!records[key] && !(batches[key] && batches[key].equipment)) { return; }
-        owners.set(key, owners.has(key) ? null : {row:row, source:link.source});
-      });
-    });
+    var owners = indexMarketLinks(rows, row => row[SKU_SOURCE_LINKS] || [],
+      key => records[key] || (batches[key] && batches[key].equipment));
     owners.forEach(function (owner, key) {
       if (!owner) { return; }
       var groups = new Map();
@@ -5079,7 +5073,7 @@ const CarsCore = (() => {
         if (Array.isArray(fact)) { accept(field, fact[0], fact[1], fact[2]); }
       });
       groups.forEach(function (fact, field) {
-        var row = owner.row;
+        var row = rows[owner.index];
         var name = aliases[field] || VERIFIED_SPELLING_ALIASES[field] || field;
         if (typeof row[name] !== "string" || !isObservedColumnSegment(row[name])) { return; }
         var facts = row[EQUIPMENT_FACTS] || (row[EQUIPMENT_FACTS] = new Map());
@@ -8059,18 +8053,25 @@ const CarsCore = (() => {
     return [source, id, row["品牌"], row["车系"], modelYear(row)].join("|");
   }
 
+  function indexMarketLinks(rows, linksFor, hasEvidence) {
+    function* candidates() {
+      for (const [index, row] of rows.entries()) {
+        for (const link of linksFor(row)) {
+          const key = marketKey(row, link.source, link.id);
+          if (hasEvidence(key)) { yield {key, index, source:link.source, url:link.url}; }
+        }
+      }
+    }
+    return CarsCore.uniqueIndex(candidates(), hit => hit.key);
+  }
+
   function datedInputs(rows) {
     var facts = state.marketFeed;
-    var matches = new Map();
     if (facts) {
-      rows.forEach(function (row, index) {
+      var matches = indexMarketLinks(rows, function (row) {
         var sources = atomicSources(row["数据来源"]);
-        skuSourceLinks(row).forEach(function (link) {
-          var key = marketKey(row, link.source, link.id);
-          if (!facts[key] || sources.indexOf(link.source) === -1) { return; }
-          matches.set(key, matches.has(key) ? null : {index:index, source:link.source, link:link.url});
-        });
-      });
+        return skuSourceLinks(row).filter(link => sources.includes(link.source));
+      }, key => facts[key]);
       matches.forEach(function (hit, key) {
         if (!hit) { return; }
         var row = Object.assign({}, rows[hit.index]);
@@ -8089,7 +8090,7 @@ const CarsCore = (() => {
               row[field] = mergeDistinctColumnValues(row[field], fact[2]);
             } else { row[field] = fact[2]; }
           }
-          var link = {field:field, value:fact[2], date:fact[0], source:hit.source, url:hit.link, batch:fact[1]};
+          var link = {field:field, value:fact[2], date:fact[0], source:hit.source, url:hit.url, batch:fact[1]};
           if (field === DEALER && hit.source === "易车") { link.condition = "城市参考价"; }
           evidence.push(link);
         });
@@ -8121,18 +8122,20 @@ const CarsCore = (() => {
     return msrp && prefix && model && year ? [prefix, year, model, msrp].join("|") : "";
   }
 
-  function attachMarket(rows, references) {
-    var index = new Map();
-    rows.forEach(function (row) {
-      var key = trimKey(row["车系"], row["车型名称"], modelYear(row), row["官方指导价"]);
-      if (key) {
-        index.set(key, index.has(key) ? null : row);
-        (row[SKU_SOURCE_LINKS] || []).forEach(function (link) {
-          if (link.source !== "汽车之家") { return; }
-          var exact = key + "|" + link.id;
-          index.set(exact, index.has(exact) ? null : row);
-        });
+  function* trimCandidates(rows) {
+    for (const row of rows) {
+      const key = trimKey(row["车系"], row["车型名称"], modelYear(row), row["官方指导价"]);
+      if (!key) { continue; }
+      yield {key, row};
+      for (const link of row[SKU_SOURCE_LINKS] || []) {
+        if (link.source === "汽车之家") { yield {key:key + "|" + link.id, row}; }
       }
+    }
+  }
+
+  function attachMarket(rows, references) {
+    var index = CarsCore.uniqueIndex(trimCandidates(rows), hit => hit.key);
+    rows.forEach(function (row) {
       var observed = (row[SKU_INPUTS] || []).flatMap(function (item) { return item[MARKET] || []; });
       if (observed.length) { row[MARKET] = observed; }
     });
@@ -8140,11 +8143,12 @@ const CarsCore = (() => {
       if (!/^https:\/\/dealer\.autohome\.com\.cn\/\d+\/news_\d+\.html$/.test(group.url)) { return; }
       group.offers.forEach(function (offer) {
         var key = trimKey(group.series, offer[0], offer[0].slice(0, 4), offer[1]);
-        var row = offer[3] ? index.get(key + "|" + offer[3]) : index.get(key);
+        var trim = index.get(key)?.row;
+        var row = offer[3] ? index.get(key + "|" + offer[3])?.row : trim;
         // One independently named provider may be the only record for this trim.
-        if (!row && index.get(key) && !(index.get(key)[SKU_SOURCE_LINKS] || []).some(function (link) {
+        if (!row && trim && !(trim[SKU_SOURCE_LINKS] || []).some(function (link) {
           return link.source === "汽车之家";
-        })) { row = index.get(key); }
+        })) { row = trim; }
         if (!row || !/^\d+\.\d+万$/.test(offer[2]) || !/[1-9]/.test(offer[2])) { return; }
         (row[MARKET] ||= []).push({field:DEALER, value:offer[2], source:group.city + "经销商",
           date:group.date, url:group.url, condition:group.condition});
@@ -8152,7 +8156,7 @@ const CarsCore = (() => {
     });
     (references.software || []).forEach(function (entry) {
       if (!/^https:\/\/www\.autohome\.com\.cn\/config\/spec\/\d+\.html$/.test(entry.url)) { return; }
-      var row = index.get(trimKey(entry.series, entry.trim, entry.trim.slice(0, 4), entry.price));
+      var row = index.get(trimKey(entry.series, entry.trim, entry.trim.slice(0, 4), entry.price))?.row;
       if (!row) { return; }
       Object.keys(entry.fields).forEach(function (field) {
         if (!SOFTWARE.has(field) || (row[MARKET] || []).some(function (e) {

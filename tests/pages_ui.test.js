@@ -5735,6 +5735,50 @@ test("dealer quote is a dated sibling of list price with exact trim and MSRP gua
   assert.equal(car.经销商参考价, "暂无报价");
 });
 
+test("dated quotes and equipment reject three matching rows but keep the same ID from another source", () => {
+  const { hooks:h } = loadAppForTest();
+  const batch = "aws-raw-20261212T010000Z";
+  const facts = {
+    经销商参考价: ["2026-12-12", batch, "18万"],
+    equipment: { 巡航系统: [batch, [], ["定速巡航"]] }
+  };
+  h.state.marketFeed = {
+    "汽车之家|99012|测试品牌|测试车系|2026": facts,
+    "懂车帝|99012|测试品牌|测试车系|2026": facts
+  };
+  const options = { 巡航系统:"定速巡航", 经销商参考价:"20万" };
+  const repeated = ["基础", "豪华", "运动"].map(name => ({
+    ...row("仅汽车之家", 2026, name), ...options, 车款ID_汽车之家:"99012"
+  }));
+  h.initializeRows([...repeated, { ...row("仅懂车帝", 2026, "旗舰"), ...options, 懂车帝车型ID:"99012" }]);
+  assert.equal(h.state.rows.length, 4);
+  for (const car of h.state.rows) {
+    const unique = car.车型名称 === "旗舰";
+    assert.equal(car.经销商参考价, unique ? "18万" : "20万");
+    assert.equal(h.formatTableCellDisplayText("巡航系统", car.巡航系统, car), unique ? "○ 定速巡航" : "定速巡航");
+  }
+});
+
+test("dealer references resolve an exact ID under a shared trim and guard the fallback", () => {
+  const { hooks:h } = loadAppForTest();
+  h.state.marketReferences = { dealers: [{
+    series:"测试车系", city:"测试", date:"2026-12-12", url:"https://dealer.autohome.com.cn/1/news_1.html",
+    offers: [
+      ["2026款 A", "20万", "19.00万"],
+      ["2026款 A", "20万", "18.00万", "99012"],
+      ["2026款 B", "20万", "17.00万", "99099"],
+      ["2026款 C", "20万", "16.00万", "99099"]
+    ]
+  }] };
+  const trim = (name, id) => ({ ...row("仅汽车之家", 2026, name), 车款ID_汽车之家:id });
+  h.initializeRows([
+    trim("2026款 A", "99011"), trim("2026款 A", "99012"), trim("2026款 B", "99013"),
+    { ...row("仅懂车帝", 2026, "2026款 C"), 懂车帝车型ID:"99014" }
+  ]);
+  const quotes = Object.fromEntries(h.state.rows.map(car => [car.车款ID_汽车之家 || car.懂车帝车型ID, car.经销商参考价]));
+  assert.deepEqual(quotes, { "99011":undefined, "99012":"18.00万", "99013":undefined, "99014":"16.00万" });
+});
+
 test("dated batch updates exact source software and quote without changing hardware or making options standard", () => {
   const { hooks:h } = loadAppForTest();
   h.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
