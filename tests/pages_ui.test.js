@@ -3779,6 +3779,34 @@ test("equipment coverage counts effective cells once and keeps unbranded evidenc
   assert.equal(hidden(second, { "舒适照明": "●" }), false, "standard evidence vetoes option-only");
 });
 
+test("equipment coverage counts brand aliases once across standard and optional reports", () => {
+  const { hooks } = loadAppForTest();
+  const rows = [
+    { "品牌": "小鹏", "双色轮圈": "○" },
+    { "品牌": "小鹏汽车", "双色轮圈": "●" },
+    { "品牌": "乙", "双色轮圈": "●" },
+    { "品牌": "丙", "双色轮圈": "未知" },
+    { "品牌": "-", "双色轮圈": "○" }
+  ];
+  assert.equal(hooks.isEquipmentColumn("双色轮圈", rows), true, "only two distinct brands report the feature");
+  const third = { "品牌": "丙", "双色轮圈": "○" };
+  assert.equal(hooks.isEquipmentColumn("双色轮圈", rows.concat(third)), false);
+  assert.equal(hooks.isEquipmentColumn("双色轮圈", [third, ...rows]), false);
+});
+
+test("equipment coverage keeps the visibility rule for columns with only missing reports", () => {
+  const { hooks } = loadAppForTest();
+  const rows = [
+    { "品牌": "甲", "舒适照明": "未知" },
+    { "品牌": "乙", "舒适照明": "不支持" },
+    { "品牌": "丙", "舒适照明": "—" }
+  ];
+  assert.equal(hooks.isEquipmentColumn("舒适照明", rows.slice(0, 2)), false);
+  assert.equal(hooks.isEquipmentColumn("舒适照明", rows), true);
+  hooks.state.config = { defaultVisibleColumns: ["舒适照明"] };
+  assert.equal(hooks.isEquipmentColumn("舒适照明", rows), false);
+});
+
 test("value-as-header cleanup folds paren values and hides low-brand option/package leaks while preserving real specs", () => {
   const { hooks } = loadAppForTest();
   const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../docs/filter_conditions.json"), "utf8"));

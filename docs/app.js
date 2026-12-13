@@ -2503,16 +2503,16 @@ const CarsCore = (() => {
       var effectiveSignals = signals.filter(function (part) {
         return part && !/^[-－—]+$/.test(part) && !isMissingColumnObservation(part) && !/^(?:不提供|否|无|不支持)$/.test(part);
       });
-      // Count a cell once, even if several sources reported the same option.
-      var kind = !effectiveSignals.length ? "missing" :
-        effectiveSignals.every(part => part === "○") ? "option" : "other";
+      // Keep all-missing columns available for the visibility check below.
       if (!columnObservations.has(column)) {
-        columnObservations.set(column, {missing: Object.create(null), option: Object.create(null), other: Object.create(null)});
+        columnObservations.set(column, {option: Object.create(null), other: Object.create(null)});
       }
+      if (!effectiveSignals.length) { return; }
+      // Count a cell once, even if several sources reported the same option.
+      var kind = effectiveSignals.every(part => part === "○") ? "option" : "other";
       var byBrand = columnObservations.get(column)[kind];
       var brandKey = brand && brand !== "-" ? brand : "";
       byBrand[brandKey] = (byBrand[brandKey] || 0) + 1;
-      if (kind === "missing") { return; }
       var strippedSegments = rawSignals.map(stripSourceSegmentPrefix).filter(Boolean);
       if (kind === "option" && strippedSegments.some(function (part) { return /(?:选配|选装|暂无价格|元)/.test(part); })) {
         columnHasExplicitOption.add(column);
@@ -2670,14 +2670,17 @@ const CarsCore = (() => {
     });
     var columnStats = new Map();
     columnObservations.forEach(function (byKind, column) {
-      var observed = CarsCore.subsetCounts(byKind, {acceptPartition: kind => kind !== "missing"});
+      var observed = CarsCore.subsetCounts(byKind);
       if (!observed) {
         if (hasMultiBrandDataset && !declared.has(column)) { columns.add(column); }
         return;
       }
       // Unbranded observations affect the total and option status only.
       columnStats.set(column, {
-        brandCount: Object.keys(observed.counts).filter(Boolean).length,
+        brandCount: CarsCore.countReportedFields(observed.partitions, {
+          fieldsOf: kind => byKind[kind],
+          isPresent: (_count, brand) => brand !== ""
+        }),
         onlyOption: !observed.partitions.includes("other"),
         total: observed.total
       });
