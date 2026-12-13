@@ -284,7 +284,9 @@ def extract_model_year(spec):
 def flatten_param_value(item, *, retain_city_road_status=False, retain_unnamed_status=False):
     value = item.get("itemname") or ""
     sub_values = []
-    for sub in item.get("sublist") or []:
+    entries = item.get("sublist") or []
+    mixed = any(s.get("value") in ("○", "选配", "选装") for s in entries)
+    for sub in entries:
         label = str(sub.get("subitemname") or sub.get("name") or "")
         if not label:
             continue
@@ -294,6 +296,14 @@ def flatten_param_value(item, *, retain_city_road_status=False, retain_unnamed_s
                 label = status + label
             elif status in ("-", "—", "－"):
                 label = "不支持" + label
+        elif mixed and label not in {"选配", "选装", "标配", "●", "○"}:
+            status = sub.get("value")
+            if status in ("○", "选配", "选装"):
+                label = "○ " + label
+            elif status in ("●", "标配"):
+                label = "● " + label
+            elif status in ("-", "—", "－"):
+                continue
         sub_values.append(label)
     if retain_unnamed_status and not sub_values and value.strip() in ("", "-", "—", "－"):
         marks = {"●": "●", "○": "○", "-": "不支持", "—": "不支持", "－": "不支持"}
@@ -303,7 +313,8 @@ def flatten_param_value(item, *, retain_city_road_status=False, retain_unnamed_s
         )
         if statuses:
             return "|".join(statuses)
-    return (" / ".join(sub_values) or value) or "-"
+    separator = "|" if mixed and not retain_city_road_status else " / "
+    return (separator.join(sub_values) or value) or "-"
 
 
 def autohome_rear_steering_status(item):

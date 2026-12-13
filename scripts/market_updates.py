@@ -39,6 +39,30 @@ def previous(site):
     return observations
 
 
+def equipment_groups(row):
+    """Use the status on each named subitem, never infer it from adjacent values."""
+    groups = {}
+    for key, value in row.items():
+        field, sep, label = key.partition(" - ")
+        label = label.strip()
+        if (not sep or not field or not label or len(label) > 128 or len(field) > 96
+                or not isinstance(value, str) or "|" in label or "选装包" in field
+                or re.fullmatch(r"[-●○]+|暂无价格|选装|选配|标配|不支持|待查|未知|[\d.]+元", label)):
+            continue
+        text = value.strip()
+        if "|" in text or re.search("未配备|不支持|不可选|停售|待开通|停止选", text):
+            continue
+        if re.match(r"^(?:[○◯]|选配|选装)", text):
+            slot = 1
+        elif re.match(r"^(?:●|标配|标准配置|支持|[√✓])", text):
+            slot = 0
+        else:
+            continue
+        groups.setdefault(field, [set(), set()])[slot].add(label)
+    return {name: [sorted(standard), sorted(optional)] for name, (standard, optional) in groups.items()
+            if not standard.intersection(optional)}
+
+
 def update(history, bundle, tag):
     manifest = verify(bundle, tag)
     batch = datetime.strptime(tag, "aws-raw-%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
@@ -60,6 +84,14 @@ def update(history, bundle, tag):
     for key, row in inputs.items():
         if not row:
             continue
+        for field, statuses in equipment_groups(row).items():
+            previous_group = history.get(key, {}).get("equipment", {}).get(field)
+            if previous_group and tag < previous_group[0]:
+                continue
+            record = [tag, *statuses]
+            if previous_group and tag == previous_group[0] and previous_group != record:
+                raise ValueError("inconsistent equipment in same AWS batch")
+            history.setdefault(key, {}).setdefault("equipment", {})[field] = record
         fields = {}
         for name, target in FIELDS.items():
             value = row.get(name)

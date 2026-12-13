@@ -6832,6 +6832,18 @@ def normalize_attribute_keys(rows):
             raw_value = row.pop(key, None)
             if has_positive_value(raw_value):
                 existing = row.get(prefix)
+                status = str(raw_value).strip()
+                if status in {"—", "－", "×", "暂无", "待查", "未知", "未公布", "未提供"}:
+                    continue
+                if re.match(r"^(?:[○◯]|选配|选装)", status):
+                    # 易车 may also emit the option on the parent. Never append
+                    # a bare (apparently standard) duplicate of that option.
+                    parts = str(existing or "").split("|")
+                    if any(re.sub(r"^(?:[○◯]|选配|选装)\s*", "", part).strip() == suffix
+                           and re.match(r"^(?:[○◯]|选配|选装)", part) for part in parts):
+                        continue
+                    existing = "|".join(p for p in parts if p.strip() != suffix)
+                    suffix = "○ " + suffix
                 if (existing is not None
                         and _BARE_POSITIVE_MARKER_RE.match(str(existing).strip())
                         and not _BARE_POSITIVE_MARKER_RE.match(str(suffix).strip())):

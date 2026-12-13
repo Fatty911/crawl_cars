@@ -276,6 +276,20 @@ def test_single_one_hot_attribute_becomes_a_canonical_attribute_value():
     assert merge_data.normalize_attribute_keys(rows) == [{"扬声器品牌": "Bose"}]
 
 
+def test_option_subitems_do_not_become_unmarked_parent_features():
+    rows = [
+        {"巡航系统 - 定速巡航": "●", "巡航系统 - 自适应巡航": "○ 暂无价格",
+         "巡航系统 - 全速自适应巡航": "○ 2500元", "巡航系统 - 其他": "-"},
+        {"驾驶辅助影像": "倒车影像|○ 360度全景影像", "驾驶辅助影像 - 360度全景影像": "○"},
+        {"前排座椅功能": "加热|通风", "前排座椅功能 - 通风": "选配"},
+    ]
+    assert merge_data.normalize_attribute_keys(rows) == [
+        {"巡航系统": "定速巡航|○ 自适应巡航|○ 全速自适应巡航"},
+        {"驾驶辅助影像": "倒车影像|○ 360度全景影像"},
+        {"前排座椅功能": "加热|○ 通风"},
+    ]
+
+
 def test_attribute_normalization_preserves_existing_conflicting_values():
     rows = [{"音响品牌": "Bose", "音响品牌 - Harman Kardon": "支持"}]
     assert merge_data.normalize_attribute_keys(rows) == [{"音响品牌": "Bose|Harman Kardon"}]

@@ -3342,7 +3342,8 @@ const CarsCore = (() => {
             return; // Keep the source column, including optional/negative evidence.
           }
           if (hasPositiveValue(value)) {
-            next[parent] = mergeDistinctColumnValues(next[parent], valueMatch[2].trim());
+            var option = /^(?:[○◯]|选配|选装)/.test(stripSourceSegmentPrefix(value));
+            next[parent] = mergeDistinctColumnValues(next[parent], (option ? "○ " : "") + valueMatch[2].trim());
           }
           delete next[column];
           return;
@@ -4337,7 +4338,8 @@ const CarsCore = (() => {
     return [body];
   }
 
-  function enumTerms(column, value) {
+  function enumTerms(column, value, row) {
+    value = markedEquipment(column, value, row);
     return CarsCore.enumMembers(columnObservedTerms(value), report => splitEnumList(column, report), function normalize(part, report) {
       var groupOptional = /^(?:○|选配|选装)/.test(report);
       var body = stripSourceSegmentPrefix(part);
@@ -4362,7 +4364,7 @@ const CarsCore = (() => {
     var known = knownEnums.has(column) || isEnumList(column);
     var counts = new Map();
     for (var i = 0; i < state.rows.length; i += 1) {
-      var terms = enumTerms(column, state.rows[i][column]);
+      var terms = enumTerms(column, state.rows[i][column], state.rows[i]);
       for (var j = 0; j < terms.length; j += 1) {
         var term = terms[j];
         if (term.length > 48 || /^[●○]|^https?:|[\r\n{}]/i.test(term)) { continue; }
@@ -4544,7 +4546,7 @@ const CarsCore = (() => {
       var filter = state.columnFilters[column];
       rows = rows.filter(function (row) {
         if (filter.operator === "oneOf") {
-          var terms = enumTerms(column, row[column]);
+          var terms = enumTerms(column, row[column], row);
           // In the Chinese catalogue the plain choice means available. Keep
           // the qualified choice for users explicitly requesting optional trims.
           var available = terms.map(function (term) { return term.replace(/（选配）$/, ""); });
@@ -4678,10 +4680,29 @@ const CarsCore = (() => {
     return found;
   }
 
+  // Keep the sales section at its first position even when core or custom
+  // filters promote individual columns. Only move columns already selected.
+  function groupSalesColumns(columns) {
+    var sales = [], rest = [], position = -1;
+    columns.forEach(function (name) {
+      if (columnPath(name).id === "basic/budget") {
+        if (position === -1) { position = rest.length; }
+        sales.push(name);
+      } else { rest.push(name); }
+    });
+    if (sales.length < 2) { return columns; }
+    function priority(name) {
+      return name === "官方指导价" ? 0 : name === DEALER ? 1 : 2;
+    }
+    sales.sort(function (a, b) { return priority(a) - priority(b); });
+    return rest.slice(0, position).concat(sales, rest.slice(position));
+  }
+
   function orderedColumns(columns) {
-    return columns.map(function (name, index) { return {name: name, path: columnPath(name), index: index}; })
+    var ordered = columns.map(function (name, index) { return {name: name, path: columnPath(name), index: index}; })
       .sort(function (a, b) { return a.path.rank[0] - b.path.rank[0] || a.path.rank[1] - b.path.rank[1] || a.index - b.index; })
       .map(function (entry) { return entry.name; });
+    return groupSalesColumns(ordered);
   }
 
   function columnGroups(columns) {
@@ -4920,9 +4941,10 @@ const CarsCore = (() => {
     });
     if (!filterCols.length) { return base; }
     var filterSet = new Set(filterCols);
-    return base.filter(function (column) { return IDENTITY_RESULT_COLUMNS.has(column); })
+    var promoted = base.filter(function (column) { return IDENTITY_RESULT_COLUMNS.has(column); })
       .concat(filterCols)
       .concat(base.filter(function (column) { return !IDENTITY_RESULT_COLUMNS.has(column) && !filterSet.has(column); }));
+    return groupSalesColumns(promoted);
   }
 
   // A few sources fill combustion-only specs on BEVs with "0.0T", "T" or 0.
@@ -5004,6 +5026,98 @@ const CarsCore = (() => {
     return text;
   }
 
+  // The old wide table retained names but lost the individual equipment
+  // markers. Rejoin only observations for the same provider, trim and field.
+  var EQUIPMENT_FACTS = Symbol("equipment-facts");
+
+  function attachEquipmentFacts(rows, aliases) {
+    var snapshot = state.equipmentSnapshot || {};
+    var records = snapshot.records || {};
+    var batches = state.marketFeed || {};
+    var owners = new Map();
+    rows.forEach(function (row) {
+      (row[SKU_SOURCE_LINKS] || []).forEach(function (link) {
+        var key = marketKey(row, link.source, link.id);
+        if (!records[key] && !(batches[key] && batches[key].equipment)) { return; }
+        owners.set(key, owners.has(key) ? null : {row:row, source:link.source});
+      });
+    });
+    owners.forEach(function (owner, key) {
+      if (!owner) { return; }
+      var groups = new Map();
+      function accept(field, tag, standard, optional) {
+        if (typeof tag !== "string" || !Array.isArray(standard) || !Array.isArray(optional)) { return; }
+        var prior = groups.get(field);
+        if (!prior || tag.slice(-16) > prior.tag.slice(-16)) {
+          groups.set(field, {tag:tag, standard:standard, optional:optional, source:owner.source});
+        }
+      }
+      var archived = records[key] || {};
+      Object.keys(archived).forEach(function (tag) {
+        if (!snapshot.manifests || !snapshot.manifests[tag] || !Array.isArray(archived[tag])) { return; }
+        archived[tag].forEach(function (index) {
+          var pattern = snapshot.patterns && snapshot.patterns[index];
+          if (pattern) { accept(pattern[0], tag, pattern[1], pattern[2]); }
+        });
+      });
+      var latest = batches[key] && batches[key].equipment || {};
+      Object.keys(latest).forEach(function (field) {
+        var fact = latest[field];
+        if (Array.isArray(fact)) { accept(field, fact[0], fact[1], fact[2]); }
+      });
+      groups.forEach(function (fact, field) {
+        var row = owner.row;
+        var name = aliases[field] || VERIFIED_SPELLING_ALIASES[field] || field;
+        if (typeof row[name] !== "string" || !isObservedColumnSegment(row[name])) { return; }
+        var facts = row[EQUIPMENT_FACTS] || (row[EQUIPMENT_FACTS] = new Map());
+        if (!facts.has(name)) { facts.set(name, []); }
+        facts.get(name).push(fact);
+      });
+    });
+  }
+
+  function equipmentLabelKey(label) {
+    return cleanText(label).replace(/(\d)度全景/g, "$1°全景");
+  }
+
+  function markedEquipment(column, value, row, provider) {
+    var facts = row && row[EQUIPMENT_FACTS] && row[EQUIPMENT_FACTS].get(column);
+    if (typeof value !== "string" || (!facts && !/[○◯]|选[配装]/.test(value))) { return value; }
+    var parts = splitDisplaySegments(value);
+    var explicit = new Set();
+    var labels = parts.map(function (part) {
+      var source = /^(汽车之家|懂车帝|易车)\s*[:：]\s*/.exec(part);
+      var body = stripSourceSegmentPrefix(part);
+      var marker = /^(?:[●○◯]|标配|选配|选装)\s*[:：]?\s*/.exec(body);
+      var suffix = /[（(](?:选配|选装|标配)[）)]$/.exec(body);
+      var key = equipmentLabelKey(body.slice(marker ? marker[0].length : 0, suffix ? suffix.index : undefined));
+      var origin = source ? source[1] : provider || "";
+      if (key && (marker || suffix)) { explicit.add(origin + "|" + key); }
+      return {origin:origin, body:body, key:key, marked:marker || suffix, part:part};
+    });
+    var result = [];
+    labels.forEach(function (label) {
+      if (label.marked || !label.key) { result.push(label.part); return; }
+      var claims = new Map();
+      (facts || []).forEach(function (fact) {
+        if (label.origin && label.origin !== fact.source) { return; }
+        function matches(term) { return equipmentLabelKey(term) === label.key; }
+        if (fact.standard.some(matches)) { claims.set(fact.source, "●"); }
+        if (fact.optional.some(matches)) { claims.set(fact.source, "○"); }
+      });
+      var marks = new Set(claims.values());
+      if (marks.size > 1) {
+        claims.forEach(function (mark, source) { result.push(source + ":" + mark + " " + label.body); });
+      } else if (marks.size) {
+        result.push((label.origin && !provider ? label.origin + ":" : "") + Array.from(marks)[0] + " " + label.body);
+      } else if (!explicit.has(label.origin + "|" + label.key)) {
+        // 易车's parent and split column sometimes repeat the same optional label.
+        result.push(label.part);
+      }
+    });
+    return Array.from(new Set(result)).join("|");
+  }
+
   function equipmentDisplayText(column, text, row) {
     // Keep the verified pair in the underlying row for numeric filters and exports.
     if (column === "辅助驾驶芯片" && row) {
@@ -5072,6 +5186,7 @@ const CarsCore = (() => {
   function formatTableCellDisplayText(column, rawValue, row) {
     if (measurementPatterns.has(column) && Array.isArray(rawValue)) { return rawValue.join(" | "); }
     var text = rawValue == null || rawValue === "" ? "-" : String(rawValue);
+    text = markedEquipment(column, text, row);
     if (TIRE_SPEC_COLUMNS.has(column)) { text = tireDisplayText(text); }
     if (column === DEALER && row) {
       var quotes = (row[MARKET] || []).filter(function (e) { return e.field === DEALER; });
@@ -5560,7 +5675,7 @@ const CarsCore = (() => {
     }
   }
 
-  function renderFactCell(td, text, note) {
+  function renderFactCell(td, text, note, row) {
     if (flagged(note)) {
       var label = document.createElement("strong");
       label.className = "fact-warning";
@@ -5574,12 +5689,12 @@ const CarsCore = (() => {
       }
       var lines = new Set(note.facts.map(function (f) {
         return f.source + "：" + (note.column === "官方指导价" ? normalizePriceText(f.text)
-          : note.column === "上市时间" ? displayListingMonths(f.text) : f.text);
+          : note.column === "上市时间" ? displayListingMonths(f.text) : markedEquipment(note.column, f.text, row, f.source));
       }));
       lines.forEach(function (line) {
         var div = document.createElement("div");
         div.className = "fact-value";
-        div.textContent = line;
+        renderEquipmentText(div, equipmentDisplayText(note.column, line));
         td.appendChild(div);
       });
     } else {
@@ -5715,7 +5830,7 @@ const CarsCore = (() => {
               dated.textContent = text;
               td.appendChild(dated);
             }
-            renderFactCell(td, text, note);
+            renderFactCell(td, text, note, row);
           }
           tr.appendChild(td);
         });
@@ -8071,6 +8186,7 @@ const CarsCore = (() => {
     });
     applyManufacturerEvidence(state.rows, state.makerFeed);
     state.rows = state.rows.map(applyVerifiedDrivingAssistPairs);
+    attachEquipmentFacts(state.rows, aliases);
     var cityCondition = (state.config.conditions || []).find(function (condition) {
       return condition.id === "city_navigation";
     });
@@ -8201,7 +8317,8 @@ const CarsCore = (() => {
       fetchJson("data/manifest.json").catch(function () { return null; }),
       fetchJson("yiche-sku-series.json").catch(function () { return {}; }),
       fetchJson("yiche-sku-series-additions.json").catch(function () { return {}; }),
-      fetchJson("dealer-references.json").catch(function () { return {}; })
+      fetchJson("dealer-references.json").catch(function () { return {}; }),
+      fetchJson("equipment-snapshot.json").catch(function () { return {}; })
     ]).then(function (results) {
       state.config = Object.assign({}, fallbackConfig, results[0] || {});
       state.manifest = results[1];
@@ -8213,6 +8330,7 @@ const CarsCore = (() => {
       }
       els.dataMeta.textContent = "正在加载并校验完整车型数据…";
       state.marketReferences = results[4];
+      state.equipmentSnapshot = results[5];
       return Promise.all([loadPublishedRows(state.manifest), maker, loadMarket(state.manifest)]).then(function (loaded) {
         state.marketFeed = loaded[2];
         var latest = loaded[0];

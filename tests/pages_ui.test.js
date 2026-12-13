@@ -5781,3 +5781,100 @@ test("Model 3 dated city option passes the normal filter and remains a hollow ci
     assert.equal(car["哨兵模式/千里眼"],"●");
   }
 });
+
+test("dealer and list prices share one sales header, one picker group and the CSV order", async () => {
+  const {hooks:h, elements, downloads} = loadAppForTest();
+  h.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  const msrp = "官方指导价", quote = "经销商参考价", launch = "上市时间";
+  const sample = (name, price) => ({...row("仅汽车之家", 2026, name), [launch]:"2026.10",
+    "能源类型":"纯电动", "百公里加速(s)":"5.9", [quote]:price, [msrp]:"25万", "最高车速(km/h)":"200"});
+  h.initializeRows([sample("有报价","23万"), sample("未报价","暂无报价")]);
+  h.clearAllFilters();
+  h.state.mode = "table";
+  const selected = [launch, "车型名称", "能源类型", "百公里加速(s)", quote, "最高车速(km/h)", msrp];
+  h.state.visibleColumns = new Set(selected);
+  function check(expected) {
+    h.renderEverything();
+    const columns = Array.from(h.visibleResultColumns());
+    const sales = columns.filter(name => h.columnPath(name).id === "basic/budget");
+    assert.deepEqual(sales, expected);
+    assert.deepEqual(columns.slice(columns.indexOf(sales[0]),columns.indexOf(sales[0])+sales.length), sales);
+    const [major,minor,titles] = elements.get("tableHead").children;
+    assert.deepEqual(minor.children.filter(th=>th.textContent==="价格与销售").map(th=>th.colSpan), [sales.length]);
+    for (const header of [major,minor]) assert.equal(header.children.reduce((n,th)=>n+th.colSpan,0), columns.length);
+    assert.deepEqual(titles.children.map(th=>th.children[0].children[0].textContent),columns.map(c=>h.formatColumnHeaderText(c)));
+    return columns;
+  }
+  const cols=check([msrp,quote,launch]);
+  const inputs=descendants(elements.get("columnList")).filter(e=>e.tagName==="INPUT").map(e=>e.dataset.column);
+  assert.deepEqual(inputs.slice(inputs.indexOf(msrp),inputs.indexOf(msrp)+3),[msrp,quote,launch]);
+  const cells=elements.get("tableBody").children[0].children;
+  assert.equal(cells[cols.indexOf(msrp)].textContent,"25万");
+  assert.match(cells[cols.indexOf(quote)].textContent,/^23万/);
+  h.exportCurrentCsv();
+  assert.equal((await downloads.at(-1).text()).split("\n")[0],cols.join(","));
+  h.state.search="未报价";
+  check([msrp,launch]);
+  assert.deepEqual(Array.from(h.state.visibleColumns),selected);
+  h.state.search="";
+  h.state.columnFilters={[launch]:{operator:"contains",value:"2026"}};
+  check([msrp,quote,launch]);
+  h.state.visibleColumns.delete(msrp);
+  check([quote,launch]);
+  h.state.visibleColumns.add(msrp);
+  check([msrp,quote,launch]);
+  h.state.visibleColumns.delete(quote);
+  check([msrp,launch]);
+});
+
+test("verified subitem statuses vary by exact SKU and newer batches supersede earlier evidence", () => {
+  const {hooks:h,elements} = loadAppForTest();
+  h.state.config = JSON.parse(fs.readFileSync(path.join(__dirname,"../config/filter_conditions.json"),"utf8"));
+  const field="巡航系统", raw="自适应巡航|定速巡航|全速自适应巡航", tag="aws-raw-20261211T010000Z";
+  const trim = (id,name) => ({...row("仅懂车帝",2026,name), "懂车帝车型ID":id, [field]:raw,
+    "驾驶辅助影像":"倒车影像|○ 360度全景影像|360度全景影像", "前排座椅功能":"通风|加热"});
+  const key = id => "懂车帝|"+id+"|测试品牌|测试车系|2026";
+  h.state.equipmentSnapshot = {manifests:{[tag]:"test"},patterns:[
+    [field,["定速巡航"],["自适应巡航","全速自适应巡航"]],
+    [field,["定速巡航","自适应巡航","全速自适应巡航"],[]],
+    ["前排座椅功能",["加热"],["通风"]]
+  ],records:{[key("12781")]:{[tag]:[0,2]},[key("12782")]:{[tag]:[1]}}};
+  const inputs = [trim("12781","甲"),trim("12782","乙"),trim("12783","丙")];
+  h.initializeRows(inputs);
+  h.clearAllFilters();
+  h.state.mode="table";
+  const display = (r, name=field)=>h.formatTableCellDisplayText(name,r[name],r);
+  const [a,b,c]=h.state.rows;
+  assert.equal(display(a),"● 定速巡航\n○ 自适应巡航\n○ 全速自适应巡航");
+  assert.equal(display(b),"● 自适应巡航\n● 定速巡航\n● 全速自适应巡航");
+  assert.equal(display(c),raw,"no transfer by model name or position");
+  assert.equal(display(a,"驾驶辅助影像"),"倒车影像\n○ 360度全景影像");
+  assert.equal(display(a,"前排座椅功能"),"● 加热\n○ 通风");
+  assert.equal(inputs[0][field],raw);
+  h.state.visibleColumns=new Set(["车型名称",field]);
+  h.renderEverything();
+  const lines=descendants(elements.get("tableBody")).filter(el=>el.className?.includes("equipment-optional"));
+  assert.deepEqual(lines.map(e=>e.textContent).sort(),["○ 自适应巡航","○ 全速自适应巡航"].sort());
+  h.state.columnFilters={[field]:{operator:"oneOf",values:["全速自适应巡航（选配）"]}};
+  assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称),["甲"]);
+  h.state.marketFeed={[key("12781")]:{equipment:{[field]:["aws-raw-20261212T010000Z",raw.split("|"),[]]}}};
+  h.initializeRows(inputs);
+  assert.equal(display(h.state.rows[0]),display(b));
+});
+
+test("public Model 3 and P7 retain the actual standard subitems, not positional guesses", () => {
+  const {hooks:h}=loadAppForTest();
+  h.state.config=JSON.parse(fs.readFileSync(path.join(__dirname,"../config/filter_conditions.json"),"utf8"));
+  h.state.equipmentSnapshot=JSON.parse(fs.readFileSync(path.join(__dirname,"../docs/equipment-snapshot.json"),"utf8"));
+  const cruise="自适应巡航|定速巡航|全速自适应巡航", view="540°全景影像|车侧盲区影像|360°全景影像|倒车影像";
+  h.initializeRows([
+    {...row("仅懂车帝",2025,"702 Max"),"品牌":"小鹏汽车","车系":"小鹏P7","懂车帝车型ID":"257034","巡航系统":cruise,"驾驶辅助影像":view},
+    {...row("仅懂车帝",2027,"后轮驱动版"),"品牌":"特斯拉","车系":"Model 3","懂车帝车型ID":"263426","巡航系统":cruise,"驾驶辅助影像":"车侧盲区影像|倒车影像"}
+  ]);
+  assert.equal(h.state.rows.length,2);
+  for(const r of h.state.rows){
+    for(const name of ["巡航系统","驾驶辅助影像"]){
+      assert.equal(h.formatTableCellDisplayText(name,r[name],r),r[name].split("|").map(v=>"● "+v).join("\n"));
+    }
+  }
+});
