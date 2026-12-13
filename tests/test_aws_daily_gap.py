@@ -131,7 +131,47 @@ def test_production_schedule_and_pacing():
     assert config["daily_gap"] and config["start_days"] == [1, 16]
     assert config["start_time"] == "08:00" and config["start_jitter_minutes"] == 119
     assert not pipeline.maintenance_only(None)
-    assert not pipeline.maintenance_only(dict(hot=9, covered=9, prior_rows=200))
-    assert not pipeline.maintenance_only(dict(hot=10, covered=7, prior_rows=200))
-    assert not pipeline.maintenance_only(dict(hot=10, covered=8, prior_rows=0))
-    assert pipeline.maintenance_only(dict(hot=10, covered=8, prior_rows=200))
+    overall = dict(shared=100, shared_covered=80)
+    assert not pipeline.maintenance_only(dict(hot=9, covered=9, prior_rows=200, **overall))
+    assert not pipeline.maintenance_only(dict(hot=10, covered=7, prior_rows=200, **overall))
+    assert not pipeline.maintenance_only(dict(hot=10, covered=8, prior_rows=0, **overall))
+    assert not pipeline.maintenance_only(dict(hot=11, covered=11, prior_rows=353))
+    assert not pipeline.maintenance_only(dict(hot=11, covered=11, prior_rows=353, shared=518, shared_covered=77))
+    assert pipeline.maintenance_only(dict(hot=10, covered=8, prior_rows=200, **overall))
+
+
+def test_unranked_shared_series_prevent_premature_maintenance():
+    today = date(2026, 12, 13)
+    day = today.isoformat()
+    home = dict(source="autohome", targets=[], rankings={"heat": {"observed_on": day, "ranks": {}}})
+    dcd = dict(source="dongchedi", targets=[])
+    history = {"autohome": {}, "dongchedi": {}}
+    for i in range(1, 21):
+        name = f"model-{i}"
+        home["targets"].append(dict(target=dict(brand="X", series=name, car_id=str(i))))
+        dcd["targets"].append(dict(target=dict(brand="X", name=name, id=str(30+i))))
+        if i <= 11:
+            home["rankings"]["heat"]["ranks"][str(i)] = i
+        history["autohome"][str(i)] = day
+        history["dongchedi"][str(30+i)] = day if i <= 15 else "2026-11-01"
+    home["targets"].append(dict(target=dict(brand="X", series="only-one", car_id="91")))
+    def measure():
+        stats = dict(prior_rows=353)
+        _, hot, covered = priority.gap_catalogs({"autohome": home, "dongchedi": dcd}, today, history, coverage=stats)
+        return dict(stats, hot=hot, covered=covered)
+    assert measure() == dict(prior_rows=353, hot=11, covered=11, shared=20, shared_covered=15)
+    assert not pipeline.maintenance_only(measure())
+    history["dongchedi"]["46"] = day
+    assert pipeline.maintenance_only(measure())
+
+
+def test_cutover_preserves_cooldown_without_reusing_a_prior_producer_journal(tmp_path):
+    record = {"backfill_after_tag": "previous", "backfill_next_at": "2026-12-13T12:10:00+08:00",
+              "bf_seq_20261213": 1}
+    pipeline.atomic_json(tmp_path / "schedule.json", record)
+    for _ in range(2):
+        cycle, wait = pipeline._ensure_backfill_cooldown_and_cycle(tmp_path, SCHEDULE, context(13, 12, 3), {})
+        assert cycle is None and wait["status"] == "WAITING_FOR_BACKFILL_COOLDOWN"
+        assert pipeline.private_json(tmp_path / "schedule.json") == record
+    assert pipeline._ensure_backfill_cooldown_and_cycle(tmp_path, SCHEDULE, context(13, 12, 10), {}) == (
+        "BF-20261213-02", None)

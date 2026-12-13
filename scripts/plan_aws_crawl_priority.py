@@ -71,7 +71,7 @@ def eligible_ranks(rankings, today, source):
     return result
 
 
-def gap_catalogs(catalogs, today, history):
+def gap_catalogs(catalogs, today, history, *, coverage=None):
     """Share a rank only across unambiguous exact brand/series peers.
 
     Count accepted source-series observations for pacing, never as SKU matches.
@@ -87,21 +87,26 @@ def gap_catalogs(catalogs, today, history):
             ranks = [values[sid] for values in signals.values() if sid in values]
             groups.setdefault(key, []).append((source, sid, item, min(ranks, default=10**9)))
     priorities = {source: {} for source in catalogs}
-    hot = covered = 0
+    hot = covered = shared = shared_covered = 0
     for group in groups.values():
         if len({entry[0] for entry in group}) != len(group):
             continue
         best = min(entry[3] for entry in group)
         recent = {source for source, sid, _, _ in group if history.get(source, {}).get(sid)
                   and age(history[source][sid], today) <= 30}
-        if best <= 100 and len(group) >= 2:
-            hot += 1
-            covered += int(len(recent) >= 2)
+        if len(group) >= 2:
+            shared += 1
+            shared_covered += int(len(recent) >= 2)
+            if best <= 100:
+                hot += 1
+                covered += int(len(recent) >= 2)
         for source, sid, item, _ in group:
             gap = item.get("missing_source") or (source not in recent and len(group) >= 2)
             peers = len(recent - {source})
             # A confirmed gap beats routine refresh. Prefer ready peers at equal rank.
             priorities[source][sid] = (not gap, best, -peers)
+    if coverage is not None:
+        coverage.update(shared=shared, shared_covered=shared_covered)
     return priorities, hot, covered
 
 
