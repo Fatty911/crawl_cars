@@ -1,12 +1,15 @@
 [Unit]
-Description=Candidate AWS pipeline retry/check schedule (not installed)
+Description=AWS car pipeline daily wakeup and independent retry checks
 
 [Timer]
 OnBootSec=10min
 OnUnitInactiveSec=15min
-AccuracySec=1min
+# Explicit local-time wakeup, independent of the preceding job's finish time.
+OnCalendar=*-*-* 08:30:00 Asia/Shanghai
+Persistent=true
+AccuracySec=30s
 Unit=crawl-cars-aws-pipeline.service
-# The pipeline starts at most one new batch per UTC day, and resumes pending batches.
+# The locked pipeline enforces Beijing windows, per-batch cooldown and the daily cap.
 
 [Install]
 WantedBy=timers.target

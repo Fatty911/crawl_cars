@@ -452,11 +452,17 @@ def _parse_hhmm(value):
     return int(hour), int(minute)
 
 
+def _gap_window(schedule):
+    return (_parse_hhmm(schedule.get("gap_window_start", "08:30")),
+            _parse_hhmm(schedule.get("gap_window_end", "22:00")))
+
+
 def validate_schedule(schedule):
     allowed = {
         "cadence", "timezone_offset_hours", "window_start", "window_end",
         "start_days", "jitter_day_max", "start_time", "start_jitter_minutes",
         "backfill_until", "backfill_cooldown_minutes", "daily_gap",
+        "gap_window_start", "gap_window_end",
     }
     if not isinstance(schedule, dict) or not schedule.keys() <= allowed or schedule.get("cadence") != "semi_monthly":
         raise PipelineError("invalid crawl schedule configuration")
@@ -470,6 +476,10 @@ def validate_schedule(schedule):
         raise PipelineError("invalid schedule timezone offset")
     ws = _parse_hhmm(schedule.get("window_start", "08:00"))
     we = _parse_hhmm(schedule.get("window_end", "23:00"))
+    if "gap_window_start" in schedule or "gap_window_end" in schedule:
+        gap_start, gap_end = _gap_window(schedule)
+        if not schedule.get("daily_gap") or not ws <= gap_start < gap_end <= we:
+            raise PipelineError("daily gap window must fit within the approved collection window")
     st = _parse_hhmm(schedule.get("start_time", "08:30"))
     if not ws <= st < we:
         raise PipelineError("schedule start time must fall within the human-hours window")
@@ -512,12 +522,15 @@ def _schedule_context(schedule, now_utc):
     we = _parse_hhmm(schedule.get("window_end", "23:00"))
     backfill_until = schedule.get("backfill_until")
     backfill_active = bool(backfill_until and now_local.strftime("%Y-%m-%d") <= backfill_until)
+    minute = now_local.hour, now_local.minute
+    gap_start, gap_end = _gap_window(schedule)
     return {
         "now_local": now_local,
         "cycle": cycle,
         "period": now_local.strftime("%Y%m%d"),
         "base_day": base_day,
-        "in_window": ws <= (now_local.hour, now_local.minute) < we,
+        "in_window": ws <= minute < we,
+        "in_gap_window": ws <= minute < we and gap_start <= minute < gap_end,
         "backfill_active": backfill_active,
     }
 
@@ -570,9 +583,17 @@ def daily_task(directory, schedule, ctx, prior):
         start = _ensure_cycle_start(directory, schedule, ctx)
         if ctx["now_local"] >= start:
             return "increment", ledger["rows"]
-    if not 10 <= ctx["now_local"].hour < 20 or ledger["rows"] >= 2500:
+    if not ctx["in_gap_window"] or ledger["rows"] >= 2500:
         return "idle", ledger["rows"]
     return "gap", ledger["rows"]
+
+
+def collection_window_open(schedule, cycle, now_utc):
+    """Check the frozen task on each source start, including after a restart."""
+    ctx = _schedule_context(schedule, now_utc)
+    if schedule.get("daily_gap") and str(cycle).startswith("BF-"):
+        return ctx["in_gap_window"]
+    return ctx["in_window"]
 
 
 def _ensure_backfill_cooldown_and_cycle(directory, schedule, ctx, prior_state):
@@ -1422,8 +1443,9 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
             output = run_dir / source
             result = output / SOURCES[source][1]
             if source not in state["sources"]:
-                if schedule is not None and not _schedule_context(schedule, datetime.now(timezone.utc))["in_window"]:
-                    return {"status": "OUTSIDE_CRAWL_WINDOW", "cycle": cycle, "tag": state["tag"]}
+                if schedule is not None and not collection_window_open(
+                        schedule, state.get("cycle"), datetime.now(timezone.utc)):
+                    return {"status": "OUTSIDE_CRAWL_WINDOW", "cycle": state.get("cycle"), "tag": state["tag"]}
                 target = run_dir / (source + "-targets.json")
                 if "payload" in selection:
                     target_bytes = frozen_target_payload(selection)

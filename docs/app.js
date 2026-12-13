@@ -242,6 +242,7 @@ const CarsCore = (() => {
     emptyState: document.getElementById("emptyState"),
     prevPage: document.getElementById("prevPage"),
     nextPage: document.getElementById("nextPage"),
+    tablePager: document.getElementById("tablePager"),
     pageInfo: document.getElementById("pageInfo"),
     pageJump: document.getElementById("pageJump"),
     goPage: document.getElementById("goPage"),
@@ -6991,6 +6992,7 @@ const CarsCore = (() => {
     els.dongchediCount.textContent = String(state.rows.filter(function (row) { return rowHasSource(row, "懂车帝"); }).length);
     els.autohomeCount.textContent = String(state.rows.filter(function (row) { return rowHasSource(row, "汽车之家"); }).length);
     els.yicheCount.textContent = String(state.rows.filter(function (row) { return rowHasSource(row, "易车"); }).length);
+    if (els.tablePager) { els.tablePager.hidden = pageCount <= 1; }
     els.pageInfo.textContent = allRows ? "单页全部 · " + filtered.length + " 条 SKU" : "第 " + state.page + " / " + pageCount + " 页";
     if (els.tableDisplayMode) { els.tableDisplayMode.value = state.tableDisplayMode; }
     els.pageSize.disabled = allRows;

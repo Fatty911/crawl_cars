@@ -9,8 +9,9 @@ from scripts import aws_crawl_pipeline as pipeline
 from scripts import plan_aws_crawl_priority as priority
 
 
-def context(day, hour):
-    return pipeline._schedule_context(SCHEDULE, datetime(2026, 12, day, hour, tzinfo=timezone(timedelta(hours=8))))
+def context(day, hour, minute=0, schedule=None):
+    now = datetime(2026, 12, day, hour, minute, tzinfo=timezone(timedelta(hours=8)))
+    return pipeline._schedule_context(schedule or SCHEDULE, now)
 
 
 SCHEDULE = dict(cadence="semi_monthly", daily_gap=True, jitter_day_max=0,
@@ -22,7 +23,8 @@ def test_separate_cursors_resume_midday_and_next_period(tmp_path):
     task = lambda day, hour, state: pipeline.daily_task(tmp_path, SCHEDULE, context(day, hour), state)
     assert task(1, 8, {}) == ("increment", 0)
     inc = dict(tag="a", complete=True, period="20261201", cycle="202612-H1")
-    assert task(1, 9, inc) == ("idle", 0)
+    assert task(1, 8, inc) == ("idle", 0)
+    assert task(1, 9, inc) == ("gap", 0)
     assert task(1, 10, inc) == ("gap", 0)
     batch = dict(complete=True, period="20261201", cycle="BF-20261201-01",
                  sources={key: {"rows": 100} for key in ("yiche", "autohome", "dongchedi")})
@@ -32,11 +34,73 @@ def test_separate_cursors_resume_midday_and_next_period(tmp_path):
         assert task(1, 11, batch)[1] == (i + 1) * 300
     assert task(1, 18, batch) == ("idle", 2700)
     assert task(2, 10, batch) == ("gap", 0)
-    assert task(2, 20, batch) == ("idle", 0)
+    assert task(2, 20, batch) == ("gap", 0)
+    assert task(2, 22, batch) == ("idle", 0)
     assert task(16, 8, batch) == ("increment", 0)
     for change in ({"daily_gap": "yes"}, {"timezone_offset_hours": 0}, {"backfill_until": "2026-12-31"}):
         with pytest.raises(pipeline.PipelineError):
             pipeline.validate_schedule({**SCHEDULE, **change})
+
+
+def test_beijing_gap_window_guards_new_and_resumed_collection(tmp_path):
+    config = json.loads((Path(__file__).resolve().parents[1] / "config/aws_daily_gap_schedule.json").read_bytes())
+    pipeline.validate_schedule(config)
+    increment = dict(tag="accepted", complete=True, period="20261201", cycle="202612-H1")
+    for hour, minute, allowed in ((8, 0, False), (8, 29, False), (8, 30, True), (20, 1, True),
+                                  (21, 59, True), (22, 0, False), (23, 59, False)):
+        ctx = context(13, hour, minute, config)
+        assert pipeline.daily_task(tmp_path, config, ctx, increment) == ("gap" if allowed else "idle", 0)
+        utc = ctx["now_local"].astimezone(timezone.utc)
+        assert pipeline.collection_window_open(config, "BF-20261212-01", utc) == allowed
+    assert pipeline.collection_window_open(config, "202612-H1", context(1, 8)["now_local"])
+    for invalid in ({"gap_window_start": "08:60"}, {"gap_window_start": "07:59"},
+                    {"gap_window_end": "22:01"}, {"gap_window_end": "08:30"}, {"daily_gap": False}):
+        with pytest.raises(pipeline.PipelineError):
+            pipeline.validate_schedule({**config, **invalid})
+
+
+def test_gap_honors_a_narrower_private_window_and_old_backfill_semantics():
+    limited = {**SCHEDULE, "window_end": "20:00"}
+    now = context(13, 20, 30)["now_local"]
+    assert not pipeline.collection_window_open(limited, "BF-20261213-01", now)
+    old = {**SCHEDULE, "daily_gap": False, "backfill_until": "2026-12-14"}
+    assert pipeline.collection_window_open(old, "BF-20261213-01", context(13, 8, 15)["now_local"])
+
+
+def test_timer_and_production_schedule_reach_daily_target_after_restart(tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[1]
+    config = json.loads((root / "config/aws_daily_gap_schedule.json").read_bytes())
+    timer = (root / "deploy/crawl-cars-aws-pipeline.timer").read_text(encoding="utf-8")
+    assert f'OnCalendar=*-*-* {config["gap_window_start"]}:00 Asia/Shanghai' in timer
+    assert "Persistent=true" in timer and "OnUnitInactiveSec=15min" in timer
+    assert "Unit=crawl-cars-aws-pipeline.service" in timer
+    monkeypatch.setattr(pipeline.secrets, "randbelow", lambda n: n - 1)
+    prior = dict(tag="inc", cycle="202612-H1", complete=True, period="20261201")
+    started = []
+    # A 10-minute batch followed by a 15-minute timer. Model a restart after
+    # each tick by resuming only from the on-disk journal and last receipt.
+    minute = 8 * 60 + 30
+    while minute < 22 * 60:
+        ctx = context(13, minute // 60, minute % 60, config)
+        action, total = pipeline.daily_task(tmp_path, config, ctx, prior)
+        if action == "idle":
+            break
+        assert action == "gap"
+        cycle, wait = pipeline._ensure_backfill_cooldown_and_cycle(tmp_path, config, ctx, prior)
+        if wait:
+            assert wait["status"] == "WAITING_FOR_BACKFILL_COOLDOWN"
+            minute += 15
+            continue
+        started.append(minute)
+        done = ctx["now_local"] + timedelta(minutes=10)
+        prior = dict(tag=cycle, cycle=cycle, complete=True, completed_at=done.isoformat(),
+                     period=ctx["period"], sources={s: {"rows": 88} for s in ("autohome", "dongchedi", "yiche")})
+        minute += 25
+    assert started[0] == 510 and len(started) == 10
+    assert all(b - a >= 40 for a, b in zip(started, started[1:]))
+    assert action == "idle" and total == 2640
+    assert pipeline.daily_task(tmp_path, config, context(14, 8, 29, config), prior) == ("idle", 0)
+    assert pipeline.daily_task(tmp_path, config, context(14, 8, 30, config), prior) == ("gap", 0)
 
 
 def test_fresh_rank_shared_only_across_unique_peers_and_missing_first():
