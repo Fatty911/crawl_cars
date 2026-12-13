@@ -136,7 +136,16 @@ class AutohomeCompletionTests(unittest.TestCase):
              ("●城市路段", "○城市路段", "不支持城市路段", "城市路段")],
         )
         self.assertEqual(self.autohome.build_value_items(specs, 0, "他项"),
-                         [{"value": "城市路段 / 高速路段"}] * 4)
+                         [{"value": s} for s in ("● 城市路段|○ 高速路段", "○ 城市路段|○ 高速路段",
+                                                "○ 高速路段", "城市路段|○ 高速路段")])
+
+    def test_mixed_equipment_keeps_status_per_subitem_outside_navigation(self):
+        specs = [{"paramconflist": [{"sublist": [
+            {"name": "加热", "value": "●"}, {"name": "通风", "value": "○"},
+            {"name": "按摩", "value": "-"}, {"name": "记忆", "value": ""},
+        ]}]}]
+        self.assertEqual(self.autohome.build_value_items(specs, 0, "前排座椅功能"),
+                         [{"value": "● 加热|○ 通风|记忆"}])
 
     def test_remote_start_keeps_unnamed_source_status_markers(self):
         specs = [{"paramconflist": [{"sublist": [{"name": "", "value": mark}]}]}

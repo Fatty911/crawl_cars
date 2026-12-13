@@ -37,6 +37,32 @@ def test_refresh_is_verified_sparse_ordered_and_excludes_hardware(tmp_path):
         update(data, last, "aws-raw-20261213T010000Z")
 
 
+def test_equipment_snapshot_and_later_verified_batch_preserve_markers(tmp_path):
+    from scripts.build_equipment_snapshot import build
+    from scripts.market_updates import equipment_groups
+
+    data = {}
+    key = "懂车帝|321|测试|甲|2026"
+    row = {"车系": "甲", "品牌": "测试", "年款": "2026", "车型名称": "测试款", "懂车帝车型ID": "321",
+           "巡航系统 - 定速巡航": "●", "巡航系统 - 全速自适应巡航": "○ 暂无价格",
+           "巡航系统 - 自适应巡航": "○ 2500元", "巡航系统 - 车道居中": "待查",
+           "座椅功能 - 通风": "● 通风", "座椅功能 - 按摩": "○ 2000元 按摩"}
+    assert equipment_groups(row)["座椅功能"] == [["通风"], ["按摩"]]
+    tags = ["aws-raw-20261211T000000Z", "aws-raw-20261212T000000Z"]
+    for tag in tags:
+        source = tmp_path / "source.json"
+        source.write_text(json.dumps([row]), encoding="utf8")
+        pack(tmp_path / tag, tag, "a" * 40, {"dongchedi": source})
+        update(data, tmp_path / tag, tag)
+        row["巡航系统 - 自适应巡航"] = "●"
+    snapshot = build([tmp_path / tags[0]])
+    indexes = snapshot["records"][key][tags[0]]
+    assert ("巡航系统", ("定速巡航",), ("全速自适应巡航", "自适应巡航")) in [
+        snapshot["patterns"][i] for i in indexes]
+    update(data, tmp_path / tags[0], tags[0])
+    assert data[key]["equipment"]["巡航系统"] == [tags[1], ["定速巡航", "自适应巡航"], ["全速自适应巡航"]]
+
+
 def test_market_history_requires_manifest_binding(tmp_path):
     target = tmp_path / ASSET
     target.parent.mkdir()
