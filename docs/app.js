@@ -4164,23 +4164,55 @@ const CarsCore = (() => {
     return city.optional || road.optional || navigation.optional ? "○" : "●";
   }
 
-  function conditionMatches(row, condition) {
-    if (condition.type === "pagesChoice") {
-      var choices = state.featureFilters[condition.id];
-      if (!Array.isArray(choices) || !choices.length) { return true; }
-      var classifier = condition.id === "drive_mode" ? driveClassOf : energyClassOf;
-      var matchedClasses = splitDisplaySegments(row[condition.field]).flatMap(function (part) {
-        return stripSourceSegmentPrefix(part).split(/[/／]/).map(function (value) {
-          return classifier(value) || "other";
-        });
+  var ALL_REPORT_RANGES = new Set([
+    "vehicle_length", "vehicle_height", "curb_weight", "turning_radius", "drag_coefficient"
+  ]);
+
+  function filterByConditions(rows, conditions) {
+    var rules = conditions.filter(function (condition) {
+      var id = condition.id;
+      if (condition.type === "range") {
+        var filter = state.rangeFilters[id];
+        return filter && ((filter.min !== "" && filter.min != null) || (filter.max !== "" && filter.max != null));
+      }
+      if (condition.type === "pagesChoice") {
+        return Array.isArray(state.featureFilters[id]) && hasActiveFeatureFilter(id);
+      }
+      return isFeatureCondition(condition) && hasActiveFeatureFilter(id);
+    }).map(condition => [condition.id, condition]);
+    if (!rules.length) { return rows; }
+
+    var checks = {
+      isCondition: (_, id, condition) => condition.type === "pagesChoice" ||
+        (condition.type === "range" && condition.field !== "官方指导价" &&
+          (ALL_REPORT_RANGES.has(id) || condition.allowMissing)),
+      valuesOf: conditionValues,
+      // An empty numeric report may be allowed. A malformed one returns null and must fail.
+      allowMissing: (_, id, condition, values) => condition.type === "range" && condition.allowMissing && values !== null,
+      matches: matchesConditionValue
+    };
+    return rows.filter(row => CarsCore.assessConditions(row, rules, checks) !== null);
+  }
+
+  function conditionValues(row, id, condition) {
+    if (condition.type === "range") { return numericObservations(condition.field, row[condition.field]); }
+    var classifier = id === "drive_mode" ? driveClassOf : energyClassOf;
+    return splitDisplaySegments(row[condition.field]).flatMap(function (part) {
+      return stripSourceSegmentPrefix(part).split(/[/／]/).map(function (value) {
+        return classifier(value) || "other";
       });
-      return matchedClasses.length > 0 && matchedClasses.every(function (value) { return choices.indexOf(value) !== -1; });
+    });
+  }
+
+  function matchesConditionValue(row, id, condition, values) {
+    if (condition.type === "pagesChoice") {
+      return CarsCore.matchesAllChoices(state.featureFilters[id], values);
     }
     if (condition.type === "range") {
-      var filter = state.rangeFilters[condition.id] || {};
+      var filter = state.rangeFilters[id];
+      if (values) { return withinNumericBounds(values, filter); }
       var hasMin = filter.min !== "" && filter.min != null;
       var hasMax = filter.max !== "" && filter.max != null;
-      if (!hasMin && !hasMax) { return true; }
       if (condition.field === "官方指导价") {
         // A conflicting cheaper observation cannot mask another observation above the budget.
         var prices = splitDisplaySegments(row[condition.field]).map(priceSegment);
@@ -4188,14 +4220,6 @@ const CarsCore = (() => {
           if (value === null || !(Number(value) > 0)) { return false; }
           return (!hasMin || Number(value) >= Number(filter.min)) && (!hasMax || Number(value) <= Number(filter.max));
         });
-      }
-      if (condition.id === "vehicle_length" || condition.id === "vehicle_height" || condition.id === "curb_weight" || condition.id === "turning_radius" || condition.id === "drag_coefficient" || condition.allowMissing) {
-        var obs = numericObservations(condition.field, row[condition.field]);
-        if (obs === null) { return false; }
-        if (!obs.length) {
-          return Boolean(condition.allowMissing);
-        }
-        return withinNumericBounds(obs, filter);
       }
       var audit = row[AUDIT] && row[AUDIT].notes.get(condition.field);
       if (flagged(audit) && !CYCLE_MEASUREMENT_COLUMNS.has(condition.field)) {
@@ -4206,19 +4230,12 @@ const CarsCore = (() => {
       if (rowValue == null) {
         return false;
       }
-      if (filter.min !== "" && filter.min != null && rowValue < Number(filter.min)) {
-        return false;
-      }
-      if (filter.max !== "" && filter.max != null && rowValue > Number(filter.max)) {
-        return false;
-      }
+      if (hasMin && rowValue < Number(filter.min)) { return false; }
+      if (hasMax && rowValue > Number(filter.max)) { return false; }
       return true;
     }
 
     if (isFeatureCondition(condition)) {
-      if (!state.featureFilters[condition.id]) {
-        return true;
-      }
       if (condition.id === "rain_sensor_wiper") {
         if (typeof row[RAIN_WIPER_MATCH] === "boolean") { return row[RAIN_WIPER_MATCH]; }
         var wipers = [];
@@ -4890,16 +4907,7 @@ const CarsCore = (() => {
       });
     }
 
-    (state.config.conditions || []).forEach(function (condition) {
-      var activeRange = state.rangeFilters[condition.id];
-      if (condition.type === "range" && !activeRange) {
-        return;
-      }
-      if ((isFeatureCondition(condition) || condition.type === "pagesChoice") && !hasActiveFeatureFilter(condition.id)) {
-        return;
-      }
-      rows = rows.filter(function (row) { return conditionMatches(row, condition); });
-    });
+    rows = filterByConditions(rows, state.config.conditions || []);
 
     var activeColumnFilterKeys = Object.keys(state.columnFilters).filter(function (column) {
       return isActiveColumnFilter(state.columnFilters[column]);

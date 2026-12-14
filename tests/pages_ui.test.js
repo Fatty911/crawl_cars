@@ -422,7 +422,7 @@ function loadAppForTest(Clock = Date) {
       applySnapshot: applySnapshot,
       getFilteredRows: getFilteredRows,
       keepListingMonth, beijingMonth, refreshListingMonth, shortRangeBev,
-      conditionMatches: conditionMatches,
+      conditionMatches: (row, condition) => filterByConditions([row], [condition]).length === 1,
       defaultRangeFilters: DEFAULT_RANGE_FILTERS,
       normalizeRowColumns: normalizeRowColumns,
       isEquipmentColumn: isEquipmentColumn,
@@ -953,6 +953,35 @@ test("core energy, dimensions and rear-wheel steering have the requested default
   assert.ok(hooks.conditionMatches({ "主动后轮转向": "●" }, conditions.rear_wheel_steering));
   assert.equal(hooks.conditionMatches({ "后轮转向": "选装" }, conditions.rear_wheel_steering), true);
   assert.equal(hooks.conditionMatches({ "四轮驱动": "●" }, conditions.rear_wheel_steering), false);
+});
+
+test("an allowed range gap still requires all reported classes to be selected and later equipment to match", () => {
+  const { hooks } = loadAppForTest();
+  const { state } = hooks;
+  state.saleScope = "all";
+  state.config = { conditions: [
+    { id: "turning_radius", type: "range", field: "半径(m)", allowMissing: true },
+    { id: "drive_mode", type: "pagesChoice", field: "驱动方式" },
+    { id: "rear_wheel_steering", type: "pagesEquipment", fields: ["后轮转向"] }
+  ] };
+  state.rangeFilters = { turning_radius: { max: "5.5" } };
+  state.featureFilters = { drive_mode: ["awd"], rear_wheel_steering: true };
+  const sample = (drive, radius = "-", steering = "●") =>
+    ({ "驱动方式": drive, "半径(m)": radius, "后轮转向": steering });
+  state.rows = [
+    sample("易车:四驱|前置四驱"),
+    sample("四驱／前驱"),
+    sample("前驱|四驱"),
+    sample(""),
+    sample("四驱", "待核实"),
+    sample("四驱", "-", "不支持")
+  ];
+  const drives = () => Array.from(hooks.getFilteredRows(), item => item["驱动方式"]);
+  assert.deepEqual(drives(), ["易车:四驱|前置四驱"]);
+  state.featureFilters.drive_mode = ["awd", "fwd"];
+  assert.deepEqual(drives(), ["易车:四驱|前置四驱", "四驱／前驱", "前驱|四驱"]);
+  state.featureFilters.drive_mode = [];
+  assert.deepEqual(drives(), ["易车:四驱|前置四驱", "四驱／前驱", "前驱|四驱", ""]);
 });
 
 test("numeric SKU columns and field filters use inclusive bounds and preserve old equality", () => {
