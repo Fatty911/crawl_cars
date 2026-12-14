@@ -1075,6 +1075,31 @@ test("card sort by price orders series groups", () => {
   assert.equal(groups[0].rows[0]["数据来源"].includes("汽车之家"), true);
 });
 
+test("series grouping preserves input order and uses the first best price for tie-breaking", () => {
+  const { hooks } = loadAppForTest();
+  const rows = [
+    { 车系: "B", 车型名称: "M9", 官方指导价: "-" },
+    { 车系: "A", 车型名称: "M2", 官方指导价: "12万" },
+    { 车系: "B", 车型名称: "M3", 官方指导价: "120000元|18万" },
+    { 车系: "B", 车型名称: "M1", 官方指导价: "12万" }
+  ];
+  const price = { field: "官方指导价", dir: "desc" };
+  const model = { field: "车型名称", dir: "asc" };
+  hooks.state.sortLevels = [model, price];
+  const unranked = hooks.groupRowsBySeries(rows);
+  assert.deepEqual(Array.from(unranked, group => group.name), ["B", "A"]);
+  assert.equal(unranked[0].representative, rows[0]);
+  assert.equal(unranked[0].price, null);
+
+  hooks.state.sortLevels = [price, model];
+  const ranked = hooks.groupRowsBySeries(rows);
+  assert.deepEqual(Array.from(ranked, group => group.name), ["A", "B"]);
+  assert.equal(ranked[1].price, 12);
+  assert.equal(ranked[1].representative, rows[2]);
+  assert.equal(ranked[1].order, 0);
+  assert.deepEqual(Array.from(ranked[1].rows), [rows[0], rows[2], rows[3]]);
+});
+
 test("missing prices tie on both models and series so the next sort level decides", () => {
   const { hooks } = loadAppForTest();
   const sample = (series, name, price) => ({ ...row("示例", 2026, name), 车系: series, 官方指导价: price });

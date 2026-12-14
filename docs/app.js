@@ -4471,7 +4471,6 @@ const CarsCore = (() => {
   }
 
   var compareRowPrices = CarsCore.compareByValue((row, level) => validPrice(row, level.field), comparePresentValues);
-  var compareSeriesPrices = CarsCore.compareByValue(group => group.price, comparePresentValues);
   var compareCardRows = CarsCore.compareByValue(cardSortValue, comparePresentValues);
 
   function compareRowsByLevel(a, b, level) {
@@ -4556,50 +4555,10 @@ const CarsCore = (() => {
   }
 
   function groupRowsBySeries(rows) {
-    var groups = [];
-    var groupMap = new Map();
-    rows.forEach(function (row) {
-      var identity = seriesIdentity(row);
-      var group = groupMap.get(identity.key);
-      if (!group) {
-        group = {
-          key: identity.key,
-          name: identity.name,
-          rows: [],
-          representative: row,
-          price: null,
-          order: groups.length
-        };
-        groupMap.set(identity.key, group);
-        groups.push(group);
-      }
-      group.rows.push(row);
-    });
-
     var levels = activeSortLevels();
     var priceLevel = levels.length && isPriceField(levels[0].field) ? levels[0] : null;
-    if (!priceLevel) {
-      return groups;
-    }
 
-    groups.forEach(function (group) {
-      group.rows.forEach(function (row) {
-        var price = validPrice(row, priceLevel.field);
-        if (price === null) {
-          return;
-        }
-        var better = group.price === null ||
-          (priceLevel.dir === "desc" ? price > group.price : price < group.price);
-        if (better) {
-          group.price = price;
-          group.representative = row;
-        }
-      });
-    });
-
-    return groups.sort(function (a, b) {
-      var byPrice = compareSeriesPrices(a, b, priceLevel);
-      if (byPrice) { return byPrice; }
+    function breakTies(a, b) {
       for (var i = 1; i < levels.length; i += 1) {
         var result = compareRowsByLevel(a.representative, b.representative, levels[i]);
         if (result !== 0) {
@@ -4608,7 +4567,16 @@ const CarsCore = (() => {
       }
       var nameResult = a.name.localeCompare(b.name, "zh-Hans", { numeric: true });
       return nameResult || a.key.localeCompare(b.key, "zh-Hans", { numeric: true }) || a.order - b.order;
-    });
+    }
+
+    var groups = CarsCore.groupRows(rows, seriesIdentity, priceLevel ? {
+      valuesOf: row => [validPrice(row, priceLevel.field)],
+      compare: (a, b) => comparePresentValues(a, b, priceLevel),
+      breakTies
+    } : {});
+    return groups.map(({ key, name, rows, representative, rank, order }) => ({
+      key, name, rows, representative, price: rank, order
+    }));
   }
 
   function currentSeriesViewSignature() {
