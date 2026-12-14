@@ -1743,7 +1743,7 @@ const CarsCore = (() => {
       return v.replace(/\s+/g, "").replace(/(永磁|交流|感应)\/(同步|异步)/g, "$1$2").replace(/\/(?=后)/g, "");
     }
     if (/^(?:手机无线充电|安全带未系提醒|多层隔音玻璃|无钥匙进入|车窗一键升降)$/.test(column)) {
-      return v.replace(/^第一排$/, "前排").replace(/^主驾驶位$/, "驾驶位");
+      return v.replace(/^第一排$/, "前排").replace(/^(?:主驾驶位|主驾)$/, "驾驶位");
     }
     if (column === "变速箱类型") {
       return v.replace(/^(手自一体|干式双离合|湿式双离合|电子无级变速|无级变速)(?:变速箱|箱)?\((E-CVT|AT|CVT|DCT)\)$/i,"$1($2)");
@@ -1802,9 +1802,10 @@ const CarsCore = (() => {
         return match && (keys.includes(match[1]) || keys.includes(match[2]));
       }) || "";
     }
-    if (column === "安全带未系提醒" && keys.includes("●")) {
-      return keys.find(k => /^(前排|全车|主驾驶位|主驾)$/.test(k)) || "";
+    if (["安全带未系提醒", "手机无线充电", "无钥匙进入"].includes(column) && keys.includes("●")) {
+      return keys.find(k => /^(前排|全车|主驾驶位|主驾|驾驶位)$/.test(k)) || "";
     }
+    if (column === "电机类型" && keys.includes("永磁") && keys.includes("永磁同步")) { return "永磁同步"; }
     if (column === "电池类型" && keys.includes("锂离子电池")) {
       return keys.find(k => /^(磷酸铁锂|三元锂|磷酸锰铁锂)电池$/.test(k)) || "";
     }
@@ -1835,6 +1836,9 @@ const CarsCore = (() => {
 
   function factKey(column, value) {
     var v = String(value).normalize("NFKC").trim();
+    if (/^(?:●|标配|有|支持|是|标准配置)$/.test(v)) { return "●"; }
+    if (/^(?:选装|选配|○)(?:\s*(?:选配|暂无价格|[\d.]+元))?$/.test(v)) { return "○"; }
+    if (/^(?:无|不支持|未配备|没有|否|×)$/.test(v)) { return "×"; }
     var canonical = marketFact(column, v);
     if (canonical !== null) { return canonical; }
     if (/质保|保修/.test(column)) {
@@ -1853,9 +1857,6 @@ const CarsCore = (() => {
     if (column === "扬声器数量") { v = v.replace(/(个|喇叭)$/, ""); }
     if (column === "电机类型") { return v.replace(/\s+/g, "").replace(/(永磁|交流|感应)\/(同步|异步)/g, "$1$2"); }
     if (column === "供油方式" && v === "直喷") { return "缸内直喷"; }
-    if (/^(?:●|标配|有|支持|是|标准配置)$/.test(v)) { return "●"; }
-    if (/^(?:选装|选配|○)(?:\s*(?:选配|暂无价格|[\d.]+元))?$/.test(v)) { return "○"; }
-    if (/^(?:无|不支持|未配备|没有|否|×)$/.test(v)) { return "×"; }
     var scalar = /^([+-]?\d+(?:\.\d+)?)\s*([a-zA-Z%万米元]*)$/.exec(v);
     if (scalar) {
       var unit = scalar[2].toLowerCase().replace(/^米$/, "m");

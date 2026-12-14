@@ -6103,14 +6103,15 @@ test("source keys coalesce without granting NFC-only cars a Bluetooth capability
 
 test("source evidence distinguishes a generic description, equivalent unit and actual disagreement", () => {
   const {hooks:h}=catalogueApp();
-  const first={...row("汽车之家",2026,"同款"),"发动机型号":"SQRE4T15C","后制动器类型":"实心盘式","燃油标号":"92号","最高车速(km/h)":"190"};
-  const second={...first,"数据来源":"懂车帝","发动机型号":"1.5T 156马力 L4","后制动器类型":"盘式","燃油标号":"92#","最高车速(km/h)":"210"};
+  const first={...row("汽车之家",2026,"同款"),"安全带未系提醒":"标配","手机无线充电":"标配","发动机型号":"SQRE4T15C","后制动器类型":"实心盘式","燃油标号":"92号","最高车速(km/h)":"190"};
+  const second={...first,"数据来源":"懂车帝","安全带未系提醒":"第一排","手机无线充电":"前排","发动机型号":"1.5T 156马力 L4","后制动器类型":"盘式","燃油标号":"92#","最高车速(km/h)":"210"};
   h.initializeRows([first,second]);
   const out=h.state.rows[0];
   assert.equal(out.发动机型号,"SQRE4T15C");
   assert.match(out.发动机,/156马力/);
   assert.equal(out.后制动器类型,"实心盘式");
-  for(const name of ["发动机型号","后制动器类型","燃油标号"])assert.ok(!h.flagged(h.fieldNotes(out).get(name)),name);
+  assert.equal(out.手机无线充电,"前排");
+  for(const name of ["发动机型号","后制动器类型","燃油标号","手机无线充电","安全带未系提醒"])assert.ok(!h.flagged(h.fieldNotes(out).get(name)),name);
   assert.equal(h.fieldNotes(out).get("最高车速(km/h)").status,"冲突");
 });
 
