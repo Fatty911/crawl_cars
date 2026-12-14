@@ -47,6 +47,43 @@ def include_entity(data, manifests, path, observed):
                 groups[name] = [tag, *items]
 
 
+
+def autohome_compute(data):
+    """Keep the two independently marked hardware rows, keyed by native trim."""
+    import re
+
+    result = json.loads(data)["result"]
+    series = result["bread"]["seriesname"]
+    labels = {t["titleid"]: t["itemname"] for group in result["titlelist"] for t in group["items"]
+              if t["itemname"] in ("辅助驾驶芯片", "芯片总算力")}
+    records = {}
+    for car in result["datalist"]:
+        native = str(car["specid"])
+        year = re.match(r"^(20\d\d)款", car["specname"])
+        if not year or not re.fullmatch(r"[1-9]\d{0,11}", native):
+            continue
+        parts = {}
+        for field in car["paramconflist"]:
+            key = labels.get(field.get("titleid"))
+            if not key:
+                continue
+            values = []
+            for choice in field.get("sublist") or []:
+                mark, term = choice.get("value"), str(choice.get("name") or "").strip()
+                if mark not in ("●", "○") or not term or len(term) > 72 or "|" in term:
+                    continue
+                if key == "芯片总算力" and not re.fullmatch(r"\d+(?:\.\d+)?\s*TOPS", term, re.I):
+                    continue
+                values.append(mark + " " + term)
+            parts[key] = "|".join(values)
+        tops = parts.get("芯片总算力", "")
+        if "●" in tops and "○" in tops:
+            if native in records:
+                raise ValueError("duplicate native trim")
+            records[native] = {"series": series, "year": year[1], "price": car["minprice"],
+                               "name": car["specname"], "chip": parts.get("辅助驾驶芯片", ""), "tops": tops}
+    return records
+
 def build(bundles, entity=None, observed=None):
     data = {}
     manifests = {}

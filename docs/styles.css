@@ -464,6 +464,12 @@ td.col-multiline-cell {
   line-height: 1.2;
 }
 
+.sort-button[data-column="辅助驾驶芯片算力(TOPS)"] .col-header-text {
+  white-space: pre;
+  font-size: 13px;
+  word-break: normal;
+  overflow-wrap: normal;
+}
 .table-filter-range { display: flex; gap: 4px; }
 .table-filter-range > input { min-width: 0; flex: 1 1 50%; }
 .center-choice-options { display: flex; flex-wrap: wrap; gap: 4px 10px; }
@@ -1427,6 +1433,7 @@ td.col-multiline-cell {
 .column-major-group { border-bottom: 1px solid #e1e9ed; padding-bottom: 10px; }
 .column-major-group > h3 { font-size: 14px; color: #243d4a; margin: 12px 0 6px; }
 .column-minor-group > summary { color: #526875; font-size: 12px; cursor: pointer; padding: 6px 0; }
+.charging-group > summary { cursor: pointer; color: var(--accent-strong); font-size: 12px; padding: 6px 0 4px 10px; }
 .column-minor-group label { padding-left: 10px; }
 .column-minor-group label.column-sub-item { padding-left: 24px; color: #415966; }
 .column-minor-group label.column-sub-item-deep { padding-left: 38px; color: #526875; }

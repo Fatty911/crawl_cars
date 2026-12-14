@@ -81,6 +81,23 @@ jobs:
           cp site/oem-verified.json .oem-state/previous.json
           cmp release-files/manifest.json site/data/manifest.json
 
+      - name: 沿用独立核验的厂家配置表
+        uses: actions/cache@main
+        with:
+          path: .oem-state/trims.json
+          key: oem-trim-tables-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: oem-trim-tables-v1-
+
+      - name: 核验公开配置表，保留原始制品和已核对快照
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          python -m pip install "playwright==1.66.0"
+          python deploy/oem/trim_tables.py .oem-state/next-trims.json --previous .oem-state/trims.json
+          cp .oem-state/next-trims.json .oem-state/trims.json
+          python scripts/overlay_pages_frontend.py --site site --manifest release-files/manifest.json
+          cmp release-files/manifest.json site/data/manifest.json
+
       - name: 验证渲染数据（解析前端JS逻辑）
         run: |
           test -s site/data/latest.json

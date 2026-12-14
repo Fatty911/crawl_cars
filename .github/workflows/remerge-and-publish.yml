@@ -202,6 +202,13 @@ jobs:
             --candidate "out/merged_${DATE}.json" --strict-identities \
             --source-identity-evidence config/source_identity_evidence.json
 
+      - name: 沿用独立核验的厂家配置表
+        uses: actions/cache/restore@main
+        with:
+          path: .oem-state/trims.json
+          key: oem-trim-tables-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: oem-trim-tables-v1-
+
       - name: 组装发布站点
         env:
           DATE: ${{ steps.remerge.outputs.date }}

@@ -523,3 +523,25 @@ def test_partial_aws_replaces_legacy_polluted_scalar_sensor_counts_with_clean_si
     assert preserved_out[0]["扬声器数量"] == "8"
 
 
+
+
+def test_series_move_keeps_published_identity_only_with_exact_trim_and_spec_evidence():
+    base = {"品牌": "捷途", "车系": "捷途自由者7 PLUS", "车系ID": "8613", "车款ID": "77964",
+            "车型名称": "捷途自由者7 PLUS 2026款 2.0TD XWD穿越", "年款": "2026",
+            "上市时间": "2026-06-26", "长x宽x高(mm)": "4796*1967*1840", "轴距(mm)": "2810",
+            "能源类型": "汽油", "座位数(个)": "5", "官方指导价": "14.49万",
+            "数据来源": "汽车之家+懂车帝、汽车之家+懂车帝(车系级)"}
+    fresh = {**base, "车系": "捷途自由者", "车系ID": "7828", "车款ID_汽车之家": "77964",
+             "车型名称": "捷途自由者 2026款 自由者7 PLUS 2.0TD XWD穿越", "数据来源": "仅汽车之家"}
+    projected = PB._reparented_trim(base, fresh, "77964")
+    for key in ("车系","车系ID","车型名称"):
+        assert projected[key] == base[key]
+    result, stats = PB.preserve_partial_rows([base], [fresh])
+    assert stats["candidate_added"] == 0
+    assert PB.identity_key(result[0]) == PB.identity_key(base)
+    for change in ({"车型名称": "捷途自由者 2026款 自由者7 PLUS 2.0TD XWD征服"},
+                   {"车款ID_汽车之家": "91722"}, {"品牌": "另一品牌"}, {"上市时间": "2026-06-24"},
+                   {"官方指导价": "15.99万"}, {"车系": "自由者7"}, {"轴距(mm)": "2760"},
+                   {"能源类型": "增程式"}, {"易车车型ID": "77964"}, {"座位数(个)": "7"}):
+        assert PB._reparented_trim(base, {**fresh, **change}, "77964") is None
+    assert fresh["车系ID"] == "7828"

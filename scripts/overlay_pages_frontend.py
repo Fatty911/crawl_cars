@@ -90,6 +90,15 @@ def overlay_frontend(site: Path, manifest_path: Path | None = None, repo: Path =
         shutil.copyfile(filter_config, target_config)
     if FRONTEND_FILTER_CONFIG not in protected:
         shutil.copyfile(filter_config, runtime_config)
+    # Keep the optional daily manufacturer's feed independent of the pinned seed.
+    tables = repo / ".oem-state/trims.json"
+    live = site / "oem-trims-live.json"
+    if ("oem-trims-live.json" not in protected and not live.is_symlink()
+            and not tables.is_symlink() and tables.is_file() and tables.stat().st_size <= 2_000_000):
+        raw = tables.read_bytes()
+        obj = json.loads(raw)
+        if obj.get("version") == 1 and isinstance(obj.get("documents"), list):
+            live.write_bytes(raw)
     if "index.html" not in protected:
         timestamp = frontend_updated.strip() or resolve_frontend_updated_at(repo)
         stamp_frontend_updated(site / "index.html", timestamp)
