@@ -557,6 +557,39 @@ def _can_reuse_published_autohome_name(base: dict, fresh: dict) -> bool:
     return True
 
 
+def _reparented_trim(base: dict, fresh: dict, native: str) -> dict | None:
+    """An exact subseries name moved from before the model year into the trim.
+
+    Keep the published identity, and only accept additional evidence for a
+    unique AutoHome spec with matching date, dimensions, price and variant.
+    """
+    old, new = (str(row.get("车系") or "").strip() for row in (base, fresh))
+    year = row_year(base)
+    if (not native or not year or not new or not old.startswith(new) or old == new
+            or not base.get("车系ID") or not fresh.get("车系ID") or base["车系ID"] == fresh["车系ID"]
+            or str(base.get("车款ID") or "") != native or str(fresh.get("车款ID_汽车之家") or "") != native
+            or str(base.get("车款ID_汽车之家") or native) != native
+            or set(atomic_source_names(fresh.get("数据来源"))) != {"汽车之家"}
+            or set(atomic_source_names(base.get("数据来源"))) not in ({"汽车之家"}, {"汽车之家", "懂车帝"})
+            or any(not missing_value(r.get(k)) for r in (base, fresh) for k in ("易车车型ID", "车款ID_易车"))
+            or any(missing_value(base.get(k)) or base[k] != fresh.get(k)
+                   for k in ("上市时间", "长x宽x高(mm)", "轴距(mm)", "能源类型", "座位数(个)"))):
+        return None
+    prefix, _, trim = str(base.get("车型名称") or "").partition(f" {year}款 ")
+    new_prefix, _, moved = str(fresh.get("车型名称") or "").partition(f" {year}款 ")
+    suffix = old[len(new):]
+    if prefix != old or new_prefix != new or not trim or not suffix.strip():
+        return None
+    # The source may repeat the model stem without its brand after the year.
+    if not moved.endswith(" " + trim):
+        return None
+    moved_prefix = moved[:-(len(trim) + 1)]
+    if not moved_prefix.endswith(suffix) or not new.endswith(moved_prefix[:-len(suffix)]):
+        return None
+    projected = {**fresh, **{key: base[key] for key in ("车系", "车系ID", "车型名称")}}
+    return projected if _can_reuse_published_autohome_name(base, projected) else None
+
+
 def _dongchedi_id(row):
     ids = {str(row.get(key) or "").strip() for key in ("车款ID_懂车帝", "懂车帝车型ID")} - {"", "-"}
     if len(ids) != 1:
@@ -601,11 +634,11 @@ def preserve_partial_rows(
     # edited upstream without changing SKU identity or specs, preserving published keys.
     native_baseline: dict[str, list[dict]] = {}
     dongchedi_baseline: dict[str, list[dict]] = {}
-    legacy_p7: dict[str, list[tuple[int, dict]]] = {}
+    legacy_by_id: dict[str, list[tuple[int, dict]]] = {}
     for index, row in enumerate(baseline_rows):
         native = str(row.get("车款ID") or "").strip()
         if native:
-            legacy_p7.setdefault(native, []).append((index, row))
+            legacy_by_id.setdefault(native, []).append((index, row))
     verified_legacy_ids = {}
     for base in baseline_rows:
         dcd = _dongchedi_id(base)
@@ -631,6 +664,14 @@ def preserve_partial_rows(
                          and str(peers[0].get("车款ID")) == native))):
             fresh = _published_observation(peers[0], fresh)
         fields = ("车系", "车型名称")
+        saved = legacy_by_id.get(native, [])
+        if native and native_counts[native] == 1 and len(saved) == 1:
+            index, base = saved[0]
+            projected = _reparented_trim(base, fresh, native)
+            if projected:
+                verified_legacy_ids[index] = native
+                normalized.append(projected)
+                continue
         if len(matches) == 1 and native_counts[native] == 1 and set(atomic_source_names(fresh.get("数据来源"))) == {"汽车之家"}:
             base = matches[0]
             if base.get("车系ID") != fresh.get("车系ID"):
@@ -640,7 +681,7 @@ def preserve_partial_rows(
             if old != new and all(old) and all(new) and _can_reuse_published_autohome_name(base, fresh):
                 fresh = {**fresh, **dict(zip(fields, old))}
         elif not matches and native and native_counts[native] == 1 and set(atomic_source_names(fresh.get("数据来源"))) == {"汽车之家"}:
-            legacy_exact = legacy_p7.get(native, [])
+            legacy_exact = legacy_by_id.get(native, [])
             if len(legacy_exact) == 1:
                 base = legacy_exact[0][1]
                 old = [str(base.get(key) or "").strip() for key in fields]
@@ -656,7 +697,7 @@ def preserve_partial_rows(
                     fresh = {**fresh, **dict(zip(fields, old))}
         # Autohome moved the new-generation P7 trims from the shared legacy
         # series key to its own series. Match the original trim and keep its key.
-        legacy = legacy_p7.get(native, [])
+        legacy = legacy_by_id.get(native, [])
         if len(legacy) == 1 and native_counts[native] == 1 and not fresh.get("懂车帝车型ID"):
             index, base = legacy[0]
             fresh_price = _price_norm(fresh.get("官方指导价"))

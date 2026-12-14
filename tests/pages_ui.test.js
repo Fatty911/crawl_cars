@@ -2536,7 +2536,8 @@ test("all table headers, column chooser and field filters share category/section
   const cells=elements.get("tableBody").children[0].children;
   tableCols.forEach((column, i) => {
     const summary = descendants(cells[i]).find((node) => node.tagName === "SUMMARY");
-    assert.equal((summary || cells[i]).textContent, String(hooks.state.rows[0][column] == null ? "-" : hooks.state.rows[0][column]));
+    assert.equal((summary || cells[i]).textContent, column === "车型名称" ? "测试品牌 测试车系 2026款 分类验证" :
+      String(hooks.state.rows[0][column] == null ? "-" : hooks.state.rows[0][column]));
   });
   assert.equal(hooks.columnPath("某陌生配置列").major,"未分类/待确认");
   assert.match(hooks.columnPath("580km尊贵型").minor,/疑似属性值/);
@@ -5132,7 +5133,7 @@ test("normalizes VTOL discharge, L2 levels, TOPS compute + 2-line header, turnin
   assert.equal(hooks.state.rows[3]["行李舱电源接口"], "●");
 
   const widthMap = hooks.computeTableColumnWidthMap(["车型名称", "辅助驾驶芯片算力(TOPS)"], hooks.state.rows);
-  assert.ok(widthMap["辅助驾驶芯片算力(TOPS)"] <= 96, `TOPS width=${widthMap["辅助驾驶芯片算力(TOPS)"]}`);
+  assert.ok(widthMap["辅助驾驶芯片算力(TOPS)"] >= 112 && widthMap["辅助驾驶芯片算力(TOPS)"] <= 120, `TOPS width=${widthMap["辅助驾驶芯片算力(TOPS)"]}`);
 
   hooks.state.visibleColumns = new Set(["车型名称", "辅助驾驶芯片算力(TOPS)"]);
   hooks.renderTableHead();
@@ -6004,7 +6005,7 @@ test("verified subitem statuses vary by exact SKU and newer batches supersede ea
   const [a,b,c]=h.state.rows;
   assert.equal(display(a),"● 定速巡航\n○ 自适应巡航\n○ 全速自适应巡航");
   assert.equal(display(b),"● 自适应巡航\n● 定速巡航\n● 全速自适应巡航");
-  assert.equal(display(c),raw,"no transfer by model name or position");
+  assert.equal(display(c),raw.split("|").join("\n"),"no transfer by model name or position");
   assert.equal(display(a,"驾驶辅助影像"),"倒车影像\n○ 360度全景影像");
   assert.equal(display(a,"前排座椅功能"),"● 加热\n○ 通风");
   assert.equal(inputs[0][field],raw);
@@ -6033,5 +6034,147 @@ test("public Model 3 and P7 retain the actual standard subitems, not positional 
     for(const name of ["巡航系统","驾驶辅助影像"]){
       assert.equal(h.formatTableCellDisplayText(name,r[name],r),r[name].split("|").map(v=>"● "+v).join("\n"));
     }
+  }
+});
+
+function catalogueApp() {
+  const app=loadAppForTest();
+  app.hooks.state.config=JSON.parse(fs.readFileSync(path.join(__dirname,"../config/filter_conditions.json"),"utf8"));
+  return app;
+}
+
+test("battery charging is an expandable heading, never a placeholder column or a lost filter", () => {
+  const {hooks:h,elements}=catalogueApp();
+  h.initializeRows([{...row("仅懂车帝",2026,"甲"),电池充电:"充电时间|快充接口","快充时间[min]":"15",
+    "快充电量(%)":"10-80|80",快充接口位置:"车左后侧",电池温度管理:"●",电池冷却方式:"液冷",电池预加热:"●"}]);
+  const r=h.state.rows[0];
+  assert.ok(!h.state.columns.includes("电池充电"));
+  assert.equal(r["快充电量(%)"],"10-80");
+  assert.equal(h.fieldNotes(r).get("快充电量(%)").facts.length,2);
+  assert.equal(h.flagged(h.fieldNotes(r).get("快充电量(%)")),false);
+  assert.equal(h.formatTableCellDisplayText("电池温度管理",r.电池温度管理,r),"● 液态冷却\n● 电池预加热");
+  assert.equal(h.formatTableCellDisplayText("电池温度管理","●"),"● 方式未注明");
+  h.state.columnSearch="电池充电"; h.renderColumnList();
+  const section=descendants(elements.get("columnList")).find(n=>n.className==="charging-group");
+  assert.ok(section?.open);
+  const names=descendants(section).filter(n=>n.tagName==="INPUT").map(n=>n.dataset.column);
+  for(const name of ["快充时间[min]","快充电量(%)","快充接口位置"]) assert.ok(names.includes(name),name);
+  assert.ok(!names.includes("电池充电"));
+  h.initializeRows([{...row("易车",2026,"乙"),电池充电:"外接直流供电","快充电量(%)":"汽车之家:10%-80%|易车:30-80"}]);
+  const second=h.state.rows[0];
+  assert.equal(second.充电说明,"外接直流供电");
+  assert.equal(h.fieldNotes(second).get("快充电量(%)").status,"冲突");
+  assert.equal(h.formatTableCellDisplayText("快充电量(%)","80"),"80%（未注明起点）");
+});
+
+test("full SKU names, no-quote rendering, list line breaks and optional cost markers", () => {
+  const {hooks:h}=catalogueApp(), fields=["车型名称","品牌","车系","年款"];
+  const tesla={...row("懂车帝",2027,"后轮驱动版"),品牌:"特斯拉",车系:"Model 3"};
+  const nio={...row("易车",2026,"2026款 740km 自然奇境版 100kWh"),品牌:"蔚来",车系:"蔚来ET5"};
+  assert.equal(h.formatTableModelDisplayName(tesla,fields),"特斯拉 Model 3 2027款 后轮驱动版");
+  assert.equal(h.formatTableModelDisplayName(nio,fields),"蔚来ET5 2026款 740km 自然奇境版 100kWh");
+  const display=h.formatTableCellDisplayText;
+  for(const v of [undefined, "-", "暂无报价"])assert.equal(display("经销商参考价",v,{}),"暂无报价");
+  assert.equal(display("电芯品牌","宁德时代 / 宁德时代(江苏时代) / 中创新航 / 卫蓝科技"),
+    "宁德时代\n宁德时代(江苏时代)\n中创新航\n卫蓝科技");
+  assert.equal(display("电池特有技术","底部「防弹涂层」、CTB一体化电池技术"),"底部「防弹涂层」\nCTB一体化电池技术");
+  assert.equal(display("驾驶辅助影像","360度全景影像 / 车侧盲区影像"),"360度全景影像\n车侧盲区影像");
+  assert.equal(display("蓝牙/数字钥匙","手机蓝牙钥匙 / NFC/RFID钥匙 / 智能手表/手环钥匙"),
+    "手机蓝牙钥匙\nNFC/RFID钥匙\n智能手表/手环钥匙");
+  for(const field of ["道路交通标识识别","自动泊车","遥控移动车辆","车辆召唤功能"]) {
+    assert.equal(display(field,"○ 暂无价格"),"○");
+    assert.equal(display(field,"○ 2500元"),"○ 2500元");
+  }
+});
+
+test("source keys coalesce without granting NFC-only cars a Bluetooth capability", () => {
+  const {hooks:h}=catalogueApp();
+  h.initializeRows([{...row("懂车帝",2026,"甲"),"蓝牙/数字钥匙":"遥控钥匙 / 蓝牙钥匙","遥控钥匙类型":"手机蓝牙钥匙|UWB数字钥匙"},
+    {...row("易车",2026,"乙"),"遥控钥匙类型":"NFC/RFID钥匙"}]);
+  assert.ok(!h.state.columns.includes("遥控钥匙类型"));
+  const merged=h.state.rows[0]["蓝牙/数字钥匙"];
+  assert.equal(h.formatTableCellDisplayText("蓝牙/数字钥匙",merged),"遥控钥匙\n蓝牙钥匙\nUWB数字钥匙");
+  const cond=h.state.config.conditions.find(c=>c.id==="bluetooth_key");
+  assert.equal(h.conditionMatches(h.state.rows[0],cond),true);
+  assert.equal(h.conditionMatches(h.state.rows[1],cond),false);
+  h.applySnapshot({...h.snapshotFilters(),visibleColumns:["车型名称","遥控钥匙类型"]});
+  assert.ok(h.state.visibleColumns.has("蓝牙/数字钥匙"));
+});
+
+test("source evidence distinguishes a generic description, equivalent unit and actual disagreement", () => {
+  const {hooks:h}=catalogueApp();
+  const first={...row("汽车之家",2026,"同款"),"发动机型号":"SQRE4T15C","后制动器类型":"实心盘式","燃油标号":"92号","最高车速(km/h)":"190"};
+  const second={...first,"数据来源":"懂车帝","发动机型号":"1.5T 156马力 L4","后制动器类型":"盘式","燃油标号":"92#","最高车速(km/h)":"210"};
+  h.initializeRows([first,second]);
+  const out=h.state.rows[0];
+  assert.equal(out.发动机型号,"SQRE4T15C");
+  assert.match(out.发动机,/156马力/);
+  assert.equal(out.后制动器类型,"实心盘式");
+  for(const name of ["发动机型号","后制动器类型","燃油标号"])assert.ok(!h.flagged(h.fieldNotes(out).get(name)),name);
+  assert.equal(h.fieldNotes(out).get("最高车速(km/h)").status,"冲突");
+});
+
+test("trim tables require unique source identity and map compute labels without positional guesses", () => {
+  const {hooks:h}=catalogueApp(), field="辅助驾驶芯片算力(TOPS)";
+  const now=Math.floor(Date.now()/1000);
+  const feed=JSON.parse(fs.readFileSync(path.join(__dirname,"../docs/oem-trims.json"),"utf8"));
+  feed.documents.forEach(doc=>{doc.checked=now;});
+  h.state.trimFeeds=[feed];
+  const x={...row("汽车之家",2025,"小鹏P7 2025款 702 Max"),品牌:"小鹏汽车",车系:"小鹏P7",官方指导价:"20.38万","轴距(mm)":"3008",
+    [field]:"1500 / 750",选装包列表:JSON.stringify({升级包:{状态:"选配",描述:"共2颗图灵AI芯片（有效算力1500TOPS）"}})};
+  h.initializeRows([x]);
+  const car=h.state.rows[0];
+  assert.equal(h.formatTableCellDisplayText(field,car[field],car),"● 750 TOPS\n○ 1500 TOPS");
+  assert.equal(h.formatTableCellDisplayText("辅助驾驶芯片",car.辅助驾驶芯片,car),"● 1颗图灵AI芯片\n○ 2颗图灵AI芯片");
+  assert.equal(h.fieldNotes(car).get(field).facts[0].raw,"1500 / 750");
+  for(const changed of [{官方指导价:"19.88万"},{选装包列表:"{}"},{车系:"小鹏P7+"},{品牌:"测试品牌"},{[field]:"750 / 1500 / 500"}]) {
+    h.initializeRows([{...x,...changed}]);
+    assert.doesNotMatch(h.state.rows[0][field],/标配/);
+  }
+  feed.documents.forEach(doc=>{doc.checked=now-9*86400;});
+  h.initializeRows([x]);
+  assert.equal(h.state.rows[0][field],"1500 / 750");
+});
+
+test("exact-year official resolution keeps all source observations and refuses wrong trim or year", () => {
+  const {hooks:h}=catalogueApp(), config=JSON.parse(fs.readFileSync(path.join(__dirname,"../docs/oem-trims.json"),"utf8"));
+  config.documents.forEach(doc=>{doc.checked=Math.floor(Date.now()/1000);});
+  h.state.trimFeeds=[config];
+  const base={...row("汽车之家",2027,"深蓝L06 2027款 560Max"),车系:"深蓝L06",品牌:"深蓝汽车",官方指导价:"11.79万",
+    "轴距(mm)":"汽车之家:2900|易车:2870"};
+  h.initializeRows([base]);
+  const car=h.state.rows[0],note=h.fieldNotes(car).get("轴距(mm)");
+  assert.equal(String(car["轴距(mm)"]),"2900");
+  assert.equal(note.official.exact,true);
+  assert.equal(note.facts.length,2);
+  assert.equal(h.flagged(note),false);
+  h.initializeRows([{...base,年款:"2026",车型名称:"深蓝L06 2026款 560Max"}]);
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get("轴距(mm)")));
+});
+
+test("generic chip pairing uses matching status, not number order, even without any known series", () => {
+  const {hooks:h}=catalogueApp(),field="辅助驾驶芯片算力(TOPS)";
+  const sample={...row("仅汽车之家",2026,"示例"),[field]:"○ 700 TOPS|● 200 TOPS",辅助驾驶芯片:"● 示例A|○ 示例B"};
+  h.initializeRows([sample]);
+  const car=h.state.rows[0];
+  assert.equal(h.formatTableCellDisplayText(field,car[field],car),"● 200 TOPS\n○ 700 TOPS");
+  assert.equal(h.formatTableCellDisplayText("辅助驾驶芯片",car.辅助驾驶芯片,car),"● 示例A\n○ 示例B");
+  h.initializeRows([{...sample,[field]:"700 / 200",辅助驾驶芯片:"示例B / 示例A"}]);
+  const unbound=h.state.rows[0];
+  assert.doesNotMatch(h.formatTableCellDisplayText(field,unbound[field],unbound),/○|●/);
+});
+
+test("native options are checked against ID, year, price, trim and observed values", () => {
+  const {hooks:h}=catalogueApp(),field="辅助驾驶芯片算力(TOPS)";
+  const feed=JSON.parse(fs.readFileSync(path.join(__dirname,"../docs/assist-options.json"),"utf8"));
+  h.state.computeFeed=feed;
+  const sample={...row("仅汽车之家",2025,"小鹏P7 2025款 702 Max"),车系:"小鹏P7",品牌:"小鹏汽车",车款ID:"76879",官方指导价:"20.38万",[field]:"750 / 1500"};
+  h.initializeRows([sample]);
+  let car=h.state.rows[0];
+  assert.equal(h.formatTableCellDisplayText(field,car[field],car),"● 750 TOPS\n○ 1500 TOPS");
+  for(const change of [{车款ID:"77800"},{官方指导价:"22万"},{车系:"小鹏P7+"},{年款:"2026"},{[field]:"750 / 3000"}]){
+    h.initializeRows([{...sample,...change}]);
+    car=h.state.rows[0];
+    assert.doesNotMatch(car[field],/标配/);
   }
 });
