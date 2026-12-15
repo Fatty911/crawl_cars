@@ -122,6 +122,28 @@ def extract(label, value):
     return {}
 
 
+def navigation_road(label):
+    """Only explicit navigation scopes, never cruise, roaming or generic ADAS."""
+    text = plain(label).upper()
+    match = re.fullmatch(r"(城区|城市|高速)(?:导航辅助|领航辅助)\((CITY|HIGHWAY)(?:NOA|NCA)\)", text)
+    if match and (match[1] == "高速") == (match[2] == "HIGHWAY"):
+        return "高速路段" if match[1] == "高速" else "城市路段"
+    match = re.fullmatch(r"(城区|城市|高速)(?:领航辅助\(NCA-(CITY|HIGHWAY)\)|"
+                         r"(?:NOA|NCA)(?:领航驾驶辅助)?(?:\(按导航路径行驶、智能调速、出入匝道\))?|"
+                         r"(?:导航|领航)辅助驾驶)", text)
+    if match and (not match[2] or (match[1] == "高速") == (match[2] == "HIGHWAY")):
+        return "高速路段" if match[1] == "高速" else "城市路段"
+    return ""
+
+
+def record_road(trim, road, mark):
+    if not road or mark not in {"●", "○", "×"}:
+        return
+    roads = trim.setdefault("roads", {})
+    require(roads.get(road, mark) == mark)
+    roads[road] = mark
+
+
 def table(series, url, raw, title, names, prices, lines, year="", chips=None):
     require(0 < len(names) == len(prices) <= 40)
     require(len(set(map(compact, names))) == len(names))
@@ -129,7 +151,15 @@ def table(series, url, raw, title, names, prices, lines, year="", chips=None):
     for label, values in lines:
         if len(values) != len(trims):
             continue
+        road = navigation_road(label)
         for trim, value in zip(trims, values):
+            if road:
+                # A dash alone may mean not documented. Never infer presence
+                # from another scope or from an unmarked feature name.
+                text = plain(value)
+                mark = {"标配": "●", "标准配置": "●", "选装": "○", "选配": "○",
+                        "◯": "○", "不支持": "×", "未配备": "×"}.get(text, text)
+                record_road(trim, road, mark)
             for key, fact in extract(label, value).items():
                 require(trim["values"].get(key, fact) == fact)
                 trim["values"][key] = fact
@@ -205,11 +235,7 @@ def deepal_table(code, raw):
             if len(marks) != 1:
                 continue
             mark = marks.pop()
-            if label in {"高速领航辅助(NCA-Highway)", "城市领航辅助(NCA-City)"}:
-                road = label[:2] + "路段"
-                roads = trim.setdefault("roads", {})
-                require(roads.get(road, mark) == mark)
-                roads[road] = mark
+            record_road(trim, navigation_road(label), mark)
             speaker = re.fullmatch(r"(?:高品质)?(\d{1,2})个?扬声器(?:、.*)?", label)
             if speaker and mark == "●":
                 trim["values"]["扬声器数量"] = speaker[1]

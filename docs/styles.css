@@ -456,6 +456,20 @@ td.col-multiline-cell {
   line-height: 1.2;
 }
 
+#tableHead .sort-button,
+#tableHead .col-header-text {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+#tableHead .col-header-text { cursor: text; }
+#tableHead .sort-button > span:last-child { user-select: none; }
+#tableBody.selecting-cells { user-select: none; cursor: cell; }
+#tableBody td.cell-selected {
+  background-color: #d6f3ef;
+  box-shadow: inset 0 0 0 1px #36998d;
+}
+
 .col-header-text {
   display: inline-block;
   white-space: pre-line;

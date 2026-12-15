@@ -407,7 +407,7 @@ function loadAppForTest(Clock = Date) {
   const source = fs.readFileSync(appPath, "utf8").replace(
     /\}\(\)\);\s*$/,
     `window.CARS_TEST_HOOKS = {
-      skuProviderConflict: skuProviderConflict,
+      gridBounds, gridText, skuProviderConflict: skuProviderConflict,
       atomicSources: typeof atomicSources === "function" ? atomicSources : undefined,
       fieldNotes: row => row[AUDIT].notes, flagged, combineMakerFeeds, loadMakerFeed,
       getFilteredRows: getFilteredRows,
@@ -6493,6 +6493,48 @@ test("HIMA documents require the official URL, energy, price, geometry and a uni
   for(const patch of [{url:doc.url+"extra"},{id:"hima:shangjie:h6"},{year:"2026"},{trims:doc.trims.concat(doc.trims)}])assert.ok(!read({...doc,...patch},r));
 });
 
+test("enumerations require names, keep observed subitems and never invent a door mechanism",()=>{
+  const {hooks:h}=catalogueApp(), k="前排车内开门方式";
+  h.state.marketFeed={"汽车之家|81536|测试品牌|测试车系|2026":{equipment:{
+    [k]:["aws-raw-20261215T000000Z",["电子按钮"],["机械把手"]],
+    "后排车内开门方式":["aws-raw-20261215T000000Z",["机械把手"],[]]
+  }}};
+  const base={...row("仅汽车之家",2026,"甲"),车款ID:"81536",[k]:"●",后排车内开门方式:"○"};
+  h.initializeRows([base,{...base,车款ID:"81999",车型名称:"乙"}]);
+  const [one,two]=h.state.rows;
+  assert.equal(h.formatTableCellDisplayText(k,one[k],one),"● 电子按钮\n○ 机械把手");
+  assert.equal(h.formatTableCellDisplayText(k,two[k],two),"● 方式未注明");
+  assert.equal(h.formatTableCellDisplayText("后排车内开门方式",one.后排车内开门方式,one),"○ 方式未注明");
+  assert.deepEqual(Array.from(h.enumChoices(k)).sort(),["电子按钮","机械把手（选配）"].sort());
+  assert.equal(base[k],"●");
+  for(const field of [...h.state.config.columnTypes.enum,...h.state.config.columnTypes.multiEnum]){
+    for(const raw of ["●","○","○ 暂无价格","●|○ 细项"]){
+      assert.doesNotMatch(h.formatTableCellDisplayText(field,raw,{}),/(?:^|\n)\s*[●○]\s*(?:$|\n)/,field);
+    }
+  }
+  assert.equal(h.formatTableCellDisplayText("热泵空调","●",{}),"●");
+});
+
+test("remote details share one column and app service categories do not imply vehicle start",()=>{
+  const {hooks:h}=catalogueApp(),source={...row("仅易车",2026,"甲"),
+    远程控制:"车门控制 / 车辆定位/寻车",远程控制功能:"● 车门控制|○ 空调控制",手机App远程控制:"车辆监控|服务预约"};
+  h.initializeRows([source,{...row("仅易车",2026,"乙"),远程控制功能:"○ 车辆启动"}]);
+  const [a,b]=h.state.rows;
+  assert.equal(a.远程控制,"● 车门控制|车辆定位/寻车|○ 空调控制");
+  assert.equal(a.手机App远程控制,"车辆监控|服务预约");
+  assert.ok(!h.state.columns.includes("远程控制功能") && h.state.columns.includes("远程控制"));
+  const start=h.state.config.conditions.find(c=>c.id==="remote_start");
+  assert.equal(h.conditionMatches(a,start),false);
+  assert.equal(h.conditionMatches(b,start),true);
+  assert.equal(source.远程控制功能,"● 车门控制|○ 空调控制");
+});
+
+test("reverse drag selects a rectangle and a multiline value stays in one clipboard field",()=>{
+  const {hooks:h}=catalogueApp();
+  assert.deepEqual({...h.gridBounds({row:3,col:5},{row:1,col:2})},{top:1,bottom:3,left:2,right:5});
+  assert.equal(h.gridText({querySelector:()=>null,innerText:"● 甲\n○ 乙\t丙"}),"● 甲 | ○ 乙 丙");
+});
+
 test("urban and highway scope never inherit the adjacent mark",()=>{
   const {hooks:h}=catalogueApp(),k="导航辅助驾驶";
   const input=(name,extra)=>({...row("仅汽车之家",2026,name),辅助驾驶路段:"●城市路段 / 高速路段",...extra});
@@ -6506,6 +6548,47 @@ test("urban and highway scope never inherit the adjacent mark",()=>{
   assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称),["乙"]);
   h.state.columnFilters={[k]:{operator:"oneOf",values:["高快领航"]}};
   assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称).sort(),["甲","乙","丙"].sort());
+});
+
+test("unlisted navigation trims use explicit scope evidence with independent identity checks",()=>{
+  const {hooks:h}=catalogueApp(), k="导航辅助驾驶";
+  const trim={name:"纯电 550 A",price:"20",values:{"轴距(mm)":"2800","宽(mm)":"1900"},
+    roads:{"城市路段":"○","高速路段":"●"}};
+  const doc={id:"mg:future",url:"https://www.saicmg.com/configure.html?vehicle=future",title:"MG 99",
+    series:"MG 99",year:"",sha256:"f".repeat(64),checked:Math.floor(Date.now()/1000),trims:[trim]};
+  const sku={...row("仅汽车之家",2026,"MG 99 2026款 纯电 550 A"),品牌:"名爵",车系:"MG 99",能源类型:"纯电动",
+    "轴距(mm)":"2800","宽(mm)":"1900",辅助驾驶路段:"城市路段 / 高速路段"};
+  const display=(patch={},detail={})=>{
+    h.state.trimFeeds=[{version:1,documents:[{...doc,...detail}]}];
+    h.initializeRows([{...sku,...patch}]);const r=h.state.rows[0];
+    return h.formatTableCellDisplayText(k,r[k],r);
+  };
+  assert.equal(display(),"○ 城市路段\n● 高速路段");
+  assert.equal(h.state.rows[0].NOA城市领航,"○");
+  assert.equal(h.conditionMatches(h.state.rows[0],h.state.config.conditions.find(c=>c.id==="city_navigation")),true);
+  assert.equal(display({辅助驾驶路段:"●城市路段 / ○高速路段"}),"● 城市路段\n○ 高速路段");
+  for(const change of [{"宽(mm)":""},{"宽(mm)":"1850"},{能源类型:"增程式"},{官方指导价:"21万"},{车型名称:"B"}]){
+    assert.equal(display(change),"？ 城市路段\n？ 高速路段");
+  }
+  for(const change of [{trims:[trim,trim]},{year:"2025"},{checked:1},{url:"https://example.org"}]){
+    assert.match(display({},change),/？ 高速路段/);
+  }
+  assert.equal(display({品牌:"小鹏汽车",车系:"小鹏X01",车型名称:"小鹏X01 2026款 纯电 550 A"},
+    {id:"xp:x01",url:"https://www.xiaopeng.com/x01/configuration.html",title:"小鹏X01",series:"小鹏X01"}),
+    "○ 城市路段\n● 高速路段");
+});
+
+test("a revised MSRP needs an exact archived version, series, price and provider ID",()=>{
+  const {hooks:h}=catalogueApp(),k="导航辅助驾驶";
+  const proof={fullName:"测试车系 2026款 甲",archivedPrice:"20万",archiveSha256:"b".repeat(64)};
+  h.state.config.reviewedEvidence.roadSections=[{series:"测试车系",sha256:"a".repeat(64),snapshotDate:"2026-12-14",
+    seriesId:"8989",confirmedVersions:{"81536":proof},trims:[["81536","2026款 甲","19万","●","○"]]}];
+  const sku={...row("仅汽车之家",2026,proof.fullName),车系ID:"8989",车款ID_汽车之家:"81536",车款ID:"81536",辅助驾驶路段:"●城市路段 / 高速路段"};
+  const display=patch=>{h.initializeRows([{...sku,...patch}]);const r=h.state.rows[0];return h.formatTableCellDisplayText(k,r[k],r);};
+  assert.equal(display({}),"● 城市路段\n○ 高速路段");
+  for(const patch of [{车款ID_汽车之家:"81537"},{车系ID:"8988"},{官方指导价:"21万"},{车型名称:"乙"}])assert.match(display(patch),/？ 高速路段/);
+  proof.archiveSha256="a".repeat(64);
+  assert.match(display({}),/？ 高速路段/);
 });
 
 test("road snapshots fill only the unique matching provider version and never overwrite explicit options",()=>{
