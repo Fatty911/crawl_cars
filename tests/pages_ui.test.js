@@ -6598,6 +6598,98 @@ test("unreported names stay out of values and pending tokens cannot leak into a 
   assert.equal(display("车载智能系统"),"-");
 });
 
+test("keyless access is a status, not a door position, and never implies a phone key",()=>{
+  const {hooks:h}=catalogueApp(), status="无钥匙进入",scope="无钥匙进入范围";
+  const sample=(name,v)=>({...row("仅易车",2026,name),...v});
+  h.initializeRows([sample("甲",{无钥匙进入:"主驾",无钥匙进入功能:"驾驶位"}),
+    sample("乙",{无钥匙进入:"●"}),sample("丙",{无钥匙进入功能:"○ 全车"}),
+    sample("丁",{无钥匙进入:"第一排",无钥匙进入范围:"前排"}),sample("戊",{无钥匙启动:"●"})]);
+  const [a,b,c,e,f]=h.state.rows;
+  assert.equal(a[status],"支持"); assert.equal(a[scope],"主驾驶位");
+  assert.equal(b[status],"标配"); assert.equal(b[scope],undefined);
+  assert.equal(c[status],"选配");assert.equal(c[scope],"○ 全车");
+  assert.equal(e[scope],"前排"); assert.equal(f[status],undefined);
+  assert.equal(h.state.columns.includes("无钥匙进入功能"),false);
+  assert.ok(!a["蓝牙/数字钥匙"]);
+  h.clearAllFilters();
+  const hits=(field,term)=>{
+    h.state.columnFilters={[field]:{operator:"oneOf",values:[term]}};
+    return Array.from(h.getFilteredRows(),r=>r.车型名称).sort();
+  };
+  assert.deepEqual(hits(scope,"主驾驶位"),["甲","丙","丁"].sort());
+  assert.deepEqual(hits(scope,"前排"),["丙","丁"].sort());
+  assert.deepEqual(hits(status,"全车"),["丙"]);
+  assert.deepEqual(hits(status,"标配"),["乙"]);
+  assert.deepEqual(hits(status,"支持"),["甲","乙","丙","丁"].sort());
+  h.applySnapshot({...h.snapshotFilters(),visibleColumns:[status],columnFilters:{[status]:{operator:"oneOf",values:["第一排"]}}});
+  assert.ok(h.state.visibleColumns.has(scope));
+  assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称).sort(),["丙","丁"].sort());
+});
+
+test("keyless conflicts retain each claim; broad or negative disputes cannot pass a stronger filter",()=>{
+  const {hooks:h}=catalogueApp(),field="无钥匙进入范围";
+  h.initializeRows([{...row("汽车之家+懂车帝",2026,"甲"),无钥匙进入:"懂车帝:全车",无钥匙进入功能:"汽车之家:前排"},
+    {...row("汽车之家+懂车帝",2026,"乙"),无钥匙进入:"懂车帝:不支持",无钥匙进入功能:"汽车之家:全车"}]);
+  const [a,b]=h.state.rows;
+  const lines=h.formatTableCellDisplayText(field,a[field],a);
+  assert.match(lines,/全车（懂车帝）/);assert.match(lines,/前排（汽车之家）/);
+  assert.ok(h.flagged(h.fieldNotes(a).get(field))); assert.ok(h.flagged(h.fieldNotes(b).get("无钥匙进入")));
+  h.clearAllFilters();
+  h.state.columnFilters={[field]:{operator:"oneOf",values:["全车"]}};
+  assert.equal(h.getFilteredRows().length,0);
+  h.state.columnFilters={[field]:{operator:"oneOf",values:["前排"]}};
+  assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称),["甲"]);
+});
+
+test("keyless upgrade needs matching trim markers; no transfer to another ID, year or price",()=>{
+  const {hooks:h}=catalogueApp(), k="无钥匙进入范围";
+  h.state.config.reviewedEvidence.entryScopes=[{series:"测试车系",snapshotDate:"2026-12-15",sha256:"a".repeat(64),
+    trims:[["123456","2026款 甲","20万",["●驾驶位","○前排"]]]}];
+  const car={...row("仅汽车之家",2026,"甲"),车款ID:"123456",无钥匙进入功能:"驾驶位 / 前排"};
+  const check=patch=>{h.initializeRows([{...car,...patch}]);return h.state.rows[0];};
+  const r=check({});
+  assert.equal(h.formatTableCellDisplayText(k,r[k],r),"● 主驾驶位\n○ 前排");
+  assert.equal(r.无钥匙进入,"标配");
+  assert.ok(!h.flagged(h.fieldNotes(r).get(k)));
+  for (const patch of [{车款ID:"123457"},{年款:"2025"},{官方指导价:"19万"}]) {
+    const other=check(patch);
+    assert.ok(h.flagged(h.fieldNotes(other).get(k)));
+    assert.doesNotMatch(other[k],/○/);
+  }
+});
+
+test("attribute implications are directional, option aware and distinguish data gaps from processing loss",()=>{
+  const rel=require("../scripts/attribute_relations.js");
+  const {hooks:h}=catalogueApp();
+  const base={...row("仅汽车之家",2026,"甲"),车款ID:"81999"};
+  const raw={...base,感应尾门:"●",电动尾门:"●",感应前备箱:"○",电动前备箱:"●",辅助驾驶路段:"●城市路段 / ○高速路段"};
+  h.initializeRows([raw]);
+  const projected=h.state.rows[0],links=()=>[{source:"汽车之家",id:"81999"}],nav=r=>r.导航辅助驾驶;
+  const audit=rel.inspect([projected]);
+  const rule=(a,from)=>a.results.find(r=>r.from===from);
+  assert.equal(rule(audit,"感应前备厢").consistent,1);
+  assert.equal(rule(audit,"感应后备厢").consistent,1);
+  assert.equal(rule(audit,"城市领航").tier,1);
+  rel.checkPreservation(audit,[raw],[projected],links,h.state.config.columnAliases,nav);
+  assert.deepEqual(audit.losses,[]);
+  const reversed=rel.inspect([{电动后备厢:"●",电动前备厢:"●",导航辅助驾驶:"● 高速路段"}]);
+  for(const key of ["感应前备厢","感应后备厢","城市领航"]) {
+    const r=rule(reversed,key);assert.equal(r.missing+r.denied+r.tier+r.consistent,0);
+  }
+  for(const [from,to] of rel.rules.filter(r=>r[2]==="递进")){
+    const pair=(x,y)=>from==="城市领航" ? {导航辅助驾驶:x+"城市路段 / "+y+"高速路段"} : {[from]:x,[to]:y};
+    const metric=(x,y)=>rule(rel.inspect([pair(x,y)]),from);
+    assert.equal(metric("●","×").denied,1,from);
+    assert.equal(metric("○","●").consistent,1,from);
+    assert.equal(metric("●","○").tier,1,from);
+    assert.equal(metric("●","？").missing,1,from);
+  }
+  const bad={...projected}; delete bad.电动后备厢;
+  const broken=rel.inspect([bad]);
+  rel.checkPreservation(broken,[raw],[bad],links,h.state.config.columnAliases,nav);
+  assert.ok(broken.losses.some(item=>item[2]==="丢失 电动后备厢"));
+});
+
 test("urban and highway scope never inherit the adjacent mark",()=>{
   const {hooks:h}=catalogueApp(),k="导航辅助驾驶";
   const input=(name,extra)=>({...row("仅汽车之家",2026,name),辅助驾驶路段:"●城市路段 / 高速路段",...extra});
