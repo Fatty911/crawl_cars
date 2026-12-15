@@ -970,6 +970,86 @@ const CarsCore = (() => {
     }).join("|");
   }
 
+  var AUDIO_BRAND = "音响品牌";
+  var AMPLIFIER = "功放最大输出功率(W)";
+  var typeSource, typeIndex = new Map();
+  var numericKinds = new Set(["number","interval"]);
+  function columnType(column) {
+    var types = state.config && state.config.columnTypes;
+    if (typeSource !== types) {
+      typeIndex.clear();
+      typeSource=types;
+      for (var [kind,fields] of Object.entries(types || {})) {
+        if (!Array.isArray(fields)) { continue; }
+        fields.forEach(name => typeIndex.set(name,kind));
+      }
+    }
+    return typeIndex.get(column) || (column===AMPLIFIER ? "number" : column===AUDIO_BRAND ? "multiEnum" : "");
+  }
+
+  // Ignore stand-alone availability and prices only in quantity columns.
+  // They still belong to the original source record and equipment audit.
+  function quantityPlaceholder(text) {
+    var value=stripSourceSegmentPrefix(text).trim();
+    return !isObservedColumnSegment(value) || /^(?:待查|未知|[-－—]+)(?:吋|英寸|W|个|GB|PPI)$/i.test(value) ||
+      /^(?:[●○◯]|标配|选配|选装|有|支持|是|标准配置)(?:\s*(?:标配|选配|选装|暂无价格|[\d.]+万?元))?$/.test(value) ||
+      /^(?:待定|暂无价格|未披露|不详|暂无数据|未知|[-－—]+)$/.test(value);
+  }
+
+  function quantityParts(value) {
+    return splitDisplaySegments(value).filter(p=>!quantityPlaceholder(p));
+  }
+
+  // Match the whole reading, including the unit. Never mine numbers from
+  // option prices, model identifiers or free-form descriptions.
+  function declaredMeasurements(column, parts) {
+    var unitMatch=/(?:\(([^()]+)\)|\[([^\[\]]+)\])$/.exec(column);
+    var unit=unitMatch ? (unitMatch[1]||unitMatch[2]).toLowerCase() : "";
+    var suffix={
+      "扬声器数量":"个|只|喇叭|扬声器","车外扬声器数量":"个|只|喇叭",
+      "VTOL最大对外放电功率":"kw","手机无线充电功率":"w|瓦","电池充电倍率":"c",
+      "零整比":"%","激光雷达10%反射率探测距离":"米|m","电动机总马力(Ps)":"马力|ps"
+    }[column];
+    var numbers=[];
+    for (var piece of parts) {
+      var raw=stripSourceSegmentPrefix(piece).normalize("NFKC").replace(/\s+/g,"")
+        .replace(/^(?:[●○◯]|标配|选配|选装)[:：]?/,"").replace(/(?:\((?:选配|标配|选装)\)|[●○◯])$/,"");
+      raw=raw.replace(/[\u200b-\u200d\ufeff]/g,"").replace(/[–—]/g,"-");
+      if (column==="压缩比") { raw=raw.replace(/:1(?=-|$)/g,""); }
+      if (column.endsWith("(rpm)")) { raw=raw.replace(/(\d),(?=\d{3}(?:\D|$))/g,"$1"); }
+      if (column==="电动机总马力(Ps)") { raw=raw.replace(/^(?:纯电动|增程式)/,""); }
+      if (column==="手机无线充电功率") { raw=raw.replace(/(?:前排|后排)(?=\d)/g,""); }
+      if (/屏幕尺寸/.test(column)) {
+        raw=raw.replace(/^双(?=\d)/,"").replace(/\+(?=\d)/g,"/").replace(/(?:\*|×)2$/,"");
+      }
+      if (column==="后轮转向角度(°)") { raw=raw.replace(/^±/,""); }
+      if (/^.+(?:屏幕尺寸|仪表尺寸|抬头尺寸)/.test(column)) { suffix="吋|英寸|in"; }
+      if (column.includes("像素密度")) { suffix="ppi"; }
+      if (column.endsWith("数量") && !suffix) { suffix="个|颗"; }
+      if (column==="激光雷达线数(线)") { suffix="线"; }
+      if (unit==="m") { suffix="米|m"; }
+      if (unit==="w") { suffix="瓦|w"; }
+      if (unit==="h") { suffix="小时|h"; }
+      if (unit==="min") { suffix="分钟|min"; }
+      if (unit==="kw") { raw=raw.replace(/\(\d+(?:\.\d+)?ps\)$/i,""); }
+      var pieces=raw.split(/[/／](?=(?:[○●])?\d)/);
+      if (/\/(?:100km|h|kg)$/i.test(raw)) { pieces=[raw]; }
+      for (var term of pieces) {
+        if (columnType(column)==="interval") {
+          term=term.replace(/%([-~至])/,"$1");
+        }
+        var m=/^(?:[●○◯])?([+-]?\d+(?:\.\d+)?)(?:[-~至](\d+(?:\.\d+)?))?(.*)$/.exec(term);
+        if (!m || (m[2] && columnType(column)!=="interval")) { return null; }
+        var ending=m[3].toLowerCase();
+        if (ending && ending!==unit && !(suffix && suffix.split("|").includes(ending))) { return null; }
+        if (m[2] && Number(m[1])>Number(m[2])) { return null; }
+        numbers.push(Number(m[1]));
+        if (m[2]) { numbers.push(Number(m[2])); }
+      }
+    }
+    return numbers.every(Number.isFinite) ? Array.from(new Set(numbers)) : null;
+  }
+
   var measurementPatterns = new Map([
     ["最小转弯半径(m)", /^(\d+(?:\.\d+)?)\s*(?:m|米)?$/i],
     ["6万公里保养总成本预估(元)", /^(\d+(?:\.\d+)?)\s*元?$/]
@@ -1870,7 +1950,7 @@ const CarsCore = (() => {
     if (column === "膝部气囊") { return v.replace(/(主驾|副驾)膝部气囊$/,"$1"); }
     if (column === "感应雨刷方式") { return v.replace(/^速度感应/, "车速感应"); }
     if (column === "手机互联映射") { return v.replace(/^支持/, "").replace(/\s+/g,""); }
-    if (column === "音响品牌") { return v.replace(/^Bang\s*&\s*Olufsen$/i,"B&O"); }
+    if (column === AUDIO_BRAND) { return canonicalAudioBrand(v); }
     if (column === "备胎") { return v.replace(/^仅补胎工具$/, "补胎工具"); }
     if (column === "可变悬架功能") { return v.replace(/^(?:悬架)?(软硬|高低)(?:调节)?$/, "$1调节"); }
     if (column === "辅助驾驶级别") { return v.replace(/^(L\d)级$/, "$1"); }
@@ -2079,6 +2159,12 @@ const CarsCore = (() => {
         if (raw == null || raw === "" || raw === "-" || typeof raw === "object") { return; }
         if (/^__|ID$|链接$|^上市状态|^选装包列表$|^(?:数据来源|交叉核验|核验来源|车系|车型名称|品牌|年款|源车型名称|易车上市状态)$/.test(field)) { return; }
         var key = field === "遥控钥匙类型" ? KEY_TYPES : aliases[field] || VERIFIED_SPELLING_ALIASES[field] || field;
+        if (key===AUDIO_BRAND || key===AMPLIFIER) {
+          // Keep the source boundary until both the name/value and status
+          // have been read. A status-only report cannot label another source.
+          add(key,origin,String(raw),field+" · "+raw);
+          return;
+        }
         if (field==="充电时间(小时)") {
           durationParts(raw).forEach(function ([name,reading]) {
             var provider=/^(汽车之家|懂车帝|易车)[:：]/.exec(reading);
@@ -2145,6 +2231,20 @@ const CarsCore = (() => {
       if (!reports.has(key) && OWNER_TERMS[key] && reports.has(OWNER_TERMS[key])) { delete row[key]; }
     });
     reports.forEach(function (facts, column) {
+      if (column===AUDIO_BRAND || column===AMPLIFIER) {
+        // Count only independently linked reports of the same nonempty set.
+        var seen=new Map();
+        for (var fact of facts) {
+          for (var entry of audioEntries(column,fact.text,fact.source)) {
+            if (!seen.has(entry.source)) { seen.set(entry.source,new Set()); }
+            seen.get(entry.source).add(entry.name);
+          }
+        }
+        if (seen.size>1 && Array.from(seen.keys()).every(source=>links.has(source)) &&
+            new Set(Array.from(seen.values(),items=>JSON.stringify(Array.from(items).sort()))).size===1) { witnesses++; }
+        notes.set(column,{column,facts,status:"原始记录"});
+        return;
+      }
       if ((column === ENERGY_USE || column === ROAD_TEST_USE) &&
           reconcileConsumption(row,column,facts,notes)) { return; }
       var warranty = /质保|保修/.test(column);
@@ -4397,16 +4497,18 @@ const CarsCore = (() => {
   }
 
   function numericObservations(column, value) {
-    if (measurementPatterns.has(column) && Array.isArray(value)) {
+    var declared = numericKinds.has(columnType(column));
+    if ((declared || measurementPatterns.has(column)) && Array.isArray(value)) {
       return value.every(Number.isFinite) ? value : null;
     }
+    if (column===AMPLIFIER) { return amplifierValues(value); }
     if (isSensorCountColumn(column)) { return sensorCountObservations(value); }
     if (column === ENERGY_USE || column === ROAD_TEST_USE) {
       var readings = splitDisplaySegments(value).filter(p => isObservedColumnSegment(stripSourceSegmentPrefix(p)))
         .map(p => consumptionReading(column,column,p));
       return readings.every(Boolean) ? readings.map(r => Number(r.amount)) : null;
     }
-    var parts = splitDisplaySegments(value).map(stripSourceSegmentPrefix).filter(function (part) {
+    var parts = (declared ? quantityParts(value) : splitDisplaySegments(value)).map(stripSourceSegmentPrefix).filter(function (part) {
       return !/^(?:-|—|暂无报价|未提供|待查|待公布|未知)$/.test(part);
     });
     if (!parts.length) { return []; }
@@ -4428,6 +4530,7 @@ const CarsCore = (() => {
       var values = parseMeasurementValues(parts.join("|"), CYCLE_MEASUREMENT_COLUMNS.has(column), cycleMeasurementUnitPattern(column));
       return values && values.map(function (entry) { return Number(entry.number); });
     }
+    if (declared) { return declaredMeasurements(column,parts); }
     var unitMatch = /\(([^()]+)\)$/.exec(column);
     var unit = unitMatch ? unitMatch[1].toLowerCase() : "";
     var numbers = parts.map(function (part) {
@@ -4442,6 +4545,8 @@ const CarsCore = (() => {
   }
 
   function isNumericColumn(column) {
+    var type=columnType(column);
+    if (type) { return numericKinds.has(type); }
     if (!column || /(?:ID|链接|名称|日期|时间|编号|编码)$/i.test(column)) { return false; }
     if (!state.numericColumns.has(column)) {
       var defined = (state.config.conditions || []).some(function (condition) {
@@ -4778,6 +4883,7 @@ const CarsCore = (() => {
   }
 
   function customOrderToken(value, field) {
+    if (field===AUDIO_BRAND) { return normalizeText(canonicalAudioBrand(String(value || ""))); }
     var text = normalizeText(value);
     if (field === "能源类型" || field === "驱动方式") {
       var classifier = field === "驱动方式" ? driveClassOf : energyClassOf;
@@ -4789,6 +4895,11 @@ const CarsCore = (() => {
   function customOrderIndex(value, orderText, field) {
     var valueText = customOrderToken(value, field);
     var order = parseCustomOrder(orderText);
+    if (field===AUDIO_BRAND) {
+      var names=audioEntries(field,value).map(entry=>normalizeText(entry.name));
+      var rank=order.findIndex(term=>names.includes(customOrderToken(term,field)));
+      return rank<0 ? order.length : rank;
+    }
     var isClassField = field === "能源类型" || field === "驱动方式";
     for (var i = 0; i < order.length; i += 1) {
       var keyword = isClassField ? customOrderToken(order[i], field) : order[i];
@@ -4832,6 +4943,9 @@ const CarsCore = (() => {
       }
     } else if (level.field === DEFAULT_SORT_FIELD) {
       return compareRowPrices(a, b, level);
+    } else if (numericKinds.has(columnType(level.field)) || level.field===AUDIO_BRAND ||
+               level.field==="报价采集日期") {
+      return compareCardRows(a,b,level);
     } else {
       var an = level.field === "上市时间" ? listingYearMonth(av) : firstNumber(av);
       var bn = level.field === "上市时间" ? listingYearMonth(bv) : firstNumber(bv);
@@ -4978,7 +5092,7 @@ const CarsCore = (() => {
   ]);
 
   function isEnumList(column) {
-    return listEnums.has(column) || plusLists.has(column) || slashLists.has(column) ||
+    return columnType(column)==="multiEnum" || listEnums.has(column) || plusLists.has(column) || slashLists.has(column) ||
       searchableLists.has(column) || /摄像头像素$/.test(column);
   }
 
@@ -5054,6 +5168,7 @@ const CarsCore = (() => {
   }
 
   function enumSpelling(column, name) {
+    if (column===AUDIO_BRAND) { return audioChoice(name); }
     if (column==="导航辅助驾驶") { return roadName(name); }
     if (SEAT_POSITIONS.has(column) || ROW_POSITIONS.has(column)) { return positionLabel(column,name); }
     if (column==="主动安全预警系统" && Object.prototype.hasOwnProperty.call(FEATURE_LISTS[column],name)) {
@@ -5234,6 +5349,10 @@ const CarsCore = (() => {
   }
 
   function enumTerms(column, value, row) {
+    if (column===AUDIO_BRAND) {
+      var named=row?.[AUDIT]?.notes.get(column)?.audio || audioProjection(column,value,row);
+      return Array.from(new Set(named.entries.map(e=>e.name+(e.mark==="○" ? "（选配）" : ""))));
+    }
     if (column==="导航辅助驾驶" && row && row[ROAD_FACTS]) { return row[ROAD_FACTS].terms; }
     value = markedEquipment(column, value, row);
     return CarsCore.enumMembers(columnObservedTerms(value), report => splitEnumList(column, report), function normalize(part, report) {
@@ -5295,7 +5414,9 @@ const CarsCore = (() => {
     if (column === "车型名称") { return modelFacetOptions(); }
     if (!column || isNumericColumn(column) || /(?:ID|名称|时间|日期|编号|链接|价格|质保|保修|描述|说明|备注|年款|网址|选装包)/i.test(column)) { return []; }
     if (enumCache.has(column)) { return enumCache.get(column); }
-    var known = knownEnums.has(column) || isEnumList(column);
+    var type=columnType(column);
+    if (type==="text" || type==="date") { return []; }
+    var known = type==="enum" || knownEnums.has(column) || isEnumList(column);
     var counts = new Map();
     for (var i = 0; i < state.rows.length; i += 1) {
       var terms = enumTerms(column, state.rows[i][column], state.rows[i]);
@@ -5353,7 +5474,7 @@ const CarsCore = (() => {
       if (!choices.length) { return; }
       var current = state.columnFilters[column];
       var selected = new Set(current && current.operator === "oneOf" && Array.isArray(current.values)
-        ? current.values.filter(function (v) { return choices.includes(v); }) : []);
+        ? current.values.map(v=>column===AUDIO_BRAND ? audioChoice(v) : v).filter(v=>choices.includes(v)) : []);
       var model = column === "车型名称";
       var panel = document.createElement("div");
       panel.className = "enum-popup";
@@ -5420,7 +5541,7 @@ const CarsCore = (() => {
           if (model && !term.startsWith(active + "：")) { return; }
           var display = model ? term.slice(active.length+1) : term;
           if (series && !series.has(display) && !selected.has(term)) { return; }
-          if (!selected.has(term) && !normalizeText(term).includes(query)) { return; }
+          if (!selected.has(term) && !(column===AUDIO_BRAND ? audioSearch(term) : normalizeText(term)).includes(query)) { return; }
           var label = document.createElement("label");
           var box = document.createElement("input");
           box.type = "checkbox";
@@ -5508,6 +5629,9 @@ const CarsCore = (() => {
     }
     if (search) {
       rows = rows.filter(function (row) {
+        if (row[AUDIO_BRAND] && enumTerms(AUDIO_BRAND,row[AUDIO_BRAND],row).some(name=>audioSearch(name).includes(search))) {
+          return true;
+        }
         return Object.keys(row).some(function (key) {
           return normalizeText(row[key]).indexOf(search) !== -1 || normalizeText(key).indexOf(search) !== -1;
         });
@@ -5559,9 +5683,16 @@ const CarsCore = (() => {
           });
           return CarsCore.matchesEnum(choices,terms.concat(available),columnObservedTerms(row[column]));
         }
-        if (filter.operator === "present") { return columnObservedTerms(row[column]).length > 0; }
+        if (filter.operator === "present") {
+          if (numericKinds.has(columnType(column))) { return Boolean(numericObservations(column,row[column])?.length); }
+          return columnObservedTerms(row[column]).length > 0;
+        }
         if (filter.operator === "range") {
           var observations = numericObservations(column, row[column]);
+          if ((column===AMPLIFIER && row[AUDIT]?.notes.get(column)?.audio?.separate) ||
+              (column==="扬声器数量" && row[AUDIT]?.notes.get(column)?.namedOptions)) {
+            return observations.some(n=>withinNumericBounds([n],filter));
+          }
           if (column === DRIVING_ASSIST_TOPS_COLUMN && splitDisplaySegments(row[column]).every(function (part) {
             return PAIRED_DRIVING_ASSIST_TOPS.test(part) || /^[●○]\s*\d+(?:\.\d+)?\s*TOPS$/i.test(part);
           })) {
@@ -5572,6 +5703,13 @@ const CarsCore = (() => {
         var rawCellText = column === "车型名称" ? formatTableModelDisplayName(row, visibleColsForFilter) : row[column];
         var text = normalizeText(rawCellText);
         var value = normalizeText(filter.value);
+        if (column===AUDIO_BRAND) {
+          var brandNames=enumTerms(column,row[column],row);
+          if (filter.operator==="equals") {
+            return brandNames.some(name=>audioChoice(filter.value)===name || audioChoice(filter.value)===name.replace(/（选配）$/,""));
+          }
+          text=brandNames.map(audioSearch).join("\n");
+        }
         var number = firstNumber(rawCellText);
         if (filter.operator === "contains") {
           return text.indexOf(value) !== -1;
@@ -5806,6 +5944,7 @@ const CarsCore = (() => {
     var column = els.fieldSelect.value;
     var numeric = isNumericColumn(column);
     var filter = state.columnFilters[column];
+    els.fieldSelect.dataset.fieldType=columnType(column) || (numeric ? "number" : "text");
     els.fieldOperator.hidden = els.fieldValue.hidden = numeric;
     els.fieldMin.hidden = els.fieldMax.hidden = !numeric;
     var step = numeric ? numericStepForColumn(column) : "any";
@@ -5969,6 +6108,7 @@ const CarsCore = (() => {
     }
     if (typeof value === "number") { return Number.isFinite(value); }
     if (Array.isArray(value)) { return value.length > 0; }
+    if (numericKinds.has(columnType(column)) && !quantityParts(value).length) { return false; }
     // A negative answer, a real zero and an optional feature are all informative.
     return splitDisplaySegments(value).some(function (part) {
       var body = stripSourceSegmentPrefix(part);
@@ -6069,12 +6209,214 @@ const CarsCore = (() => {
       groups.forEach(function (fact, field) {
         var row = rows[owner.index];
         var name = field === "遥控钥匙类型" ? KEY_TYPES : aliases[field] || VERIFIED_SPELLING_ALIASES[field] || field;
-        if (typeof row[name] !== "string" || !isObservedColumnSegment(row[name])) { return; }
+        if (name!==AMPLIFIER && name!==AUDIO_BRAND &&
+            (typeof row[name] !== "string" || !isObservedColumnSegment(row[name]))) { return; }
         var facts = row[EQUIPMENT_FACTS] || (row[EQUIPMENT_FACTS] = new Map());
         if (!facts.has(name)) { facts.set(name, []); }
         facts.get(name).push(fact);
       });
     });
+  }
+
+  var brandDictionary, brandNames=new Map();
+  function brandToken(value) {
+    return cleanText(value).normalize("NFKC").replace(/[·/\-_.()]/g,"");
+  }
+  function canonicalAudioBrand(name) {
+    var aliases=state.config?.audioBrandAliases;
+    if (aliases!==brandDictionary) {
+      brandNames.clear();
+      brandDictionary=aliases;
+      for (var [canonical,spellings] of Object.entries(aliases || {})) {
+        if (!Array.isArray(spellings)) { continue; }
+        for (var spelling of [canonical,...spellings]) {
+          var token=brandToken(spelling);
+          if (!token) { continue; }
+          brandNames.set(token,brandNames.has(token) && brandNames.get(token)!==canonical ? null : canonical);
+        }
+      }
+    }
+    return brandNames.get(brandToken(name)) || name;
+  }
+
+  function audioSearch(name) {
+    var label=name.replace(/（选配）$/,"");
+    var equivalents=state.config?.audioBrandAliases?.[label];
+    return [name].concat(Array.isArray(equivalents) ? equivalents : []).map(normalizeText).join("\n");
+  }
+
+  function audioChoice(term) {
+    var choice=audioEntries(AUDIO_BRAND,String(term));
+    return choice.length===1 ? choice[0].name+(choice[0].mark==="○" ? "（选配）" : "") : term;
+  }
+
+  function watts(text) {
+    var match=/^(\d+(?:\.\d+)?)\s*(W|瓦|kW|千瓦)?$/i.exec(text);
+    if (!match) { return null; }
+    var n=Number(match[1]);
+    if (/^(?:kw|千瓦)$/i.test(match[2]||"")) { n=Number((n*1000).toFixed(9)); }
+    return Number.isFinite(n) && n>0 ? n : null;
+  }
+
+  function audioEntries(column, value, source="") {
+    var entries=[];
+    for (var segment of splitDisplaySegments(Array.isArray(value) ? value.join("|") : value)) {
+      var prefix=/^(汽车之家|易车|懂车帝)[:：]/.exec(segment);
+      var raw=cleanEquipmentList(stripSourceSegmentPrefix(segment)).normalize("NFKC").trim();
+      if (!raw) { continue; }
+      // Slash is intrinsic in Harman/Kardon. Never split a name on '&'.
+      if (column===AUDIO_BRAND) { raw=raw.replace(/Harman\s*\/\s*Kardon/ig,"Harman/Kardon"); }
+      var pieces=column===AMPLIFIER ? raw.split(/\s*[、/]\s*/) :
+        raw.replace(/([^●○◯\s][●○◯])\s+(?=[^○◯●]+[○◯●]$)/g,"$1|").split(/\s*(?:[|、;]| +\/ +|\n)\s*/);
+      for (var part of pieces) {
+        if (quantityPlaceholder(part)) { continue; }
+        var cost=/\((暂无价格|\d+(?:\.\d+)?万?元)\)$/.exec(part);
+        if (cost) { part=part.slice(0,cost.index).trim(); }
+        var start=/^(●|○|◯|标配|选装|选配)\s*[:：]?\s*/.exec(part);
+        var end=/(?:\((标配|选装|选配)\)|([●○◯]))$/.exec(part);
+        var a=start && start[1], b=end && (end[1]||end[2]);
+        var text=part.slice(start?start[0].length:0,end?end.index:undefined).trim();
+        if (quantityPlaceholder(text) || /[●○◯]|^(?:暂无价格|[\d.]+万?元|未标明|未注明)$/.test(text)) { continue; }
+        var name=column===AMPLIFIER ? watts(text) : canonicalAudioBrand(text);
+        if (name==null || name==="") { continue; }
+        var statuses=new Set([a,b].filter(Boolean));
+        if (!statuses.size) { statuses.add(""); }
+        for (var status of statuses) {
+          var mark=!status ? "" : /^(?:●|标配)$/.test(status) ? "●" : "○";
+          entries.push({name,mark,source:prefix?prefix[1]:source,cost:cost && cost[1]!=="暂无价格" ? cost[1] : ""});
+        }
+      }
+    }
+    return entries;
+  }
+
+  function amplifierValues(value) {
+    return Array.from(new Set(audioEntries(AMPLIFIER,value).map(x=>x.name)));
+  }
+
+  function audioProjection(column, value, row) {
+    var audit=row && row[AUDIT]?.notes.get(column);
+    var records=row && row[EQUIPMENT_FACTS]?.get(column);
+    var claims=new Map();
+    function record(item) {
+      if (!claims.has(item.name)) { claims.set(item.name,new Map()); }
+      var byMark=claims.get(item.name);
+      if (!byMark.has(item.mark)) { byMark.set(item.mark,{...item,sources:new Set(),prices:new Set()}); }
+      var claim=byMark.get(item.mark);
+      if (item.source && item.source!=="来源未细分") { claim.sources.add(item.source); }
+      if (item.cost) { claim.prices.add(item.cost); }
+    }
+    for (var fact of audit?.facts || []) {
+      for (var reading of audioEntries(column,fact.text,fact.source)) { record(reading); }
+    }
+    // Include spellings recovered from separate subcolumns, without using
+    // their position in the merged string to infer standard/optional status.
+    for (var reading of audioEntries(column,value)) { record(reading); }
+    for (var rec of records || []) {
+      for (var [key,mark] of [["standard","●"],["optional","○"]]) {
+        for (var term of rec[key]) {
+          for (var typed of audioEntries(column,term,rec.source)) {
+            record({...typed,mark});
+          }
+        }
+      }
+    }
+    var entries=[], dispute=false;
+    claims.forEach(function (marks) {
+      if (marks.size>1) { marks.delete(""); }
+      if (marks.size>1) { dispute=true; }
+      marks.forEach(item=>entries.push(item));
+    });
+    entries.sort((a,b)=>Number(a.mark==="○")-Number(b.mark==="○"));
+    var options=entries.some(e=>e.mark==="○");
+    var separate=options && entries.every(e=>e.mark) && !dispute;
+    var sourceValues=new Map();
+    entries.forEach(item=>item.sources.forEach(source=>{
+      if (!sourceValues.has(source)) { sourceValues.set(source,new Set()); }
+      sourceValues.get(source).add(item.name);
+    }));
+    var conflicting=claims.size>1 && !separate && !options && sourceValues.size>1 &&
+      Array.from(sourceValues.values()).every(set=>set.size===1);
+    var unresolved=column===AMPLIFIER && claims.size>1 && !separate && !entries.every(x=>x.mark==="○");
+    var status=conflicting ? "冲突" : dispute || unresolved ? "差异待核" :
+      separate ? "按配置分项" : claims.size ? "原始记录" : "未提供明确数值或品牌";
+    var lines=entries.map(function (item) {
+      var providers=(dispute || conflicting || unresolved) && item.sources.size ? " · "+Array.from(item.sources).join("、") : "";
+      var cost=item.prices.size===1 && item.mark==="○" ? "（"+Array.from(item.prices)[0]+"）" : "";
+      return (item.mark ? item.mark+" " : "")+item.name+cost+providers;
+    });
+    var values=Array.from(new Set(entries.map(x=>x.name)));
+    return {lines,status,separate,entries,values};
+  }
+
+  function attachAudioSnapshots(rows) {
+    var samples=new Map();
+    reviewedRules("audioEquipment").forEach(function (group) {
+      if (!group || !Array.isArray(group.trims) || !/^[a-f0-9]{64}$/.test(group.sha256) ||
+          !/^\d{4}-\d\d-\d\d$/.test(group.snapshotDate)) { return; }
+      group.trims.forEach(function (trim) {
+        if (!Array.isArray(trim) || trim.length!==4 || !/^[1-9]\d*$/.test(trim[0]) || !trim[3]) { return; }
+        samples.set(trim[0],samples.has(trim[0]) ? null : {trim,group});
+      });
+    });
+    if (!samples.size) { return; }
+    var owners=CarsCore.uniqueIndex(rows.flatMap(function (row) {
+      return (row[SKU_SOURCE_LINKS] || []).filter(x=>x.source==="汽车之家" && samples.get(x.id))
+        .map(link=>({row,link}));
+    }),o=>o.link.id);
+    owners.forEach(function (owner,id) {
+      if (!owner) { return; }
+      var row=owner.row, {group,trim}=samples.get(id);
+      var year=/^(20\d\d)款/.exec(trim[1]);
+      if (!year || year[1]!==modelYear(row) || group.series!==row["车系"] ||
+          !priceSegment(trim[2]) || priceSegment(trim[2])!==priceSegment(row["官方指导价"]) ||
+          flagged(row[AUDIT].notes.get("官方指导价"))) { return; }
+      for (var field of [AUDIO_BRAND,AMPLIFIER,"扬声器数量"]) {
+        var readings=trim[3][field];
+        if (!Array.isArray(readings) || !readings.length ||
+            !readings.every(v=>typeof v==="string" && /^[●○] [^|<>\r\n]{1,64}$/.test(v))) { continue; }
+        var newer = row[EQUIPMENT_FACTS]?.get(field)?.some(f=>f.source==="汽车之家" &&
+          String(f.tag).slice(-16, -8)>=group.snapshotDate.replace(/-/g,""));
+        if (newer) { continue; }
+        var notes=row[AUDIT].notes, note=notes.get(field) || {column:field,status:"原始记录",facts:[]};
+        if (field==="扬声器数量") {
+          if (!readings.every(v=>/^[●○] [1-9]\d?$/.test(v))) { continue; }
+          var observed=numericObservations(field,row[field]);
+          if (observed===null || observed.some(n=>!readings.some(v=>Number(v.slice(2))===n))) { continue; }
+          if (/[●○]\s*\d/.test(row[field] || "")) { continue; }
+          var confirmed=readings.map(v=>v.slice(2));
+          if (new Set(confirmed).size!==confirmed.length) { continue; }
+          if (!note.facts.length && row[field]) { note.facts.push({source:"归档",text:row[field],raw:String(row[field])}); }
+          row[field]=readings.join("|");
+          note.status="按配置分项";
+          note.namedOptions=true;
+          note.presentation=readings;
+        }
+        for (var reading of readings) {
+          note.facts.push({source:"汽车之家",text:reading,raw:field+" · "+reading+" · "+group.snapshotDate});
+        }
+        notes.set(field,note);
+      }
+    });
+  }
+
+  function projectAudio(row) {
+    for (var field of [AUDIO_BRAND,AMPLIFIER]) {
+      if (row[field]==null && !row[AUDIT].notes.has(field) && !row[EQUIPMENT_FACTS]?.has(field)) { continue; }
+      var result=audioProjection(field,row[field],row);
+      var note=row[AUDIT].notes.get(field) || {column:field,facts:[]};
+      note.status=result.status;
+      note.audio=result;
+      if (result.lines.length) { note.presentation=result.lines; }
+      else { delete note.presentation; }
+      row[AUDIT].notes.set(field,note);
+      if (!result.values.length) { delete row[field]; continue; }
+      if (field===AMPLIFIER) {
+        row[field]=result.values.length===1 ? result.values[0] : result.values;
+      } else {
+        row[field]=result.entries.map(x=>(x.mark ? x.mark+" " : "")+x.name).join("|");
+      }
+    }
   }
 
   function equipmentLabelKey(label) {
@@ -6352,6 +6694,12 @@ const CarsCore = (() => {
     if (column==="导航辅助驾驶" && row && row[ROAD_FACTS]) { return row[ROAD_FACTS].lines.join("\n"); }
     var report = row && row[AUDIT] && row[AUDIT].notes.get(column);
     if (report && report.presentation) { return report.presentation.join("\n"); }
+    if (column===AMPLIFIER || column===AUDIO_BRAND) {
+      return audioProjection(column,rawValue,row).lines.join("\n") || "-";
+    }
+    if (numericKinds.has(columnType(column)) && typeof rawValue==="string") {
+      rawValue=quantityParts(rawValue).join("|");
+    }
     if (measurementPatterns.has(column) && Array.isArray(rawValue)) { return rawValue.join(" | "); }
     var text = rawValue == null || rawValue === "" ? "-" : String(rawValue);
     text = markedEquipment(column, text, row);
@@ -6575,6 +6923,7 @@ const CarsCore = (() => {
           ? filter.values.join("、") : rangeBoundText(side ? range[side] : filter && filter.value);
         input.placeholder = side ? (side === "min" ? "最小" : "最大") : (widthClass ? "筛选" : "筛选 " + (column === KEY_TYPES ? "钥匙类型" : column));
         if (column === "车型名称") { input.placeholder = "输入车型或选品牌、车系、年款"; }
+        input.dataset.fieldType=columnType(column) || (numeric ? "number" : "text");
         input.setAttribute("aria-label", column + (side ? " " + input.placeholder : " 筛选"));
         inputs.push(input);
         controls.appendChild(input);
@@ -7222,7 +7571,7 @@ const CarsCore = (() => {
         note.presentation.forEach(function (line) {
           var reading = document.createElement("div");
           reading.className = "fact-value";
-          reading.textContent = line;
+          renderEquipmentText(reading,line);
           td.appendChild(reading);
         });
         return;
@@ -7318,6 +7667,9 @@ const CarsCore = (() => {
     } else {
       applyTableColumnWidthsToHead(visibleColumns, widthMap);
     }
+    // Rebuilding the header can commit the focused range input on blur.
+    // If that already rendered newer rows, this pass must not clear them.
+    if (epoch !== state.tableRenderEpoch) { return; }
     var offset = 0;
     els.tableBody.textContent = "";
     els.emptyState.hidden = rows.length !== 0;
@@ -7452,7 +7804,13 @@ const CarsCore = (() => {
     checkbox.dataset.column = column;
     var text = document.createElement("span");
     text.textContent = column === KEY_TYPES ? "钥匙类型" : column;
-    if (depth > 0) { label.title = columnLineage(column,index).join(" / "); }
+    var type=columnType(column);
+    if (type) {
+      var names={number:"数值",interval:"数值区间",enum:"枚举",multiEnum:"多值枚举",
+        equipment:"配置状态",date:"日期",text:"文本",model:"车型"};
+      label.dataset.fieldType=type;
+      label.title=columnLineage(column,index).join(" / ")+" · "+names[type];
+    } else if (depth > 0) { label.title = columnLineage(column,index).join(" / "); }
     label.appendChild(checkbox);
     label.appendChild(text);
     return label;
@@ -8237,6 +8595,20 @@ const CarsCore = (() => {
       if (dateNumber != null) { return dateNumber; }
       return String(rawDate);
     }
+    if (level.field===AUDIO_BRAND) {
+      var names=audioEntries(AUDIO_BRAND,row[level.field]).map(entry=>entry.name);
+      return names.length ? names.join("|") : null;
+    }
+    if (level.field==="报价采集日期") { return row[level.field] || null; }
+    if (numericKinds.has(columnType(level.field))) {
+      var readings=numericObservations(level.field,row[level.field]);
+      if (!readings || !readings.length) { return null; }
+      if (level.field===AMPLIFIER) {
+        var standard=row[AUDIT]?.notes.get(AMPLIFIER)?.audio?.entries.find(e=>e.mark==="●");
+        if (standard) { return standard.name; }
+      }
+      return level.dir==="desc" ? Math.max(...readings) : Math.min(...readings);
+    }
     var number = firstNumber(row[level.field]);
     return number == null ? null : number;
   }
@@ -8583,6 +8955,18 @@ const CarsCore = (() => {
     var lines = [columns.map(csvEscape).join(",")];
     rows.forEach(function (row) {
       lines.push(columns.map(function (column) {
+        if (column===AMPLIFIER || column===AUDIO_BRAND) {
+          var audio=row[AUDIT]?.notes.get(column)?.audio;
+          if (audio) {
+            if (column===AMPLIFIER && audio.values.length===1 && !flagged(row[AUDIT].notes.get(column))) {
+              return csvEscape(audio.values[0]);
+            }
+            return csvEscape(audio.lines.join("|"));
+          }
+        }
+        if (numericKinds.has(columnType(column)) && typeof row[column]==="string") {
+          return csvEscape(quantityParts(row[column]).join("|"));
+        }
         return csvEscape(column === "车型名称" ? formatTableModelDisplayName(row, columns) : row[column]);
       }).join(","));
     });
@@ -8660,6 +9044,16 @@ const CarsCore = (() => {
         return;
       }
       var filter = restored[column];
+      if (standard===AUDIO_BRAND && filter?.operator==="oneOf" && Array.isArray(filter.values)) {
+        restored[column]={...filter,values:Array.from(new Set(filter.values.map(audioChoice)))};
+      }
+      if (standard===AMPLIFIER && filter?.value!=null && ["equals","contains","gte","lte"].includes(filter.operator)) {
+        var converted=watts(String(filter.value).trim());
+        if (converted!=null) {
+          restored[column]={operator:"range",min:filter.operator==="lte"?"":String(converted),
+            max:filter.operator==="gte"?"":String(converted)};
+        }
+      }
       if (filter && measurementPatterns.has(standard) && filter.value != null) {
         var number = measurementValue(standard, filter.value);
         if (typeof number === "number") {
@@ -9768,6 +10162,8 @@ const CarsCore = (() => {
     state.rows = state.rows.map(applyVerifiedDrivingAssistPairs);
     applyComputeOptions(state.rows, state.computeFeed);
     attachEquipmentFacts(state.rows, aliases);
+    attachAudioSnapshots(state.rows);
+    state.rows.forEach(projectAudio);
     state.rows.forEach(projectFeatureLists);
     navigationEvidence(state.rows);
     var cityCondition = (state.config.conditions || []).find(function (condition) {
