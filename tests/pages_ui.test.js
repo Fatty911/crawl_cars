@@ -6067,16 +6067,16 @@ test("verified subitem statuses vary by exact SKU and newer batches supersede ea
   h.state.mode="table";
   const display = (r, name=field)=>h.formatTableCellDisplayText(name,r[name],r);
   const [a,b,c]=h.state.rows;
-  assert.equal(display(a),"○ 自适应巡航\n○ 全速自适应巡航");
-  assert.equal(display(b),"● 自适应巡航\n● 全速自适应巡航");
-  assert.equal(display(c),"自适应巡航\n全速自适应巡航","no transfer by model name or position");
-  assert.equal(display(a,"驾驶辅助影像"),"倒车影像\n○ 360度全景影像");
+  assert.equal(display(a),"○ 全速自适应巡航");
+  assert.equal(display(b),"● 全速自适应巡航");
+  assert.equal(display(c),"全速自适应巡航","no transfer by model name or position");
+  assert.equal(display(a,"驾驶辅助影像"),"倒车影像\n○ 360°全景影像");
   assert.equal(display(a,"前排座椅功能"),"● 加热\n○ 通风");
   assert.equal(inputs[0][field],raw);
   h.state.visibleColumns=new Set(["车型名称",field]);
   h.renderEverything();
   const lines=descendants(elements.get("tableBody")).filter(el=>el.className?.includes("equipment-optional"));
-  assert.deepEqual(lines.map(e=>e.textContent).sort(),["○ 自适应巡航","○ 全速自适应巡航"].sort());
+  assert.deepEqual(lines.map(e=>e.textContent).sort(),["○ 全速自适应巡航"]);
   h.state.columnFilters={[field]:{operator:"oneOf",values:["全速自适应巡航（选配）"]}};
   assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称),["甲"]);
   h.state.marketFeed={[key("12781")]:{equipment:{[field]:["aws-raw-20261212T010000Z",raw.split("|"),[]]}}};
@@ -6096,7 +6096,8 @@ test("public Model 3 and P7 retain the actual standard subitems, not positional 
   assert.equal(h.state.rows.length,2);
   for(const r of h.state.rows){
     for(const name of ["巡航系统","驾驶辅助影像"]){
-      const expected = name==="巡航系统" ? ["自适应巡航","全速自适应巡航"] : r[name].split("|");
+      const expected = name==="巡航系统" ? ["全速自适应巡航"] : ["车侧盲区影像","倒车影像"];
+      if (name==="驾驶辅助影像" && r.车系==="小鹏P7")expected.unshift("540°全景影像");
       assert.equal(h.formatTableCellDisplayText(name,r[name],r),expected.map(v=>"● "+v).join("\n"));
     }
   }
@@ -6143,7 +6144,7 @@ test("full SKU names, no-quote rendering, list line breaks and optional cost mar
   assert.equal(display("电芯品牌","宁德时代 / 宁德时代(江苏时代) / 中创新航 / 卫蓝科技"),
     "宁德时代\n宁德时代(江苏时代)\n中创新航\n卫蓝科技");
   assert.equal(display("电池特有技术","底部「防弹涂层」、CTB一体化电池技术"),"底部「防弹涂层」\nCTB一体化电池技术");
-  assert.equal(display("驾驶辅助影像","360度全景影像 / 车侧盲区影像"),"360度全景影像\n车侧盲区影像");
+  assert.equal(display("驾驶辅助影像","360度全景影像 / 车侧盲区影像"),"360°全景影像\n车侧盲区影像");
   assert.equal(display("蓝牙/数字钥匙","手机蓝牙钥匙 / NFC/RFID钥匙 / 智能手表/手环钥匙"),
     "手机蓝牙钥匙\nNFC/RFID钥匙\n智能手表/手环钥匙");
   for(const field of ["道路交通标识识别","自动泊车","遥控移动车辆","车辆召唤功能"]) {
@@ -6405,7 +6406,7 @@ test("cruise enum uses explicit capabilities only and keeps optional status with
   assert.deepEqual(Array.from(h.state.rows,r=>r[k]||""),["","○ 自适应巡航","● 全速自适应巡航","","自适应巡航"]);
   assert.deepEqual(Array.from(h.enumChoices(k)).sort(),["自适应巡航","自适应巡航（选配）","全速自适应巡航"].sort());
   h.state.columnFilters={[k]:{operator:"oneOf",values:["自适应巡航"]}};
-  assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称).sort(),["乙","戊"].sort());
+  assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称).sort(),["乙","丙","戊"].sort());
   h.state.columnFilters={[k]:{operator:"oneOf",values:["全速自适应巡航"]}};
   assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称),["丙"]);
 });
@@ -6430,4 +6431,104 @@ test("display projections preserve manufacturer distinctions and autonomous swit
   assert.match(r.方向盘功能,/○ 加热/);
   assert.match(r.电动车窗,/● 前排\|○ 第二排/);
   assert.match(r.特色掉头技术,/坦克转弯\|○ 圆规掉头/);
+});
+
+test("enum display keeps upgrades, distinct scopes and misleading substrings apart",()=>{
+  const {hooks:h}=catalogueApp(),display=h.formatTableCellDisplayText;
+  assert.equal(display("巡航系统","自适应巡航|全速自适应巡航"),"全速自适应巡航");
+  assert.equal(display("巡航系统","● 自适应巡航|○ 全速自适应巡航"),"● 自适应巡航\n○ 全速自适应巡航");
+  assert.equal(display("电动车窗","● 前排|● 后排|● 第二排",{"座位数(个)":"5"}),"● 前排\n● 后排");
+  assert.equal(display("电动车窗","前排|后排|第二排",{"座位数(个)":"7",座椅布局:"2+3+2"}),"前排\n第二排");
+  assert.equal(display("电动车窗","后排|第二排|第三排",{"座位数(个)":"7"}),"第二排\n第三排");
+  assert.equal(display("电动车窗","后排|○ 第二排",{"座位数(个)":"7"}),"后排\n○ 第二排");
+  assert.equal(display("车窗一键升降","主驾驶位|驾驶位|前排|全车"),"全车");
+  assert.equal(display("无钥匙进入范围","驾驶位|前排"),"前排");
+  assert.equal(display("无钥匙进入范围","● 前排|○ 全车"),"● 前排\n○ 全车");
+  assert.equal(display("安全带未系提醒","前排|第二排"),"前排\n第二排");
+  assert.equal(display("手机无线充电功率","50|50W"),"50W");
+  assert.equal(display("进气形式","涡轮增压|双涡轮增压"),"双涡轮增压");
+  assert.equal(display("后制动器类型","陶瓷通风盘式 / 通风盘式"),"陶瓷通风盘式");
+  assert.equal(display("驾驶辅助影像","360度全景影像|540°全景影像|倒车影像"),"540°全景影像\n倒车影像");
+  for(const [column,val] of [["备胎","全尺寸|非全尺寸"],["中控屏幕材质","LED|OLED"],["4G/5G网络","4G|5G"]]){
+    const t=display(column,val);
+    for(const v of val.split("|"))assert.ok(t.split(/[|\n]/).includes(v),column+" "+t);
+  }
+});
+
+test("scope-based matching keeps old labels and includes upgrades without inventing optional status",()=>{
+  const {hooks:h}=catalogueApp();
+  h.initializeRows([{...row("仅易车",2026,"升级"),巡航系统:"全速自适应巡航",电动车窗:"前排|第二排",
+    车窗一键升降:"全车",驾驶辅助影像:"360度全景影像",驾驶模式选择:"ECO/经济"},
+    {...row("仅懂车帝",2026,"基础"),巡航系统:"自适应巡航",电动车窗:"前排",车窗一键升降:"前排"}]);
+  h.clearAllFilters();
+  const matched=(field,val)=>{
+    h.state.columnFilters={[field]:{operator:"oneOf",values:[val]}};
+    return Array.from(h.getFilteredRows(),r=>r.车型名称).sort();
+  };
+  assert.deepEqual(matched("巡航系统","自适应巡航"),["升级","基础"].sort());
+  assert.deepEqual(matched("巡航系统","全速自适应巡航"),["升级"]);
+  assert.deepEqual(matched("巡航系统","自适应巡航（选配）"),[]);
+  assert.deepEqual(matched("车窗一键升降","前排"),["升级","基础"].sort());
+  assert.deepEqual(matched("电动车窗","后排"),["升级"]);
+  assert.deepEqual(matched("驾驶辅助影像","360度全景影像"),["升级"]);
+  assert.deepEqual(matched("驾驶模式选择","ECO/经济"),["升级"]);
+});
+
+test("HIMA documents require the official URL, energy, price, geometry and a unique, compatible trim",()=>{
+  const {hooks:h}=catalogueApp();
+  const doc={id:"hima:shangjie:h5",url:"https://hima.auto/shangjie/h5/configuration/",series:"尚界H5",
+    title:"尚界H5参数配置-鸿蒙智行官网",sha256:"a".repeat(64),checked:Math.floor(Date.now()/1000),year:"",
+    trims:[{name:"纯电Pro长续航版",price:"17.98",energy:"纯电动",drive:"后驱",values:{"长(mm)":"4780","轴距(mm)":"2840","整备质量(kg)":"1960"}}]};
+  const r={...row("仅易车",2026,"尚界H5 2026款 纯电 Pro 长续航"),品牌:"尚界",车系:"尚界H5",
+    官方指导价:"17.98万",能源类型:"纯电动","长(mm)":"4780","轴距(mm)":"2840","整备质量(kg)":"1965"};
+  function read(data,car){
+    h.state.trimFeeds=[{version:1,documents:[data]}];h.initializeRows([car]);
+    return h.fieldNotes(h.state.rows[0]).get("整备质量(kg)")?.official;
+  }
+  assert.equal(read(doc,r).value,"1960");
+  assert.equal(h.state.rows[0]["整备质量(kg)"],"1965");
+  for(const patch of [{品牌:"别家"},{能源类型:"增程式"},{"轴距(mm)":"2850"},{官方指导价:"17.88万"},{车型名称:r.车型名称+"四驱"}])assert.ok(!read(doc,{...r,...patch}));
+  for(const patch of [{url:doc.url+"extra"},{id:"hima:shangjie:h6"},{year:"2026"},{trims:doc.trims.concat(doc.trims)}])assert.ok(!read({...doc,...patch},r));
+});
+
+test("urban and highway scope never inherit the adjacent mark",()=>{
+  const {hooks:h}=catalogueApp(),k="导航辅助驾驶";
+  const input=(name,extra)=>({...row("仅汽车之家",2026,name),辅助驾驶路段:"●城市路段 / 高速路段",...extra});
+  h.initializeRows([input("甲",{}),input("乙",{高速辅助驾驶:"○"}),input("丙",{辅助驾驶路段:"○城市路段 / ●高速路段"}),
+    input("丁",{辅助驾驶路段:"●城市路段"}),input("戊",{辅助驾驶路段:"●城市路段 / 不支持高速路段"})]);
+  const display=r=>h.formatTableCellDisplayText(k,r[k],r);
+  assert.deepEqual(Array.from(h.state.rows,display),["● 城市路段\n？ 高速路段","● 城市路段\n○ 高速路段",
+    "○ 城市路段\n● 高速路段","● 城市路段","● 城市路段\n× 高速路段"]);
+  h.clearAllFilters();
+  h.state.columnFilters={[k]:{operator:"oneOf",values:["高速路段（选配）"]}};
+  assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称),["乙"]);
+  h.state.columnFilters={[k]:{operator:"oneOf",values:["高快领航"]}};
+  assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称).sort(),["甲","乙","丙"].sort());
+});
+
+test("road snapshots fill only the unique matching provider version and never overwrite explicit options",()=>{
+  const {hooks:h}=catalogueApp(),k="导航辅助驾驶";
+  h.state.config.reviewedEvidence.roadSections=[{series:"测试车系",sha256:"a".repeat(64),snapshotDate:"2026-12-14",
+    trims:[["81536","2026款 甲","20万","●","○"]]}];
+  const sku={...row("仅汽车之家",2026,"甲"),车款ID:"81536",辅助驾驶路段:"●城市路段 / 高速路段"};
+  const display=patch=>{h.initializeRows([{...sku,...patch}]);const r=h.state.rows[0];return h.formatTableCellDisplayText(k,r[k],r);};
+  assert.equal(display({}),"● 城市路段\n○ 高速路段");
+  for(const patch of [{车款ID:"81537"},{官方指导价:"21万"},{年款:"2025"},{车系:"别的车系"}])assert.match(display(patch),/？ 高速路段/);
+  assert.match(display({高速辅助驾驶:"●"}),/● 高速路段/);
+  h.state.marketFeed={"汽车之家|81536|测试品牌|测试车系|2026":{"辅助驾驶路段":["2026-12-15","aws-raw-20261215T000000Z","●城市路段 / 高速路段"]}};
+  assert.match(display({}),/？ 高速路段/);
+});
+
+test("short features pair in a grid while long items span both columns; filter values stay intact",()=>{
+  const {hooks:h,elements}=catalogueApp(),col="远程控制";
+  const values=["车门控制","车窗控制","车况查询/诊断","车辆定位/寻车","车主服务（查找充电桩、加油站、停车场等）","○ 座椅通风"];
+  h.initializeRows([{...row("易车",2026,"示例"),[col]:values.join("|")}]);
+  h.clearAllFilters();h.state.mode="table";h.state.visibleColumns=new Set(["车型名称",col]);h.renderEverything();
+  const grid=descendants(elements.get("tableBody")).find(n=>n.className==="enum-cell-grid");
+  assert.ok(grid);
+  assert.deepEqual(grid.children.map(n=>n.textContent),values);
+  assert.ok(grid.children[4].className.includes("enum-cell-wide"));
+  assert.ok(grid.children[5].className.includes("equipment-optional"));
+  assert.equal(h.state.rows[0][col],values.join("|"));
+  assert.ok(h.enumChoices(col).includes("车况查询/诊断"));
 });

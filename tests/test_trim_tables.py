@@ -102,3 +102,76 @@ def test_seed_covers_requested_tables_and_trims_have_identity():
     for doc in docs.values():
         assert len(doc["sha256"]) == 64 and doc["url"].startswith("https://")
         assert all(x["name"] and x["price"] and x["values"] for x in doc["trims"])
+
+
+def _hima_page(names=("尚界H5 纯电 Pro", "尚界H5 纯电 Pro长续航版")):
+    def row(key, *cells, header=False):
+        body = "".join('<div class="mc-col-1">' + cell + "</div>" for cell in cells)
+        kind = "line line-header" if header else "line"
+        return (f'<div class="{kind}"><div class="line-head">{key}</div>'
+                f'<div class="list">{body}</div></div>')
+
+    return ("<title>尚界H5参数配置-鸿蒙智行官网</title>" +
+            row("配置项/配置名称", *names, header=True) +
+            row("建议零售价", "￥165,800", "¥179,800") +
+            row("长×宽×高（mm）<sup>1</sup>", "4780×1910×1657", "4780×1910×1657") +
+            row("轴距（mm）", "2840", "2840") +
+            row("能源类型", "纯电动", "纯电动") +
+            row("整备质量（kg）", "1985") +
+            row("驱动形式", "●单电机后驱", "●后驱○四驱") +
+            row("电池容量<sup>2</sup>（kWh）", "●64.6", "●64.6/○80")).encode()
+
+
+def test_hima_discovers_official_slugs_only_and_rejects_ambiguous_versions():
+    menu = b"<title>" + "尚界官网".encode() + b"</title>" + b"".join(
+        ('<a href="' + url + '"></a>').encode() for url in [
+            "https://hima.auto/shangjie/h5/", "https://hima.auto/shangjie/h5/",
+            "https://hima.auto/shangjie/z7t/", "https://hima.auto/shangjie/h5/?next=https://other",
+            "https://hima.auto/shangjie/h5/../", "https://hima.auto.attacker.invalid/shangjie/z8/",
+            "https://hima.auto/wenjie/m7-new/", "https://hima.auto/shangjie/service/"])
+    assert tables.hima_menu("shangjie", menu) == ["h5", "z7t"]
+    with pytest.raises(ValueError):
+        tables.hima_table("shangjie", "h6", _hima_page())
+    with pytest.raises(ValueError):
+        tables.hima_table("shangjie", "h5", _hima_page(("尚界H5纯电Pro", "尚界H5纯电Pro")))
+    with pytest.raises(ValueError):
+        tables.hima_table("shangjie", "h5", _hima_page(("尚界H5纯电Pro", "尚界H6纯电Max")))
+    with pytest.raises(ValueError):
+        tables.hima_table("shangjie", "h5", _hima_page().replace("¥179,800".encode(), b""))
+    with pytest.raises(ValueError):
+        tables.hima_table("shangjie", "h5", _hima_page().replace("纯电动".encode(), "增程式".encode()))
+
+
+def test_hima_unaligned_rows_and_option_bundles_do_not_become_default_specs():
+    doc = tables.hima_table("shangjie", "h5", _hima_page())
+    assert doc["series"] == "尚界H5" and not doc["year"]
+    assert doc["url"] == "https://hima.auto/shangjie/h5/configuration/"
+    a, b = doc["trims"]
+    assert a["price"] == "16.58" and b["price"] == "17.98"
+    assert a["values"]["电池能量(kWh)"] == "64.6" and "电池能量(kWh)" not in b["values"]
+    assert a["drive"] == "后驱" and "drive" not in b
+    for item in (a, b):
+        assert "整备质量(kg)" not in item["values"]
+        assert item["values"]["轴距(mm)"] == "2840"
+        assert item["values"]["高(mm)"] == "1657"
+
+
+def test_hima_refusal_pauses_the_host_and_holds_the_refused_page_next_time():
+    calls = []
+
+    def fetch(url):
+        if not url.startswith(tables.HIMA):
+            return b"{}"
+        calls.append(url)
+        if url == "https://hima.auto/zhijie/":
+            return '<title>智界官网</title><a href="https://hima.auto/zhijie/r7/"></a>'.encode()
+        raise ValueError("http_403")
+
+    first = tables.refresh(fetch=fetch)
+    key = "hima:zhijie:r7"
+    assert first["pending"][key] == "http_403"
+    assert calls == [tables.HIMA + "zhijie/", tables.HIMA + "zhijie/r7/configuration/"]
+    calls.clear()
+    second = tables.refresh(first, fetch)
+    assert second["pending"][key] == "access_on_hold"
+    assert tables.HIMA + "zhijie/r7/configuration/" not in calls

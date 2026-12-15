@@ -1458,6 +1458,21 @@ td .equipment-line,
   white-space: normal;
   line-height: 1.45;
 }
+td .enum-cell-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px 8px;
+  text-align: left;
+  align-items: baseline;
+}
+td .enum-cell-grid .enum-cell-wide { grid-column: 1 / -1; }
+td .enum-cell-grid .equipment-line {
+  font-size: 13px;
+  line-height: 1.35;
+  text-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+td .equipment-unknown { color: var(--muted); }
 td .equipment-optional,
 .card-meta .equipment-optional { color: #818b95; font-weight: 400; }
 

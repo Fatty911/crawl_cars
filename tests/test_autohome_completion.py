@@ -139,6 +139,15 @@ class AutohomeCompletionTests(unittest.TestCase):
                          [{"value": s} for s in ("● 城市路段|○ 高速路段", "○ 城市路段|○ 高速路段",
                                                 "○ 高速路段", "城市路段|○ 高速路段")])
 
+    def test_highway_and_city_text_markers_are_independent(self):
+        rows = [{"paramconflist": [{"sublist": [
+            {"name": "城市路段", "value": "标配"},
+            {"name": "高速路段", "value": marker},
+        ]}]} for marker in (" 标配 ", "选配", "未配备", "")]
+        self.assertEqual(self.autohome.build_value_items(rows, 0, "辅助驾驶路段"),
+                         [{"value": "●城市路段 / " + text} for text in
+                          ("●高速路段", "○高速路段", "不支持高速路段", "高速路段")])
+
     def test_mixed_equipment_keeps_status_per_subitem_outside_navigation(self):
         specs = [{"paramconflist": [{"sublist": [
             {"name": "加热", "value": "●"}, {"name": "通风", "value": "○"},

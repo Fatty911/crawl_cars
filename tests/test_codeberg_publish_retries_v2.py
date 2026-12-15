@@ -46,13 +46,32 @@ git() {
     ls-remote)
       test "$*" = 'ls-remote --exit-code origin refs/heads/pages'
       printf '%s\n' readback >> "$TRACE"
-      if [[ "$SCENARIO" = missing-readback ]]; then return 1; fi
+      if [[ "$SCENARIO" = missing-readback || "$SCENARIO" = quota-readback ]]; then return 1; fi
       if [[ "$SCENARIO" = readback-retries ]] && [[ "$(grep -c '^readback$' "$TRACE")" -lt 3 ]]; then return 1; fi
       printf '%s\trefs/heads/pages\n' "$(cat "$REMOTE")" ;;
     -c)
       test "$*" = '-c pack.window=0 -c pack.threads=1 -c pack.compression=1 push origin HEAD:refs/heads/pages'
       printf '%s\n' "push:$(git -C unused rev-parse HEAD)" >> "$TRACE"
       case "$SCENARIO" in
+        quota|quota-*|wrong-quota)
+          echo "remote: " >&2
+          if [[ "$SCENARIO" = wrong-quota ]]; then
+            echo 'remote: other service: Quota exceeded' >&2
+          else
+            echo 'remote: Forgejo: Quota exceeded        ' >&2
+          fi
+          echo "To ssh://codeberg.org/xuerui911/crawl-cars.git" >&2
+          if [[ "$SCENARIO" != quota-incomplete ]]; then
+            echo ' ! [remote rejected] HEAD -> pages (pre-receive hook declined)' >&2
+          fi
+          echo "error: failed to push some refs to 'ssh://git@codeberg.org/xuerui911/crawl-cars.git'" >&2
+          case "$SCENARIO" in
+            quota-mixed) echo 'fatal: authentication failed' >&2 ;;
+            quota-changed) printf %s "$MOVED" > "$REMOTE" ;;
+            quota-accepted) printf %s "$EXPECTED" > "$REMOTE" ;;
+            quota-fatal) return 128 ;;
+          esac
+          return 1 ;;
         lost-ack) printf %s "$EXPECTED" > "$REMOTE"; return 1 ;;
         changed-branch) printf %s "$MOVED" > "$REMOTE"; return 1 ;;
         missing-readback|push-exhausted) return 1 ;;
@@ -76,6 +95,14 @@ git() {
     ("changed-branch", 1, 1, 1),
     ("missing-readback", 1, 1, 1),
     ("push-exhausted", 1, 3, 1),
+    ("quota", 1, 1, 0),
+    ("quota-mixed", 1, 3, 1),
+    ("quota-incomplete", 1, 3, 1),
+    ("quota-fatal", 1, 3, 1),
+    ("wrong-quota", 1, 3, 1),
+    ("quota-changed", 1, 1, 1),
+    ("quota-accepted", 1, 1, 0),
+    ("quota-readback", 1, 1, 1),
     ("readback-retries", 1, 1, 0),
 ])
 def test_codeberg_retries_only_exact_updates_and_checks_authoritative_readback(
@@ -94,7 +121,9 @@ def test_codeberg_retries_only_exact_updates_and_checks_authoritative_readback(
         "cnb-data-20261201-remerged-verified-r123a1\n", encoding="utf-8")
     remote = tmp_path / "remote.txt"
     remote.write_text(BASE, encoding="ascii")
-    env = dict(os.environ, SCENARIO=scenario, TRACE=str(trace), REMOTE=str(remote),
+    output, summary = tmp_path / "output", tmp_path / "summary"
+    env = dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary),
+               SCENARIO=scenario, TRACE=str(trace), REMOTE=str(remote),
                RUNNER_TEMP=str(runner), GITHUB_WORKSPACE=str(ROOT),
                CODEBERG_PAGES_DEPLOY_KEY="fixture-only" if scenario != "no-key" else "",
                CODEBERG_COMMIT_EMAIL="fixture@example.invalid",
@@ -103,6 +132,16 @@ def test_codeberg_retries_only_exact_updates_and_checks_authoritative_readback(
                          env=env, capture_output=True, text=True, timeout=15)
     events = trace.read_text().splitlines()
     assert run.returncode == result, (events, run.stderr)
+    verify = next(s for s in workflow["jobs"]["publish"]["steps"]
+                  if s.get("name") == "Verify both deployed Pages sites")
+    assert verify["if"] == f"steps.{step['id']}.outputs.quota_blocked != 'true'"
+    if scenario == "quota":
+        assert output.read_text().strip() == "quota_blocked=true"
+        assert BASE in summary.read_text() and remote.read_text() == BASE
+        assert "::notice::" in run.stdout and "::error::" not in run.stdout
+        assert events.count("readback") == 1
+    else:
+        assert not output.exists()
     assert events.count("clone") == clone_attempts
     assert [entry for entry in events if entry.startswith("push:")] == [f"push:{EXPECTED}"] * push_attempts
     if scenario == "unchanged-after-failure":

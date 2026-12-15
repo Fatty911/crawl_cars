@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@main
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -88,6 +88,7 @@ jobs:
           python scripts/prepare_cloudflare_payload.py --input verified-site --output codeberg-site --max-bytes 26214400
 
       - name: Update the existing Codeberg Pages branch
+        id: codeberg_update
         env:
           CODEBERG_PAGES_DEPLOY_KEY: ${{ secrets.CODEBERG_PAGES_DEPLOY_KEY }}
           CODEBERG_COMMIT_EMAIL: ${{ secrets.CODEBERG_COMMIT_EMAIL }}
@@ -151,11 +152,26 @@ jobs:
               GIT_AUTHOR_EMAIL="$CODEBERG_COMMIT_EMAIL" GIT_COMMITTER_EMAIL="$CODEBERG_COMMIT_EMAIL" \
               git -C "$target" commit -m "Publish verified Pages data $RELEASE_TAG"
             expected="$(git -C "$target" rev-parse HEAD)"
+            # Only the exact Forgejo quota refusal for our single ref is benign.
+            # A transport error, another rejection or a mixed diagnostic fails closed.
+            quota_only() {
+              awk '
+                { sub(/[[:space:]]+$/, "") }
+                /^remote: Forgejo: Quota exceeded$/ { quota++; next }
+                /^ ! \[remote rejected\] HEAD -> pages \(pre-receive hook declined\)$/ { rejected++; next }
+                /^remote:$/ || /^$/ || /^To ssh:\/\/(git@)?codeberg\.org\/xuerui911\/crawl-cars(\.git)?$/ || /^error: failed to push some refs to / { next }
+                { other=1 }
+                END { exit !(quota==1 && rejected==1 && !other) }
+              ' "$1"
+            }
             for delay in 0 2 5; do
               if (( delay > 0 )); then sleep "$delay"; fi
+              push_log="$clone_root/push-$delay.log"
               if git -C "$target" -c pack.window=0 -c pack.threads=1 -c pack.compression=1 \
-                  push origin HEAD:refs/heads/pages; then
+                  push origin HEAD:refs/heads/pages 2>"$push_log"; then
                 break
+              else
+                push_status=$?
               fi
               actual="$(read_pages_tip)"
               if [[ "$actual" = "$expected" ]]; then break; fi
@@ -163,6 +179,13 @@ jobs:
                 echo '::error::Codeberg Pages branch changed; retain the remote history'
                 exit 1
               fi
+              if [[ "$delay" == 0 && "$push_status" == 1 ]] && quota_only "$push_log"; then
+                printf 'quota_blocked=true\n' >> "$GITHUB_OUTPUT"
+                printf '::notice::Codeberg Pages quota exhausted. Skipped publication; the previous revision is unchanged.\n'
+                printf 'Codeberg Pages skipped (Forgejo storage quota). Retained %s. The next release will try again.\n' "$base" >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+              cat "$push_log" >&2
             done
           fi
           expected="$(git -C "$target" rev-parse HEAD)"
@@ -173,6 +196,7 @@ jobs:
           fi
 
       - name: Verify both deployed Pages sites
+        if: steps.codeberg_update.outputs.quota_blocked != 'true'
         run: |
           set -euo pipefail
           target="$RUNNER_TEMP/codeberg-pages"

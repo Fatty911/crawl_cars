@@ -15,6 +15,8 @@ import requests
 MG = "https://www.saicmg.com/"
 DEEPAL = "https://deepal.com.cn/car/configuration?car={}&source=1&sort=1"
 XPENG = "https://www.xiaopeng.com/{}/configuration.html"
+HIMA = "https://hima.auto/"
+HIMA_BRANDS = {"zhijie": "智界", "xiangjie": "享界", "shangjie": "尚界", "zunjie": "尊界", "wenjie": "问界"}
 HOLD = {401, 402, 403, 451}
 DAY = 86400
 
@@ -281,6 +283,129 @@ def download(url):
         return bytes(data)
 
 
+def hima_menu(brand, raw):
+    """Read the manufacturer's own catalogue, never follow an arbitrary href."""
+    require(brand in HIMA_BRANDS)
+    doc = BeautifulSoup(raw.decode("utf8"), "html.parser")
+    require(doc.title and HIMA_BRANDS[brand] in compact(doc.title.get_text()))
+    prefix = HIMA + brand + "/"
+    slugs = {}
+    for link in doc.select("a[href]"):
+        url = link["href"]
+        if not url.startswith(prefix):
+            continue
+        match = re.fullmatch(r"([a-z]{1,3}\d{1,3}t?(?:-new)?)/", url[len(prefix):])
+        if match:
+            slugs[match[1]] = None
+    require(slugs)
+    return list(slugs)[:5]
+
+
+def hima_table(brand, slug, raw):
+    require(brand in HIMA_BRANDS and re.fullmatch(r"[a-z]{1,3}\d{1,3}t?(?:-new)?", slug))
+    url = HIMA + brand + "/" + slug + "/configuration/"
+    code = slug.removesuffix("-new").upper()
+    make = HIMA_BRANDS[brand]
+    series = make + code
+    doc = BeautifulSoup(raw.decode("utf8"), "html.parser")
+    require(doc.title)
+    title = compact(doc.title.get_text())
+    require(re.fullmatch(make + "新?" + code + r"(?:Ultra)?参数配置表?-(?:鸿蒙智行|华为)官网", title))
+    for footnote in doc.select("sup"):
+        footnote.decompose()
+
+    def text(cell):
+        return compact(cell.get_text()).replace("\u2060", "")
+
+    # Divide on actual header rows. Merged cells do not establish positional
+    # identity; only use complete one-cell-per-trim rows from the same sheet.
+    sheets = []
+    for line in doc.select(".line"):
+        heading = line.find("div", recursive=False)
+        if not heading:
+            continue
+        key = text(heading)
+        if line.find_parent(class_="table-mob-show"):
+            continue
+        nodes = line.select(".list > div")
+        cells = [text(cell) for cell in nodes]
+        if "line-header" in line.get("class", []):
+            if any("six-seat-title" in node.get("class", []) for node in nodes):
+                cells = []
+                for node in nodes:
+                    classes = node.get("class", [])
+                    if "five-seat-title" in classes or "six-seat-title" in classes:
+                        continue
+                    seats = [seat for seat in ("five", "six") if seat + "-seat-car" in classes]
+                    require(len(seats) == 1)
+                    cells.append(text(node) + ("五座" if seats == ["five"] else "六座"))
+            require("配置名称" in key and 0 < len(cells) <= 40)
+            sheets.append((cells, {}))
+        elif sheets and cells and key:
+            headers, entries = sheets[-1]
+            if len(cells) != len(headers):
+                # Some tables span the same exterior measurements across
+                # powertrain/seat groups. Only a unanimous figure can be used.
+                if (key not in {"轴距(mm)", "长×宽×高(mm)"} or len(cells) < 2 or len(set(cells)) != 1
+                        or not all(re.search("[五六]座$", h) for h in headers)):
+                    continue
+                cells = cells[:1] * len(headers)
+            if key in entries and entries[key] != cells:
+                entries[key] = None  # conflicting duplicate label
+            else:
+                entries[key] = cells
+    require(0 < len(sheets) <= 6)
+    result = None
+    seen = set()
+    for labels, entries in sheets:
+        prices = entries.get("建议零售价") or entries.get("全国建议零售价")
+        require(prices)
+        names = []
+        for label in labels:
+            name = re.sub("^" + make + "新?" + code, "", label)
+            require(name and not re.match(r"^(?:问界|智界|享界|尊界|尚界|[A-Z]\d{1,3})", name))
+            names.append(name)
+        lines = []
+        for key, cells in entries.items():
+            if not cells:
+                continue
+            if key in {"电池容量(kWh)", "电池电量(kWh)"}:
+                key = "电池能量(kWh)"
+                cells = [v.removeprefix("●") for v in cells]
+            lines.append((key, cells))
+        sheet = table(series, url, raw, title, names, [v.removeprefix("¥") for v in prices], lines)
+        for i, trim in enumerate(sheet["trims"]):
+            def value(label):
+                return entries[label][i] if entries.get(label) else ""
+
+            seat = re.search("([五六])座$", trim["name"])
+            if seat:
+                count = "5" if seat[1] == "五" else "6"
+                require(trim["values"].get("座位数(个)", count) == count)
+                trim["values"]["座位数(个)"] = count
+            energy = value("能源类型") or trim["name"]
+            if "增程" in energy:
+                trim["energy"] = "增程式"
+            elif "纯电" in energy:
+                trim["energy"] = "纯电动"
+            require(not ("增程" in trim["name"] and trim.get("energy") != "增程式"))
+            require(not ("纯电" in trim["name"] and trim.get("energy") != "纯电动"))
+            for attr, label, pattern in (("drive", "驱动形式", r"前驱|后驱|四驱"),
+                                         ("lidar", "激光雷达", r"\d{2,4}线")):
+                tokens = set(re.findall(pattern, value(label)))
+                if len(tokens) == 1 and "○" not in value(label):
+                    trim[attr] = tokens.pop()
+            key = (trim["name"], trim["price"])
+            require(key not in seen)
+            seen.add(key)
+        if result is None:
+            result = sheet
+        else:
+            result["trims"].extend(sheet["trims"])
+    require(len(result["trims"]) <= 80)
+    return result
+
+
 def refresh(previous=None, fetch=download, render=None):
     now = int(time.time())
     previous = previous or {}
@@ -327,8 +452,29 @@ def refresh(previous=None, fetch=download, render=None):
                         if new not in codes and len(codes) < 10:
                             codes.append(new)
 
+    # One host-wide budget, including the brand menus. collect() pauses all
+    # HIMA requests on refusal and retains the explicit hold across runs.
+    deadline = time.monotonic() + 65
+    for brand in HIMA_BRANDS:
+        if time.monotonic() >= deadline or "hima" in paused:
+            break
+        prefix = "hima:" + brand + ":"
+        menu = collect(prefix + "menu", lambda: hima_menu(brand, fetch(HIMA + brand + "/")))
+        for slug in menu or []:
+            key = prefix + slug
+            if time.monotonic() >= deadline:
+                pending.setdefault(key, "budget")
+                continue
+            url = HIMA + brand + "/" + slug + "/configuration/"
+            add(key, lambda: hima_table(brand, slug, fetch(url)))
+
     # Retain a known good parse only for a temporary failure. Never renew its date.
     for doc in previous.get("documents", []):
+        if (str(doc.get("id", "")).startswith("hima:") and doc["id"] not in pending
+                and not any(x["id"] == doc["id"] for x in documents)
+                and (time.monotonic() >= deadline or "hima" in paused or
+                     doc["id"].rsplit(":", 1)[0] + ":menu" in pending)):
+            pending[doc["id"]] = "menu_unavailable"
         if (doc.get("id") in pending and pending[doc["id"]] not in blocked
                 and 0 <= now - doc.get("checked", 0) < 7 * DAY):
             documents.append(doc)

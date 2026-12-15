@@ -28,10 +28,11 @@ def test_refresh_is_verified_sparse_ordered_and_excludes_hardware(tmp_path):
     ingest("20261209T010000", 经销商报价="11万", 哨兵模式_千里眼="不支持")
     assert data[key][PRICE][-1] == "20万"
     assert data[key]["哨兵模式/千里眼"][-1] == "●"
-    last = ingest("20261213T010000", 经销商报价="18万起", 哨兵模式_千里眼="-", 辅助驾驶路段="○城市路段")
+    last = ingest("20261213T010000", 经销商报价="18万起", 哨兵模式_千里眼="-", 辅助驾驶路段="○城市路段", 高速辅助驾驶="●")
     assert data[key][PRICE][-1] == "18万起"
     assert data[key]["哨兵模式/千里眼"][0] == "2026-12-12"
     assert data[key]["辅助驾驶路段"][-1] == "○城市路段"
+    assert data[key]["高速辅助驾驶"][-1] == "●"
     (last / "autoHome_aws.json").write_bytes(b"[]")
     with pytest.raises(ValueError):
         update(data, last, "aws-raw-20261213T010000Z")
