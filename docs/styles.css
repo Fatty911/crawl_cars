@@ -1433,7 +1433,7 @@ td.col-multiline-cell {
 .column-major-group { border-bottom: 1px solid #e1e9ed; padding-bottom: 10px; }
 .column-major-group > h3 { font-size: 14px; color: #243d4a; margin: 12px 0 6px; }
 .column-minor-group > summary { color: #526875; font-size: 12px; cursor: pointer; padding: 6px 0; }
-.charging-group > summary { cursor: pointer; color: var(--accent-strong); font-size: 12px; padding: 6px 0 4px 10px; }
+.column-family > summary, .charging-group > summary { cursor: pointer; color: var(--accent-strong); font-size: 12px; padding: 6px 0 4px 10px; }
 .column-minor-group label { padding-left: 10px; }
 .column-minor-group label.column-sub-item { padding-left: 24px; color: #415966; }
 .column-minor-group label.column-sub-item-deep { padding-left: 38px; color: #526875; }
@@ -1498,7 +1498,9 @@ td .equipment-optional,
 .sku-audit, .fact-confirmed, .fact-warning { display: block; font-size: 11px; line-height: 1.5; }
 .sku-audit, .fact-warning { color: #8d4a05; }
 .fact-confirmed { color: var(--accent-strong); }
-td .fact-value, .fact-evidence { white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
+td .fact-value, .fact-evidence { white-space: pre-line; overflow-wrap: anywhere; line-height: 1.45; }
+td.col-multiline-cell { overflow-wrap: anywhere; text-wrap: pretty; }
+th[data-parent] .col-header-text { border-inline-start: 2px solid #aad4d6; padding-inline-start: 3px; }
 .fact-evidence { text-align: left; font-size: 12px; padding: 5px 0; border-top: 1px solid var(--border); }
 .fact-evidence a { margin-inline-start: 6px; }
 .sku-details[open] { max-height: 340px; overflow: auto; }

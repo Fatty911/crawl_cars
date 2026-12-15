@@ -7,6 +7,16 @@ import pytest
 from deploy.oem import trim_tables as tables
 
 
+def test_consumption_requires_units_and_never_guesses_cycle_from_source():
+    column = "百公里耗电量(kWh/100km)"
+    for cycle in ("CLTC", "WLTC", "NEDC", "WLTP", "EPA"):
+        assert tables.extract(cycle + "综合工况电能消耗量（kWh/100km）", "14.0") == {column: cycle + ":14.0"}
+    assert tables.extract(column, "18.5kWh/100km") == {column: "18.5"}
+    for key, value in (("百公里电耗", "12"), (column, "10/11"), (column, "-"), (column, "0"),
+                       ("实测" + column, "14"), ("CLTC百公里耗电量(L/100km)", "15")):
+        assert not tables.extract(key, value)
+
+
 def mg_data():
     return json.dumps({
         "title": "2026款MG4",
