@@ -2388,6 +2388,7 @@ const CarsCore = (() => {
       notes.set(column, {column:column, facts:originalFacts,
         status:pending ? (certain ? "冲突" : "差异待核") : "原始记录"});
     });
+    row[ENTRY_REPORTS]=collectEntry(items.length ? items : [row]);
     delete row[SKU_INPUTS];
     row[AUDIT] = {notes:notes, agrees:witnesses};
     return row;
@@ -3912,20 +3913,144 @@ const CarsCore = (() => {
     });
   }
 
-  var KEYLESS_ENTRY_LOCATIONS = new Set([
-    "驾驶位", "主驾驶位", "主驾", "副驾驶位", "副驾", "前排", "第一排",
-    "后排", "第二排", "全车", "四门"
+  var ENTRY="无钥匙进入", ENTRY_SCOPE="无钥匙进入范围";
+  var ENTRY_FIELDS=[ENTRY,ENTRY_SCOPE,"无钥匙进入功能","无钥匙进入系统"];
+  var ENTRY_REPORTS=Symbol("keylessEntryReports");
+  var ENTRY_NAMES=new Map([
+    ["驾驶位","主驾驶位"],["主驾","主驾驶位"],["主驾驶","主驾驶位"],["主驾驶位","主驾驶位"],
+    ["副驾驶位","副驾驶位"],["副驾","副驾驶位"],["第一排","前排"],["前排","前排"],
+    ["后排","后排"],["第二排","第二排"],["全车","全车"],["四门","四门"]
   ]);
 
-  function normalizeKeylessEntryScope(row) {
-    var observations = splitDisplaySegments(row["无钥匙进入功能"]);
-    if (!observations.length || !observations.every(function (part) {
-      return stripSourceSegmentPrefix(part).split(/\s*[/／]\s*/).every(function (location) {
-        return KEYLESS_ENTRY_LOCATIONS.has(location.trim());
+  // Read before alias folding: providers put a location, an availability
+  // symbol or both under any of these headings. Retain negative evidence.
+  function collectEntry(items) {
+    var facts=[];
+    items.forEach(function (item) {
+      var sources=atomicSources(item["数据来源"]), series=seriesOnlySources(item["数据来源"]);
+      if (sources.length && sources.every(source=>series.has(source))) { return; }
+      var origin=sources.length===1 && !series.has(sources[0]) ? sources[0] : "来源未细分";
+      ENTRY_FIELDS.forEach(function (field) {
+        splitDisplaySegments(item[field]).forEach(function (raw) {
+          var provider=/^(汽车之家|懂车帝|易车)[:：]/.exec(raw);
+          if (provider && series.has(provider[1])) { return; }
+          var source=provider ? provider[1] : origin;
+          stripSourceSegmentPrefix(raw).split(/\s*[／/、]\s*/).forEach(function (piece) {
+            var text=piece.trim();
+            var mark=/^(?:○|◯|选配|选装)|[（(]选[配装][）)]$/.test(text) ? "○" :
+              /^(?:●|标配|标准配置)/.test(text) ? "●" : /^(?:×|无|不支持|未配备|否|没有)$/.test(text) ? "×" : "";
+            var location=ENTRY_NAMES.get(text.replace(/^(?:●|○|◯|标配|支持|选装|选配)\s*/,"")
+              .replace(/[（(](?:标配|选装|选配)[）)]$/,"").trim()) || "";
+            if (mark || location || /^(?:有|是|支持|配备)$/.test(text)) {
+              facts.push({source,field,mark,location,text,raw:field+" · "+raw});
+            }
+          });
+        });
       });
-    })) { return; }
-    row["无钥匙进入范围"] = mergeSpellingAliasValues([row["无钥匙进入范围"], row["无钥匙进入功能"]]);
-    delete row["无钥匙进入功能"];
+    });
+    return facts;
+  }
+
+  function projectEntry(rows) {
+    var records=new Map();
+    reviewedRules("entryScopes").forEach(function (group) {
+      if (!/^[a-f0-9]{64}$/.test(group.sha256) || !/^\d{4}-\d\d-\d\d$/.test(group.snapshotDate) ||
+          !Array.isArray(group.trims)) { return; }
+      group.trims.forEach(function (item) {
+        if (Array.isArray(item) && /^\d+$/.test(item[0])) {
+          records.set(item[0],records.has(item[0]) ? null : {group,item});
+        }
+      });
+    });
+    var unique=CarsCore.uniqueIndex(rows.flatMap(row=>(row[SKU_SOURCE_LINKS]||[])
+      .filter(link=>link.source==="汽车之家" && records.get(link.id)).map(link=>({row,link}))),e=>e.link.id);
+    var proofs=new Map();
+    unique.forEach(function (hit,id) {
+      if (!hit) { return; }
+      var {group,item}=records.get(id),r=hit.row;
+      var year=/^(20\d\d)款/.exec(item[1]);
+      if (!year || year[1]!==modelYear(r) || cleanText(group.series)!==cleanText(r["车系"]) ||
+          !priceSegment(item[2]) || priceSegment(item[2])!==priceSegment(r["官方指导价"]) ||
+          flagged(r[AUDIT].notes.get("官方指导价")) || !Array.isArray(item[3]) ||
+          !item[3].every(v=>/^[●○]/.test(v) && ENTRY_NAMES.has(v.slice(1)))) { return; }
+      proofs.set(r,proofs.has(r) ? null : {source:"汽车之家",date:group.snapshotDate,terms:item[3],url:hit.link.url});
+    });
+    rows.forEach(function (row) {
+      var original=row[ENTRY_REPORTS] || [], evidence=[], proof=proofs.get(row);
+      delete row[ENTRY_REPORTS];
+      var facts=original.slice();
+      for (var field of ENTRY_FIELDS) {
+        for (var fact of row[EQUIPMENT_FACTS]?.get(field) || []) {
+          if (fact.source==="汽车之家" && proof && fact.tag.slice(8,16)<=proof.date.replace(/-/g,"")) { continue; }
+          if (fact.source==="汽车之家") { proof=null; }
+          for (var [key,mark] of [["standard","●"],["optional","○"]]) {
+            for (var name of fact[key]) {
+              var location=ENTRY_NAMES.get(name);
+              if (location) { facts.push({source:fact.source,field,mark,location,text:mark+name,raw:fact.tag}); }
+            }
+          }
+        }
+      }
+      if (proof) {
+        evidence.push(proof.url);
+        proof.terms.forEach(function (value) {
+          facts.push({source:proof.source,field:"无钥匙进入功能",mark:value[0],location:ENTRY_NAMES.get(value.slice(1)),
+            text:value,raw:proof.url});
+        });
+      }
+      if (!facts.length) {
+        if (seriesOnlySources(row["数据来源"]).size) { ENTRY_FIELDS.forEach(field=>{ delete row[field]; }); }
+        return;
+      }
+      var notes=row[AUDIT].notes;
+      ENTRY_FIELDS.forEach(function (name) { delete row[name]; notes.delete(name); });
+      var scopes=new Map(), flags=new Set();
+      facts.forEach(function (fact) {
+        if (fact.mark) { flags.add(fact.mark); }
+        if (!fact.location) { return; }
+        if (!scopes.has(fact.location)) { scopes.set(fact.location,new Map()); }
+        var claims=scopes.get(fact.location);
+        if (!claims.has(fact.mark)) { claims.set(fact.mark,new Set()); }
+        claims.get(fact.mark).add(fact.source);
+      });
+      var statusConflict=flags.has("×") && facts.some(f=>f.mark!=="×");
+      var split=flags.has("○") && flags.has("●");
+      var upgrades=split && facts.some(a=>a.location && a.mark==="●" && facts.some(b=>
+        b.mark==="○" && b.source===a.source && b.field===a.field &&
+        MORE_SPECIFIC["位置"][b.location]?.includes(a.location)));
+      var conflict=statusConflict || (split && !upgrades);
+      var status=conflict ? "差异待核" : flags.has("×") ? "不支持" :
+        flags.has("●") ? "标配" : flags.has("○") ? "选配" : "支持";
+      var labels={"标配":"● 标配","选配":"○ 选配","不支持":"× 不支持","支持":"支持"};
+      var sources=Array.from(new Set(facts.map(f=>f.source+" · "+f.field+"："+f.text)));
+      var lines=conflict ? Array.from(new Set(facts.filter(f=>f.mark || statusConflict)
+        .map(f=>f.source+"："+(f.mark==="×" ? "不支持" : f.mark==="○" ? "选配" : f.mark==="●" ? "标配" : "支持"))))
+        : [labels[status]];
+      row[ENTRY]=conflict ? (statusConflict ? "支持|不支持" : "支持") : status;
+      notes.set(ENTRY,{column:ENTRY,status:conflict ? "冲突" : "按配置分项",facts,presentation:lines,
+        evidence:evidence.concat(sources),terms:statusConflict ? [] : conflict ? ["支持"] : [status]});
+      if (!scopes.size) { return; }
+      var readings=[], sameScopeConflict=false;
+      scopes.forEach(function (claims,name) {
+        if (claims.size>1) { claims.delete(""); }
+        if (claims.size>1) { sameScopeConflict=true; }
+        claims.forEach((providers,mark)=>readings.push({name,mark,providers:Array.from(providers)}));
+      });
+      readings.sort((a,b)=>["●","","○"].indexOf(a.mark)-["●","","○"].indexOf(b.mark));
+      var disputed=statusConflict || sameScopeConflict || (scopes.size>1 && !(upgrades && readings.length===2));
+      var scopeLines=readings.map(function (v) {
+        return (v.mark ? v.mark+" " : "")+v.name+(disputed ? "（"+v.providers.join("、")+"）" : "");
+      });
+      var terms=readings.map(v=>v.name+(v.mark==="○" ? "（选配）" : ""));
+      if (disputed) {
+        // Filter on the intersection only. Never promote the widest report.
+        var levels=readings.map(v=>[v.name,...(MORE_SPECIFIC["位置"][v.name] || [])]);
+        terms=statusConflict ? [] : levels[0].filter(name=>levels.every(set=>set.includes(name)));
+      }
+      row[ENTRY_SCOPE]=readings.map(v=>(v.mark ? v.mark+" " : "")+v.name).join("|");
+      notes.set(ENTRY_SCOPE,{column:ENTRY_SCOPE,status:disputed ? "差异待核" : "按配置分项",
+        facts,presentation:scopeLines,terms,evidence:evidence.concat(sources)});
+    });
   }
 
   var MIRROR_MEMORY_VALUES = ["记忆", "位置记忆", "记忆功能", "后视镜记忆", "外后视镜记忆", "后视镜记忆功能", "外后视镜记忆功能"];
@@ -4122,7 +4247,6 @@ const CarsCore = (() => {
       normalizeHeaderMeasurements(next);
       normalizeLabelValues(next);
       normalizeSeatLayoutOptions(next);
-      normalizeKeylessEntryScope(next);
       normalizeSensorCounts(next);
       normalizeParenthesizedValueColumns(next);
       normalizeTrunkPowerInterface(next);
@@ -5379,6 +5503,10 @@ const CarsCore = (() => {
   }
 
   function enumTerms(column, value, row) {
+    if (column===ENTRY || column===ENTRY_SCOPE) {
+      var entry=row?.[AUDIT]?.notes.get(column);
+      if (entry?.terms) { return entry.terms; }
+    }
     if (column===AUDIO_BRAND) {
       var named=row?.[AUDIT]?.notes.get(column)?.audio || audioProjection(column,value,row);
       return Array.from(new Set(named.entries.map(e=>e.name+(e.mark==="○" ? "（选配）" : ""))));
@@ -5679,6 +5807,9 @@ const CarsCore = (() => {
     activeColumnFilterKeys.forEach(function (column) {
       var filter = state.columnFilters[column];
       var facets = column === "车型名称" && filter.operator === "oneOf" ? modelFacetGroups(filter.values) : null;
+      var entryValues=filter.operator==="oneOf" ? filter.values : [filter.value];
+      if (column===ENTRY && Array.isArray(entryValues) && entryValues.length &&
+          entryValues.every(v=>ENTRY_NAMES.has(String(v).replace(/（选配）$/,"")))) { column=ENTRY_SCOPE; }
       rows = rows.filter(function (row) {
         if (facets && facets.size) {
           for (var [field, allowed] of facets) {
@@ -5691,6 +5822,7 @@ const CarsCore = (() => {
           // In the Chinese catalogue the plain choice means available. Keep
           // the qualified choice for users explicitly requesting optional trims.
           var available = terms.map(function (term) { return term.replace(/（选配）$/, ""); });
+          if (column===ENTRY && available.some(v=>v==="标配" || v==="选配")) { available.push("支持"); }
           if (column === "巡航系统" && available.includes("全速自适应巡航")) {
             available.push("自适应巡航");
           }
@@ -5713,9 +5845,19 @@ const CarsCore = (() => {
               return enumSpelling(column,name)+(mark || "");
             });
           });
+          if (column===ENTRY || column===ENTRY_SCOPE) { return choices.some(v=>available.includes(v) || terms.includes(v)); }
           return CarsCore.matchesEnum(choices,terms.concat(available),columnObservedTerms(row[column]));
         }
+        if (column===ENTRY_SCOPE && ["contains","equals","not_contains"].includes(filter.operator) &&
+            ENTRY_NAMES.has(filter.value)) {
+          var locations=enumTerms(column,row[column],row).map(v=>v.replace(/（选配）$/,""));
+          var match=locations.includes(ENTRY_NAMES.get(filter.value));
+          return filter.operator==="not_contains" ? !match : match;
+        }
         if (filter.operator === "present") {
+          if (column===ENTRY_SCOPE || column===ENTRY) {
+            return enumTerms(column,row[column],row).some(term=>term!=="不支持");
+          }
           if (numericKinds.has(columnType(column))) { return Boolean(numericObservations(column,row[column])?.length); }
           return columnObservedTerms(row[column]).length > 0;
         }
@@ -6243,7 +6385,7 @@ const CarsCore = (() => {
         var name = field === "遥控钥匙类型" ? KEY_TYPES :
           /^(前|后)轮胎$/.test(field) ? field+"规格" : aliases[field] || VERIFIED_SPELLING_ALIASES[field] || field;
         if (name!==AMPLIFIER && name!==AUDIO_BRAND && !SPEC_KEYS.includes(name) &&
-            (typeof row[name] !== "string" || !isObservedColumnSegment(row[name]))) { return; }
+            !ENTRY_FIELDS.includes(name) && (typeof row[name] !== "string" || !isObservedColumnSegment(row[name]))) { return; }
         var facts = row[EQUIPMENT_FACTS] || (row[EQUIPMENT_FACTS] = new Map());
         if (!facts.has(name)) { facts.set(name, []); }
         facts.get(name).push(fact);
@@ -9470,6 +9612,7 @@ const CarsCore = (() => {
   }
 
   function snapshotColumnName(column) {
+    if (column==="无钥匙进入功能" || column==="无钥匙进入系统") { return ENTRY; }
     if (column==="远程控制功能") { return "远程控制"; }
     if (column === "遥控钥匙类型" || column === "钥匙类型") { return KEY_TYPES; }
     if (column === "感应雨刷功能" || column === "雨量感应式雨刷") { return "感应雨刷方式"; }
@@ -9488,6 +9631,15 @@ const CarsCore = (() => {
 
   function restoreColumnFilters(filters) {
     var restored = Object.assign({}, filters || {});
+    for (var old of ENTRY_FIELDS) {
+      var rule=restored[old];
+      if (!rule || old===ENTRY_SCOPE || restored[ENTRY_SCOPE]) { continue; }
+      var values=rule.operator==="oneOf" ? rule.values : [rule.value];
+      if (Array.isArray(values) && values.length && values.every(v=>ENTRY_NAMES.has(String(v).replace(/（选配）$/,"")))) {
+        restored[ENTRY_SCOPE]=rule;
+        delete restored[old];
+      }
+    }
     // Reuse exact selections from older identity columns. Preserve free-text
     // restrictions as removable chips when they cannot be expressed as a list.
     var model = restored["车型名称"];
@@ -9613,6 +9765,9 @@ const CarsCore = (() => {
       var restoredColumns = snapshot.visibleColumns.map(displayColumnForSnapshot).filter(function (column) {
         return state.columns.indexOf(column) !== -1;
       });
+      if (restoredColumns.includes(ENTRY) && state.columnFilters[ENTRY_SCOPE] && state.columns.includes(ENTRY_SCOPE)) {
+        restoredColumns.push(ENTRY_SCOPE);
+      }
       if (snapshot.visibleColumns.length && !restoredColumns.length) {
         restoredColumns = (state.config.defaultVisibleColumns || []).filter(function (column) {
           return state.columns.indexOf(column) !== -1;
@@ -10648,6 +10803,7 @@ const CarsCore = (() => {
     applyComputeOptions(state.rows, state.computeFeed);
     attachEquipmentFacts(state.rows, aliases);
     state.rows.forEach(restoreEnumDetails);
+    projectEntry(state.rows);
     state.rows.forEach(projectKnownValues);
     reconcileEquipment(state.rows);
     state.rows.forEach(projectRemoteActions);

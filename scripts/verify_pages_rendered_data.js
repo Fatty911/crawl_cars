@@ -93,6 +93,9 @@ function loadAppHooks() {
       groupRowsBySeries: groupRowsBySeries,
       getFilteredRows: getFilteredRows,
       normEnumValue: normEnumValue,
+      mergeYicheSkuSlugs,
+      sources: row=>row[SKU_SOURCE_LINKS] || skuSourceLinks(row),
+      navigation: row=>row[ROAD_FACTS]?.lines.join("|") || row["导航辅助驾驶"],
       state: state
     };
   }());`
@@ -100,11 +103,11 @@ function loadAppHooks() {
   try {
     vm.runInNewContext(source, context, { filename: appPath });
   } catch (e) {
-    console.error("VM ERROR:", e && e.message);
+    process.stderr.write("VM ERROR: "+(e && e.message)+"\n");
     process.exit(2);
   }
   if (!context.window.CARS_TEST_HOOKS) {
-    console.error("hooks missing; window keys:", Object.keys(context.window).slice(0, 20).join(","));
+    process.stderr.write("hooks missing; window keys: "+Object.keys(context.window).slice(0, 20).join(",")+"\n");
     process.exit(2);
   }
   return context.window.CARS_TEST_HOOKS;
@@ -116,7 +119,26 @@ const rows = JSON.parse(fs.readFileSync(dataPath, "utf8"));
 assert.ok(Array.isArray(rows) && rows.length >= minRows,
   `行数不足: ${rows.length} < ${minRows}`);
 
+const site=path.resolve(path.dirname(dataPath),"..");
+function readConfig(file, fallback) {
+  const name=path.join(site,file);
+  return fs.existsSync(name) ? JSON.parse(fs.readFileSync(name,"utf8")) : fallback;
+}
+hooks.state.config=readConfig("frontend-filter-conditions.json",require("../config/filter_conditions.json"));
+hooks.state.yicheSkuSlugs=hooks.mergeYicheSkuSlugs(
+  readConfig("yiche-sku-series.json",require("../docs/yiche-sku-series.json")),
+  readConfig("yiche-sku-series-additions.json",require("../docs/yiche-sku-series-additions.json")));
+hooks.state.marketReferences=readConfig("dealer-references.json",require("../docs/dealer-references.json"));
+hooks.state.computeFeed=readConfig("assist-options.json",require("../docs/assist-options.json"));
+hooks.state.makerFeed=readConfig("oem-snapshot.json",require("../docs/oem-snapshot.json"));
+hooks.state.marketFeed=readConfig("data/market-observations.json",[])[0];
+hooks.state.equipmentSnapshot=readConfig("equipment-snapshot.json",require("../docs/equipment-snapshot.json"));
+hooks.state.trimFeeds=[readConfig("oem-trims.json",null),readConfig("oem-trims-live.json",null)];
 hooks.initializeRows(rows);
+const relations=require("./attribute_relations.js");
+const audit=relations.inspect(hooks.state.rows,hooks.navigation);
+relations.checkPreservation(audit,rows,hooks.state.rows,hooks.sources,hooks.state.config.columnAliases || {},hooks.navigation);
+relations.report(audit);
 const filteredRows = hooks.getFilteredRows();
 const groups = hooks.groupRowsBySeries(filteredRows);
 
@@ -137,7 +159,7 @@ Object.keys(EXPECTED_SERIES_RANGE).forEach((name) => {
   const { min, max } = EXPECTED_SERIES_RANGE[name];
   if (actual < min || actual > max) {
     seriesFail = true;
-    console.error(`系列 ${name}: 预期 ${min}-${max} 行, 实际 ${actual} 行`);
+    process.stderr.write(`系列 ${name}: 预期 ${min}-${max} 行, 实际 ${actual} 行\n`);
   }
 });
 if (seriesFail) { process.exit(1); }
@@ -167,4 +189,4 @@ rows.forEach((r) => {
 });
 assert.ok(dupSources === 0, `数据来源重复标签行 ${dupSources} 条`);
 
-console.log(`✅ 部署数据验证通过: ${rows.length} 行, 系列 ${Object.keys(EXPECTED_SERIES_RANGE).join("/")} 在预期范围内, 能源类型/数据来源干净`);
+process.stdout.write(`✅ 部署数据验证通过: ${rows.length} 行, 系列 ${Object.keys(EXPECTED_SERIES_RANGE).join("/")} 在预期范围内, 能源类型/数据来源干净\n`);
