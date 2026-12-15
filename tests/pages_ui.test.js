@@ -6619,3 +6619,19 @@ test("Kia catalogue attaches only to a flagged field and never adds a manufactur
   h.state.trimFeeds=[{version:1,documents:[{...doc,url:"https://example.org/vehicles/thenewk3/specs/109/"}]}];
   h.initializeRows([car]);assert.ok(!h.fieldNotes(h.state.rows[0]).get(field).official);
 });
+
+test("legacy consumption and explicitly timed charge fields reuse numeric columns",()=>{
+  const {hooks:h}=catalogueApp();
+  const source={...row("仅懂车帝",2026,"甲"),power_consumption_v3:"14.7","充电时间(小时)":"快充0.3小时 / 慢充8小时"};
+  h.initializeRows([source]);
+  const r=h.state.rows[0];
+  assert.equal(String(r["百公里耗电量(kWh/100km)"]),"14.7");
+  assert.equal(String(r["快充时间[h]"]),"0.3");
+  assert.equal(String(r["慢充时间[h]"]),"8");
+  assert.ok(!h.state.columns.includes("power_consumption_v3"));
+  assert.ok(!h.state.columns.includes("充电时间(小时)"));
+  assert.equal(source.power_consumption_v3,"14.7");
+  h.initializeRows([{...source,"充电时间(小时)":"0.3小时"}]);
+  assert.ok(!h.state.rows[0]["快充时间[h]"]);
+  assert.equal(h.state.rows[0].充电说明,"0.3小时");
+});

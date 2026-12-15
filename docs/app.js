@@ -2079,7 +2079,15 @@ const CarsCore = (() => {
         if (raw == null || raw === "" || raw === "-" || typeof raw === "object") { return; }
         if (/^__|ID$|链接$|^上市状态|^选装包列表$|^(?:数据来源|交叉核验|核验来源|车系|车型名称|品牌|年款|源车型名称|易车上市状态)$/.test(field)) { return; }
         var key = field === "遥控钥匙类型" ? KEY_TYPES : aliases[field] || VERIFIED_SPELLING_ALIASES[field] || field;
-        var use = /(?:电耗|耗电|电能消耗)/.test(field) && consumptionField(field);
+        if (field==="充电时间(小时)") {
+          durationParts(raw).forEach(function ([name,reading]) {
+            var provider=/^(汽车之家|懂车帝|易车)[:：]/.exec(reading);
+            add(name,provider?provider[1]:origin,stripSourceSegmentPrefix(reading),field+" · "+raw);
+          });
+          return;
+        }
+        var use = field==="power_consumption_v3" ? ENERGY_USE :
+          /(?:电耗|耗电|电能消耗)/.test(field) && consumptionField(field);
         if (use) {
           var pieces = splitDisplaySegments(raw).filter(part => isObservedColumnSegment(stripSourceSegmentPrefix(part)));
           var readings = pieces.map(part => consumptionReading(use,field,part));
@@ -3541,6 +3549,7 @@ const CarsCore = (() => {
   }
 
   var VERIFIED_SPELLING_ALIASES = {
+    "power_consumption_v3": "百公里耗电量(kWh/100km)",
     "180°透明底盘": "底盘透视",
     "180°透明底盘系统": "底盘透视",
     "180°透明底盘_2": "底盘透视",
@@ -3889,6 +3898,19 @@ const CarsCore = (() => {
     return mapped.length ? mergeSpellingAliasValues([existing, mapped.join("|")]) : existing;
   }
 
+  function durationParts(raw) {
+    var parts = [];
+    for (var entry of splitDisplaySegments(raw)) {
+      var src = /^(?:汽车之家|懂车帝|易车)[:：]/.exec(entry);
+      for (var item of stripSourceSegmentPrefix(entry).split(/\s*[,，、／/]\s*/)) {
+        var m = /^(快充|慢充)\s*(\d+(?:\.\d+)?)\s*(?:小时|h)$/i.exec(item.trim());
+        if (!m || !(Number(m[2])>0)) { return []; }
+        parts.push([m[1]+"时间[h]",(src ? src[0] : "")+canonicalDecimal(m[2])]);
+      }
+    }
+    return parts;
+  }
+
   function normalizeRowColumns(rows) {
     var aliasMap = columnAliasMap();
     var evidenceColumns = typedEquipmentColumns();
@@ -3984,6 +4006,16 @@ const CarsCore = (() => {
           next[standard] = mergeSpellingAliasValues(values, SCALAR_LEGACY_ALIAS_COLUMNS.has(standard) ? standard : "");
         }
       });
+      if (next["充电时间(小时)"]) {
+        var times=durationParts(next["充电时间(小时)"]);
+        if (times.length) {
+          times.forEach(([name,value])=>{ next[name]=mergeDistinctColumnValues(next[name],value); });
+          delete next["充电时间(小时)"];
+        } else {
+          next["充电说明"]=mergeDistinctColumnValues(next["充电说明"],next["充电时间(小时)"]);
+          delete next["充电时间(小时)"];
+        }
+      }
       normalizeInstrumentSize(row, next);
       normalizeCenterDisplaySize(next);
       normalizeDisplayMeasurements(next);
@@ -6807,9 +6839,11 @@ const CarsCore = (() => {
       return doc.trims.every(t=>/^[1-9]\d{0,8}$/.test(t.modelId) && (!t.year || doc.title.startsWith(t.year+"款"))) &&
         doc.url===prefix+doc.trims[0].modelId+"/" && doc.title.includes(doc.series.replace(/^起亚/,""));
     }
-    return doc.url==="https://www.chery.cn/m/vehicles/"+id[2]+"/carconfig/" &&
-      doc.trims.every(t=>!t.year || t.name.startsWith(t.year+"款")) &&
-      /^(?:瑞虎|艾瑞泽)\d/.test(doc.series) && cleanText(doc.title).includes(cleanText(doc.series));
+    var product=/(瑞虎|艾瑞泽)(\d+)([a-z]*)/i.exec(cleanText(doc.title));
+    if (!product || cleanText(doc.series)!==product[0]) { return false; }
+    var stem=(product[1]==="瑞虎" ? "tiggo" : "arrizo")+product[2]+product[3];
+    return id[2].startsWith(stem) && doc.url==="https://www.chery.cn/m/vehicles/"+id[2]+"/carconfig/" &&
+      doc.trims.every(t=>!t.year || t.name.startsWith(t.year+"款"));
   }
 
   function catalogueMatches(row, doc, trim) {
@@ -7146,7 +7180,7 @@ const CarsCore = (() => {
       var first=items[i], second=items[i+1];
       var pair=short(first) && short(second);
       var size=pair ? Math.ceil(2*Math.max(visualTextWidthPx(first),visualTextWidthPx(second))+32) : 0;
-      if (pair && size<=228) {
+      if (pair && size<=232) {
         width=Math.max(width,size);
         lines.push([first,second]); i++;
       } else { lines.push([first]); }
