@@ -1005,6 +1005,16 @@ const CarsCore = (() => {
     }).filter(function (entry) { return Boolean(entry.body); });
     if (!entries.length) { return rawValue; }
 
+    if (column === "激光雷达点云数量(万/秒)") {
+      // Some feeds include a standalone presence marker alongside the count.
+      // Retain any incompatible values, sources and genuine option markers.
+      var readings = entries.filter(e => !/^(?:●|标配|支持)$/.test(e.body));
+      var parsed = readings.map(e => numericUnitEquivalenceKey(column,e.body));
+      if (parsed.length && parsed.every(Boolean)) {
+        entries = readings.map((e,i) => ({source:e.source,body:parsed[i].display}));
+      }
+    }
+
     if (/质保|保修/.test(column)) {
       entries.forEach(function (entry) { entry.body = warrantyText(entry.body); });
       // Preserve the stricter wording only for matching scope and disclaimer.
@@ -1049,7 +1059,7 @@ const CarsCore = (() => {
       }).join("|");
     }
 
-    if (entries.length > 1 && (column === "激光雷达点云数量(万/秒)" || column === "扬声器数量" || column === "经销商参考价" || column === "VTOL最大对外放电功率" || column === "最大快充功率(kw)")) {
+    if (entries.length > 1 && (column === "扬声器数量" || column === "经销商参考价" || column === "VTOL最大对外放电功率" || column === "最大快充功率(kw)")) {
       var unitKeys = entries.map(function (entry) { return numericUnitEquivalenceKey(column, entry.body); });
       if (unitKeys.every(Boolean)) {
         var firstKey = unitKeys[0].key;

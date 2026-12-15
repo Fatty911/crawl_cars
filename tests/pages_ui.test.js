@@ -6339,9 +6339,12 @@ test("reviewed option rules work across brands only for complete chip and packag
 
 test("orphan package descriptions and equivalent lidar units are handled outside brand rules",()=>{
   const {hooks:h}=catalogueApp(), k="激光雷达点云数量(万/秒)";
-  h.initializeRows([{...row("仅汽车之家",2026,"示例"),[k]:"80-100|80-100万/秒",
+  h.initializeRows([{...row("仅汽车之家",2026,"示例"),[k]:"易车:●|易车:80-100",激光雷达点云数量:"80-100万/秒",
     星光加装包_1:"车门氛围灯/阅读灯",额外双色车顶_1:"纯白/纯黑额外双色车顶",舒适副驾_1:"副驾10向加热座椅"}]);
   assert.ok(!h.state.columns.some(s=>s.endsWith("_1")));
   assert.equal(h.state.rows[0][k],"80-100");
   assert.ok(!h.flagged(h.fieldNotes(h.state.rows[0]).get(k)));
+  h.initializeRows([{...row("仅易车",2026,"示例"),[k]:"易车:●|易车:80-100|懂车帝:120万/秒"}]);
+  assert.match(h.state.rows[0][k],/80-100/);
+  assert.match(h.state.rows[0][k],/120/);
 });
