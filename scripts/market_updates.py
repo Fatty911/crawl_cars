@@ -43,6 +43,19 @@ def equipment_groups(row):
     """Use the status on each named subitem, never infer it from adjacent values."""
     groups = {}
     for key, value in row.items():
+        # Autohome can return an entire option list in one field. Require
+        # explicit marks, complete typed values and no unparsed remainder.
+        if isinstance(value, str) and key in {
+            "前轮胎规格", "后轮胎规格", "摄像头数量", "车内摄像头数量", "车外摄像头数量",
+            "超声波雷达数量", "毫米波雷达数量", "激光雷达数量",
+        }:
+            syntax = r"\d{3}/\d{2}\s*Z?R\d{2}" if "轮胎" in key else r"\d{1,2}(?:个|颗)?"
+            parts = [re.fullmatch(r"([●○◯])\s*(" + syntax + ")", item.strip(), re.I)
+                     for item in re.split(r"\||\s+/\s+", value)]
+            if parts and all(parts):
+                for part in parts:
+                    slot = 0 if part[1] == "●" else 1
+                    groups.setdefault(key, [set(), set()])[slot].add(part[2])
         field, sep, label = key.partition(" - ")
         label = label.strip()
         if (not sep or not field or not label or len(label) > 128 or len(field) > 96

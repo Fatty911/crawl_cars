@@ -201,6 +201,34 @@ def test_hima_unaligned_rows_and_option_bundles_do_not_become_default_specs():
         assert item["values"]["高(mm)"] == "1657"
 
 
+def test_aito_discovery_axle_specific_options_and_scoped_cameras():
+    doc = _hima_page(("问界新M8纯电Pro", "问界新M8纯电Max")).decode().replace(
+        "尚界H5参数配置-鸿蒙智行官网", "问界新M8参数配置表-赛力斯华为联合设计-AITO").replace("line-header", "first-line")
+    doc += '<a href="https://aito.auto/model/m8"></a><a href="https://other.invalid/model/m9/"></a>'
+
+    def line(label, a, b):
+        return (f'<div class="line"><div>{label}</div><div class="list">'
+                f'<div>{a}</div><div>{b}</div></div></div>')
+
+    doc += line("毫米波雷达", "● 5 个 4D 毫米波雷达（含 1 套分布式毫米波雷达）", "●")
+    doc += line("高感知摄像头", "●前视 × 2 个，后视 × 1 个，侧视 ×4 个", "●前视×2个")
+    doc += line("全景摄像头", "● 4 个", "● 4 个")
+    doc += line("20英寸轮毂（前255/50 R20，后275/50 R20）", "●", "—")
+    doc += line("20英寸造型轮毂（前255/50 R20，后275/50 R20）", "○", "—")
+    doc += line("轮胎轮毂", "○ 21英寸轮毂（配 265/45/R21 静音轮胎）", "未公布")
+    assert tables.aito_menu(doc.encode()) == ["m8"]
+    result = tables.hima_table("wenjie", "m8", doc.encode(), aito=True)
+    assert result["url"] == "https://aito.auto/model/m8/configuration/"
+    a, b = result["trims"]
+    assert a["values"]["毫米波雷达数量"] == "5" and a["values"]["车外摄像头数量"] == "11"
+    assert "摄像头数量" not in a["values"] and "车外摄像头数量" not in b["values"]
+    assert "毫米波雷达数量" not in b["values"] and "tyres" not in b
+    assert a["tyres"]["前轮胎规格"] == {"255/50R20": "●", "265/45R21": "○"}
+    assert a["tyres"]["后轮胎规格"] == {"275/50R20": "●", "265/45R21": "○"}
+    with pytest.raises(ValueError):
+        tables.hima_table("wenjie", "m7", doc.encode(), aito=True)
+
+
 def test_hima_refusal_pauses_the_host_and_holds_the_refused_page_next_time():
     calls = []
 

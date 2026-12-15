@@ -4,7 +4,18 @@ import json
 import pytest
 
 from scripts.aws_raw_bundle import pack
-from scripts.market_updates import ASSET, PRICE, previous, update
+from scripts.market_updates import ASSET, PRICE, equipment_groups, previous, update
+
+
+def test_one_field_option_lists_require_named_explicit_status_for_every_value():
+    assert equipment_groups({"前轮胎规格": "● 225/50 R18|○ 245/45 R19",
+                             "后轮胎规格": "225/50 R18 / 245/45 R19",
+                             "摄像头数量": "● 5个 / ○ 11个", "毫米波雷达数量": "3|5",
+                             "车内摄像头数量": "○ 1个|● 1个"}) == {
+        "前轮胎规格": [["225/50 R18"], ["245/45 R19"]],
+        "摄像头数量": [["5个"], ["11个"]],
+    }
+
 
 
 def test_refresh_is_verified_sparse_ordered_and_excludes_hardware(tmp_path):

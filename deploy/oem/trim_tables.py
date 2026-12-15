@@ -20,6 +20,7 @@ KIA_SPECS = KIA + "/assets/~/media/files/genfiles/cmdc.js"
 KIA_VERSIONS = KIA + "/dyk/api/CARS/GetCarModelsWithCarSeriesInfo"
 CHERY = "https://www.chery.cn/m/vehicles/"
 HIMA = "https://hima.auto/"
+AITO = "https://aito.auto/model/"
 HIMA_BRANDS = {"zhijie": "智界", "xiangjie": "享界", "shangjie": "尚界", "zunjie": "尊界", "wenjie": "问界"}
 HOLD = {401, 402, 403, 451}
 DAY = 86400
@@ -71,6 +72,11 @@ def extract(label, value):
             cycle = consumption[1]
             return {"百公里耗电量(kWh/100km)": (cycle.upper() + ":" if cycle else "") + value}
     count = re.fullmatch(r"(毫米波雷达|超声波雷达|激光雷达|扬声器|车外摄像头|车内摄像头|摄像头)(?:数量)?(?:\(个\))?", name)
+    if name == "毫米波雷达":
+        # The distributed set is included in, not in addition to, the stated total.
+        radar = re.fullmatch(r"●?([1-9]\d?)个(?:4D)?毫米波雷达(?:\(含\d套分布式毫米波雷达\))?", text)
+        if radar:
+            return {"毫米波雷达数量": radar[1]}
     if count and re.fullmatch(r"●?\d{1,2}(?:个|颗|只|扬声器)?", text):
         amount = re.search(r"\d+", text)[0]
         if 0 < int(amount) < 80:
@@ -144,6 +150,32 @@ def record_road(trim, road, mark):
     roads[road] = mark
 
 
+TYRE = r"(\d{3}/\d{2})/?(Z?R\d{2})"
+
+
+def wheel_options(trim, label, cell):
+    """Reading order and wheel size alone are not equipment status."""
+    if not re.search("轮毂|轮胎", label):
+        return
+    for part in re.split(r"(?=[●○])", plain(cell)):
+        if not part.startswith(("●", "○")):
+            continue
+        text = label if len(part) == 1 else part[1:]
+        pair = re.search("前" + TYRE + "[,、/]后" + TYRE, text)
+        common = re.search(r"\((?:搭)?配" + TYRE + r"(?:[\u4e00-\u9fff]{0,9})轮胎", text)
+        if pair and len(re.findall(TYRE, text)) == 2:
+            sizes = [pair[1] + pair[2], pair[3] + pair[4]]
+        elif common and len(re.findall(TYRE, text)) == 1:
+            sizes = [common[1] + common[2]] * 2
+        else:
+            continue
+        for axle, size in zip(("前轮胎规格", "后轮胎规格"), sizes):
+            choices = trim.setdefault("tyres", {}).setdefault(axle, {})
+            # Optional wheel designs can use the standard tyre size.
+            if part[0] == "●" or size not in choices:
+                choices[size] = part[0]
+
+
 def table(series, url, raw, title, names, prices, lines, year="", chips=None):
     require(0 < len(names) == len(prices) <= 40)
     require(len(set(map(compact, names))) == len(names))
@@ -153,6 +185,7 @@ def table(series, url, raw, title, names, prices, lines, year="", chips=None):
             continue
         road = navigation_road(label)
         for trim, value in zip(trims, values):
+            wheel_options(trim, plain(label), value)
             if road:
                 # A dash alone may mean not documented. Never infer presence
                 # from another scope or from an unmarked feature name.
@@ -380,16 +413,26 @@ def hima_menu(brand, raw):
     return list(slugs)[:5]
 
 
-def hima_table(brand, slug, raw):
+def aito_menu(raw):
+    doc = BeautifulSoup(raw.decode("utf8"), "html.parser")
+    require(doc.title and "问界" in doc.title.get_text())
+    links = (re.fullmatch(re.escape(AITO) + r"(m\d{1,2}(?:-new)?)/?", a["href"])
+             for a in doc.select("a[href]"))
+    return list(dict.fromkeys(link[1] for link in links if link))[:8]
+
+
+def hima_table(brand, slug, raw, *, aito=False):
     require(brand in HIMA_BRANDS and re.fullmatch(r"[a-z]{1,3}\d{1,3}t?(?:-new)?", slug))
-    url = HIMA + brand + "/" + slug + "/configuration/"
+    require(not aito or (brand == "wenjie" and re.fullmatch(r"m\d{1,2}(?:-new)?", slug)))
+    url = (AITO if aito else HIMA + brand + "/") + slug + "/configuration/"
     code = slug.removesuffix("-new").upper()
     make = HIMA_BRANDS[brand]
     series = make + code
     doc = BeautifulSoup(raw.decode("utf8"), "html.parser")
     require(doc.title)
     title = compact(doc.title.get_text())
-    require(re.fullmatch(make + "新?" + code + r"(?:Ultra)?参数配置表?-(?:鸿蒙智行|华为)官网", title))
+    suffix = r"(?:参数配置表)?-赛力斯华为联合设计(?:-AITO)?" if aito else r"(?:Ultra)?参数配置表?-(?:鸿蒙智行|华为)官网"
+    require(re.fullmatch(make + "新?" + code + suffix, title))
     for footnote in doc.select("sup"):
         footnote.decompose()
 
@@ -408,7 +451,7 @@ def hima_table(brand, slug, raw):
             continue
         nodes = line.select(".list > div")
         cells = [text(cell) for cell in nodes]
-        if "line-header" in line.get("class", []):
+        if ("first-line" if aito else "line-header") in line.get("class", []):
             if any("six-seat-title" in node.get("class", []) for node in nodes):
                 cells = []
                 for node in nodes:
@@ -457,6 +500,17 @@ def hima_table(brand, slug, raw):
             def value(label):
                 return entries[label][i] if entries.get(label) else ""
 
+            # Only sum an exhaustive, disjoint set of exterior positions.
+            positions = value("高感知摄像头")
+            if re.fullmatch(r"●前视×\d个[+,]后视×\d个[+,]侧视×\d个(?:[+,]环视×\d个)?", positions):
+                counts = re.findall(r"×(\d)个", positions)
+                surround = re.fullmatch(r"●(\d)个", value("全景摄像头"))
+                if len(counts) == 3 and surround:
+                    counts.append(surround[1])
+                if len(counts) == 4 and all(int(n) for n in counts):
+                    total = str(sum(map(int, counts)))
+                    require(trim["values"].get("车外摄像头数量", total) == total)
+                    trim["values"]["车外摄像头数量"] = total
             seat = re.search("([五六])座$", trim["name"])
             if seat:
                 count = "5" if seat[1] == "五" else "6"
@@ -678,6 +732,18 @@ def refresh(previous=None, fetch=download, render=None, versions=None):
                 continue
             url = HIMA + brand + "/" + slug + "/configuration/"
             add(key, lambda: hima_table(brand, slug, fetch(url)))
+
+    # AITO operates its own catalogue independently of the HIMA brand menu.
+    deadline = time.monotonic() + 36
+    root = collect("aito:menu", lambda: fetch(AITO + "m8/configuration/"))
+    if root:
+        for slug in collect("aito:models", lambda: aito_menu(root)) or []:
+            key = "aito:wenjie:" + slug
+            if time.monotonic() >= deadline or "aito" in paused:
+                pending.setdefault(key, "budget")
+                continue
+            add(key, lambda: hima_table("wenjie", slug, root if slug == "m8" else
+                                        fetch(AITO + slug + "/configuration/"), aito=True))
 
     # Cap the new adapters independently. A slow catalogue must not starve its peers.
     for make in ("kia", "chery"):
