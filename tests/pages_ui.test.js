@@ -180,11 +180,15 @@ test("new provider ID columns remain internal", () => {
   }
 });
 
-test("Pages hides only the provider-scoped dongchedi car id metadata column", () => {
+test("Pages hides diagnostic IDs and identity fields without hiding unknown equipment", () => {
   const { hooks } = loadAppForTest();
   hooks.state.config = { hiddenByDefault: [], dropIfUniformPositive: [], defaultVisibleColumns: [] };
   assert.equal(hooks.shouldHideColumn("懂车帝车型ID", []), true);
-  ["车型ID", "车系ID", "懂车帝车系ID", "汽车之家车型ID", "易车车型ID", "某陌生配置列", "__custom_equipment"]
+  for (const col of ["车型ID","车系ID","车款ID","懂车帝车系ID","汽车之家车型ID","易车车型ID",
+      "数据来源","核验来源","源车型名称","交叉核验","品牌","车系","年款"]) {
+    assert.equal(hooks.shouldHideColumn(col,[]),true,col);
+  }
+  ["厂商", "某陌生配置列", "__custom_equipment"]
     .forEach((column) => {
       assert.equal(hooks.shouldHideColumn(column, []), false, column);
     });
@@ -3518,8 +3522,8 @@ test("native HTML colSpan zero clamping cannot add phantom columns to the three-
   });
   try {
     const fixtures = [
-      { columns: ["品牌", "车型名称", "车窗防夹手功能"], major: [["基本信息", 2], ["玻璃/后视镜", 1]] },
-      { columns: ["品牌", "数据来源", "车内化妆镜", "后排杯架"], major: [["基本信息", 2], ["内饰与舒适", 2]] },
+      { columns: ["厂商", "车型名称", "车窗防夹手功能"], major: [["基本信息", 2], ["玻璃/后视镜", 1]] },
+      { columns: ["厂商", "车型名称", "车内化妆镜", "后排杯架"], major: [["基本信息", 2], ["内饰与舒适", 2]] },
       { columns: [], major: [] }
     ];
     fixtures.forEach(({columns, major}) => {
@@ -3585,7 +3589,8 @@ test("verified legacy source option groups stay out of the property inventory", 
     assert.equal(hooks.shouldHideColumn(name, skuRows), true, name);
     assert.ok(skuRows.some((row) => Object.hasOwn(row, name)), name);
   }
-  for (const name of ["座椅记忆", "自适应巡航", "品牌独有驾驶辅助功能"]) {
+  assert.equal(hooks.shouldHideColumn("自适应巡航",skuRows),true);
+  for (const name of ["座椅记忆", "巡航系统", "品牌独有驾驶辅助功能"]) {
     assert.equal(hooks.shouldHideColumn(name, skuRows), false, name);
   }
 });
@@ -3631,7 +3636,8 @@ test("manufacturer-named option packages and seat variants stay out of displayed
     assert.equal(row[name], optional[name]);
   }
   assert.equal(hooks.shouldHideColumn("座椅记忆", [row]), false);
-  assert.equal(hooks.shouldHideColumn("方向盘记忆", [row]), false);
+  assert.equal(hooks.shouldHideColumn("方向盘记忆", [row]), true);
+  assert.equal(hooks.shouldHideColumn("方向盘功能", [row]), false);
 });
 
 test("conflicting native and generic IDs on single-source rows expose no source link", () => {
@@ -3915,12 +3921,12 @@ test("value-as-header cleanup folds paren values and hides low-brand option/pack
   ]) {
     assert.equal(cols.includes(hiddenCol), false, hiddenCol);
   }
-  for (const keptCol of ["气罐容积(L)", "氢气装载量(kg)", "首任车主电控系统质保", "坦克转弯", "车内氛围灯", "音响品牌", "上坡辅助"]) {
+  for (const keptCol of ["气罐容积(L)", "氢气装载量(kg)", "首任车主电控系统质保", "特色掉头技术", "车内氛围灯", "音响品牌", "上坡辅助"]) {
     assert.equal(cols.includes(keptCol), true, keptCol);
   }
 });
 
-test("table mode uses compact classes for brand, series, and short numeric range columns and supports collapsing side column", () => {
+test("table mode condenses identity fields, uses compact numeric range columns and supports collapsing side column", () => {
   const { elements, hooks, flushFrames } = loadAppForTest();
   hooks.state.config.conditions = [];
   hooks.state.config.defaultVisibleColumns = ["品牌", "车系", "年款", "官方指导价", "车型名称"];
@@ -3940,15 +3946,13 @@ test("table mode uses compact classes for brand, series, and short numeric range
   const headRows = elements.get("tableHead").children;
   const titleCells = headRows[2].children;
   const filterCells = headRows[3].children;
-  assert.equal(titleCells[0].className, "col-compact-brand");
-  assert.equal(titleCells[1].className, "col-compact-series");
-  assert.equal(titleCells[2].className, "col-compact-range");
-  assert.equal(titleCells[3].className, "col-compact-range");
-  assert.equal(filterCells[2].className, "col-compact-range");
-  assert.equal(filterCells[3].className, "col-compact-range");
+  assert.equal(titleCells.length,2);
+  assert.equal(filterCells.length,2);
   const bodyCells = elements.get("tableBody").children[0].children;
-  assert.equal(bodyCells[0].className, "col-compact-brand");
-  assert.equal(bodyCells[3].className, "col-compact-range");
+  assert.equal(bodyCells.length,2);
+  const price=Array.from(hooks.visibleResultColumns()).indexOf("官方指导价");
+  for(const cells of [titleCells,filterCells,bodyCells])assert.equal(cells[price].className,"col-compact-range");
+  assert.deepEqual(Array.from(hooks.visibleResultColumns()).sort(),["官方指导价","车型名称"].sort());
 
   assert.equal(elements.get("columnPanelBody").hidden, false);
   elements.get("toggleColumnPanel").dispatch("click");
@@ -4083,7 +4087,8 @@ test("catalog single-brand presence leaks and nit ghost units hide while columnH
   assert.equal(cols.includes("单一品牌营销套件X"), false);
   assert.equal(cols.includes("副驾屏幕亮度[nit]"), true);
   assert.equal(cols.includes("屏幕亮度[nit]"), true);
-  assert.equal(cols.includes("原地掉头"), true);
+  assert.equal(cols.includes("原地掉头"), false);
+  assert.equal(cols.includes("特色掉头技术"), true);
   assert.equal(cols.includes("前轮胎规格"), true);
   assert.equal(cols.includes("前轮胎规格尺寸"), false);
 
@@ -5104,7 +5109,7 @@ test("multi-value tire specs wrap standard vs optional wheel sizes onto separate
   assert.ok(String(rowCells[1].className).split(/\s+/).includes("col-multiline-cell"));
 });
 
-test("synthesizes missing 方向盘功能 from positive split features without overriding native values or optional items", () => {
+test("方向盘功能 includes native and split features with their own option markers", () => {
   const { hooks } = loadAppForTest();
   hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
 
@@ -5121,8 +5126,8 @@ test("synthesizes missing 方向盘功能 from positive split features without o
       "方向盘加热": "●",
     }),
   ]);
-  assert.equal(hooks.state.rows[0]["方向盘功能"], "多功能控制|加热|离手检测");
-  assert.equal(hooks.state.rows[1]["方向盘功能"], "多功能控制|记忆");
+  assert.equal(hooks.state.rows[0]["方向盘功能"], "● 多功能控制|● 加热|○ 记忆|● 离手检测");
+  assert.equal(hooks.state.rows[1]["方向盘功能"], "多功能控制|记忆|● 加热");
 });
 
 test("normalizes VTOL discharge, L2 levels, TOPS compute + 2-line header, turning radius units, and trunk 12V confirmation", () => {
@@ -5885,13 +5890,13 @@ test("dated quotes and equipment reject three matching rows but keep the same ID
   const batch = "aws-raw-20261212T010000Z";
   const facts = {
     经销商参考价: ["2026-12-12", batch, "18万"],
-    equipment: { 巡航系统: [batch, [], ["定速巡航"]] }
+    equipment: { 巡航系统: [batch, [], ["全速自适应巡航"]] }
   };
   h.state.marketFeed = {
     "汽车之家|99012|测试品牌|测试车系|2026": facts,
     "懂车帝|99012|测试品牌|测试车系|2026": facts
   };
-  const options = { 巡航系统:"定速巡航", 经销商参考价:"20万" };
+  const options = { 巡航系统:"全速自适应巡航", 经销商参考价:"20万" };
   const repeated = ["基础", "豪华", "运动"].map(name => ({
     ...row("仅汽车之家", 2026, name), ...options, 车款ID_汽车之家:"99012"
   }));
@@ -5900,7 +5905,7 @@ test("dated quotes and equipment reject three matching rows but keep the same ID
   for (const car of h.state.rows) {
     const unique = car.车型名称 === "旗舰";
     assert.equal(car.经销商参考价, unique ? "18万" : "20万");
-    assert.equal(h.formatTableCellDisplayText("巡航系统", car.巡航系统, car), unique ? "○ 定速巡航" : "定速巡航");
+    assert.equal(h.formatTableCellDisplayText("巡航系统", car.巡航系统, car), unique ? "○ 全速自适应巡航" : "全速自适应巡航");
   }
 });
 
@@ -6062,9 +6067,9 @@ test("verified subitem statuses vary by exact SKU and newer batches supersede ea
   h.state.mode="table";
   const display = (r, name=field)=>h.formatTableCellDisplayText(name,r[name],r);
   const [a,b,c]=h.state.rows;
-  assert.equal(display(a),"● 定速巡航\n○ 自适应巡航\n○ 全速自适应巡航");
-  assert.equal(display(b),"● 自适应巡航\n● 定速巡航\n● 全速自适应巡航");
-  assert.equal(display(c),raw.split("|").join("\n"),"no transfer by model name or position");
+  assert.equal(display(a),"○ 自适应巡航\n○ 全速自适应巡航");
+  assert.equal(display(b),"● 自适应巡航\n● 全速自适应巡航");
+  assert.equal(display(c),"自适应巡航\n全速自适应巡航","no transfer by model name or position");
   assert.equal(display(a,"驾驶辅助影像"),"倒车影像\n○ 360度全景影像");
   assert.equal(display(a,"前排座椅功能"),"● 加热\n○ 通风");
   assert.equal(inputs[0][field],raw);
@@ -6091,7 +6096,8 @@ test("public Model 3 and P7 retain the actual standard subitems, not positional 
   assert.equal(h.state.rows.length,2);
   for(const r of h.state.rows){
     for(const name of ["巡航系统","驾驶辅助影像"]){
-      assert.equal(h.formatTableCellDisplayText(name,r[name],r),r[name].split("|").map(v=>"● "+v).join("\n"));
+      const expected = name==="巡航系统" ? ["自适应巡航","全速自适应巡航"] : r[name].split("|");
+      assert.equal(h.formatTableCellDisplayText(name,r[name],r),expected.map(v=>"● "+v).join("\n"));
     }
   }
 });
@@ -6256,7 +6262,7 @@ test("consumption compares only like cycles and separates road measurements", ()
   assert.equal(h.fieldNotes(a).get(k).status,"按工况列示");
   assert.equal(h.fieldNotes(b).get(k).status,"冲突");
   assert.equal(h.fieldNotes(c).get(k).status,"差异待核");
-  assert.match(h.formatTableCellDisplayText(k,c[k],c),/工况未注明 14 · 汽车之家\n工况未注明 18.5 · 易车/);
+  assert.match(h.formatTableCellDisplayText(k,c[k],c),/^14 · 汽车之家\n18.5 · 易车$/);
   assert.equal(c[actual],undefined);
   assert.equal(e[k],"15.9");
   assert.equal(e[actual],"14.58");
@@ -6280,7 +6286,7 @@ test("manufacturer readings corroborate one supplier without silently replacing 
   assert.equal(note.status,"差异待核");
   assert.equal(note.facts.length,3);
   assert.equal(r[k],"18.5|CLTC:14");
-  assert.match(h.formatTableCellDisplayText(k,r[k],r),/工况未注明 18.5 · 懂车帝、汽车之家[\s\S]*CLTC 14 · 厂家/);
+  assert.match(h.formatTableCellDisplayText(k,r[k],r),/^18.5 · 懂车帝、汽车之家\n14 · 易车\nCLTC 14 · 厂家$/);
   for (const delta of [{官方指导价:"20.68万"},{品牌:"测试品牌"},{能源类型:"纯电动"},{车型名称:base.车型名称+" 特别版"}]) {
     h.initializeRows([{...base,...delta}]);
     assert.equal(h.fieldNotes(h.state.rows[0]).get(k).official,undefined);
@@ -6347,4 +6353,81 @@ test("orphan package descriptions and equivalent lidar units are handled outside
   h.initializeRows([{...row("仅易车",2026,"示例"),[k]:"易车:●|易车:80-100|懂车帝:120万/秒"}]);
   assert.match(h.state.rows[0][k],/80-100/);
   assert.match(h.state.rows[0][k],/120/);
+});
+
+test("model popup groups brand, series and year across the two inputs; diagnostics stay off the table",()=>{
+  const {hooks:h,elements}=catalogueApp();
+  const car=(brand,name,year,trim,manufacturer)=>({...row("仅汽车之家",year,trim),品牌:brand,车系:name,厂商:manufacturer,
+    车系ID:"876",车款ID:"332",源车型名称:"历史数据",核验来源:"汽车之家"});
+  const original=car("大众","迈腾",2026,"旗舰","一汽-大众");
+  h.initializeRows([original,car("大众","迈腾",2025,"基础","一汽-大众"),
+    car("大众","迈腾 Plus",2026,"特别版","上汽大众"),car("别克","君越",2026,"豪华","上汽通用别克")]);
+  h.clearAllFilters();h.state.mode="table";h.renderEverything();
+  for(const key of ["车系ID","车款ID","源车型名称","核验来源","数据来源","品牌","年款","车系"]){
+    assert.ok(!h.state.columns.includes(key),key);
+  }
+  assert.ok(h.state.columns.includes("厂商"));
+  assert.equal(original.品牌,"大众");
+  assert.ok(h.state.rows.some(r=>r.车系ID==="876"));
+  const open=()=>descendants(elements.get("tableHead")).find(n=>n.tagName==="INPUT"&&n.dataset?.column==="车型名称").dispatch("click");
+  const buttons=()=>descendants(h.enumPanel()).filter(n=>n.tagName==="BUTTON");
+  const click=name=>buttons().find(b=>b.textContent.startsWith(name)).dispatch("click");
+  const boxes=()=>descendants(h.enumPanel()).filter(n=>n.type==="checkbox");
+  const pick=name=>{const input=boxes().find(n=>n.value===name);assert.ok(input,name);input.checked=true;input.dispatch("change");};
+  open();pick("品牌：大众");click("车系");
+  assert.ok(boxes().every(b=>b.value!=="车系：君越"));
+  pick("车系：迈腾");click("年款");pick("年款：2026");click("应用");
+  assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称),["旗舰"]);
+  const saved=h.snapshotFilters();h.clearAllFilters();h.applySnapshot(saved);
+  assert.equal(h.getFilteredRows().length,1);
+  elements.get("fieldSelect").value="车型名称";
+  elements.get("fieldValue").dispatch("click");
+  click("年款");pick("年款：2025");click("应用");
+  assert.equal(h.getFilteredRows().length,2);
+  open();click("清空");click("应用");
+  assert.equal(h.getFilteredRows().length,4);
+  h.applySnapshot({...saved,visibleColumns:["年款","品牌","车系","车系ID"],columnFilters:{品牌:{operator:"equals",value:"大众"},车系:{operator:"oneOf",values:["迈腾"]}}});
+  assert.deepEqual(Array.from(h.state.visibleColumns),["车型名称"]);
+  assert.equal(h.getFilteredRows().length,2);
+  h.state.columnFilters={车型名称:{operator:"contains",value:"迈腾 Plus"}};
+  assert.equal(h.getFilteredRows().length,1);
+});
+
+test("cruise enum uses explicit capabilities only and keeps optional status without promoting fixed speed",()=>{
+  const {hooks:h}=catalogueApp(), k="巡航系统";
+  const make=(name,v)=>({...row("仅易车",2026,name),...v});
+  h.initializeRows([make("甲",{巡航系统:"定速巡航",定速巡航:"●"}),make("乙",{巡航系统:"●",自适应巡航:"○ 暂无价格"}),
+    make("丙",{巡航系统:"定速巡航 / 全速自适应巡航",全速自适应巡航:"●"}),make("丁",{巡航系统:"●",自适应巡航:"不支持"}),
+    make("戊",{巡航系统:"●",自适应巡航:"支持",前车驶离提醒:"●"})]);
+  h.clearAllFilters();
+  assert.ok(["定速巡航","自适应巡航","全速自适应巡航","自适应巡航(ACC)"].every(k=>!h.state.columns.includes(k)));
+  assert.ok(h.state.columns.includes("前车驶离提醒"));
+  assert.deepEqual(Array.from(h.state.rows,r=>r[k]||""),["","○ 自适应巡航","● 全速自适应巡航","","自适应巡航"]);
+  assert.deepEqual(Array.from(h.enumChoices(k)).sort(),["自适应巡航","自适应巡航（选配）","全速自适应巡航"].sort());
+  h.state.columnFilters={[k]:{operator:"oneOf",values:["自适应巡航"]}};
+  assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称).sort(),["乙","戊"].sort());
+  h.state.columnFilters={[k]:{operator:"oneOf",values:["全速自适应巡航"]}};
+  assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称),["丙"]);
+});
+
+test("display projections preserve manufacturer distinctions and autonomous switches",()=>{
+  const {hooks:h}=catalogueApp();
+  const sku={...row("仅汽车之家",2026,"A"),品牌:"现代",厂商:"汽车之家:16.98万|北京现代|懂车帝:北京现代",
+    坦克转弯:"支持",圆规掉头:"○",智能蟹行:"●",第一排电动车窗:"●",第二排电动车窗:"○",
+    车窗防夹手功能:"●",大灯清洗装置:"○ 500元",自动大灯:"●",大灯高度调节:"支持",
+    方向盘加热:"○",方向盘记忆:"●",前_后电动车窗:"前●&nbsp;/&nbsp;后-"};
+  h.initializeRows([sku]);
+  const r=h.state.rows[0];
+  assert.equal(r.厂商,"北京现代");
+  assert.ok(!h.flagged(h.fieldNotes(r).get("厂商")));
+  assert.match(sku.厂商,/16\.98万/);
+  for(const name of ["坦克转弯","圆规掉头","第一排电动车窗","第二排电动车窗","大灯清洗装置","方向盘加热","方向盘记忆"])assert.ok(!h.state.columns.includes(name),name);
+  for(const name of ["特色掉头技术","电动车窗","大灯功能","方向盘功能","智能蟹行","车窗防夹手功能"])assert.ok(h.state.columns.includes(name),name);
+  assert.equal(r.大灯功能,"○ 清洗|高度调节|● 自动开闭");
+  assert.equal(r.自动大灯,"●");
+  assert.doesNotMatch(r.电动车窗,/nbsp/);
+  assert.equal(h.conditionMatches(r,h.state.config.conditions.find(c=>c.id==="auto_headlight")),true);
+  assert.match(r.方向盘功能,/○ 加热/);
+  assert.match(r.电动车窗,/● 前排\|○ 第二排/);
+  assert.match(r.特色掉头技术,/坦克转弯\|○ 圆规掉头/);
 });
