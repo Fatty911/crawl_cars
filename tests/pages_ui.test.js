@@ -444,7 +444,7 @@ function loadAppForTest(Clock = Date) {
       renderTableBody: renderTableBody,
       renderTableHead: renderTableHead,
       enumPanel: () => enumPopup && enumPopup.panel,
-      enumTerms, enumChoices,
+      enumTerms, enumChoices, columnType, isNumericColumn, numericObservations,
       visibleResultColumns: visibleResultColumns,
       tableColumnWidthClass: tableColumnWidthClass,
       formatColumnHeaderText: formatColumnHeaderText,
@@ -3909,7 +3909,7 @@ test("value-as-header cleanup folds paren values and hides low-brand option/pack
   hooks.initializeRows(rows);
   const cols = hooks.state.columns;
   assert.equal(hooks.state.rows[0]["车内氛围灯"], "多色|7色");
-  assert.equal(hooks.state.rows[0]["音响品牌"], "Bose|JBL");
+  assert.equal(hooks.state.rows[0]["音响品牌"], "BOSE|JBL");
   for (const hiddenCol of [
     "车内氛围灯(7色)",
     "音响品牌(JBL)",
@@ -6634,4 +6634,151 @@ test("legacy consumption and explicitly timed charge fields reuse numeric column
   h.initializeRows([{...source,"充电时间(小时)":"0.3小时"}]);
   assert.ok(!h.state.rows[0]["快充时间[h]"]);
   assert.equal(h.state.rows[0].充电说明,"0.3小时");
+});
+
+test("catalogue schema uses one stable type per column and preserves meaningful zero measurements",()=>{
+  const {hooks:h}=catalogueApp(), config=h.state.config;
+  const registered=Object.values(config.columnTypes).flat();
+  assert.equal(registered.length,new Set(registered).size);
+  assert.ok(registered.length>=549);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(__dirname,"../docs/filter_conditions.json"),"utf8")),config);
+  assert.equal(h.columnType("音响品牌"),"multiEnum");
+  assert.equal(h.columnType("功放最大输出功率(W)"),"number");
+  assert.equal(h.columnType("最大扭矩转速(rpm)"),"interval");
+  assert.equal(h.columnType("报价采集日期"),"date");
+  assert.ok(!h.isNumericColumn("发动机型号"));
+  assert.ok(!h.isNumericColumn("4G/5G网络"));
+  for(const [key,raw,values] of [
+    ["最大扭矩转速(rpm)","1,750–4,000",[1750,4000]],["压缩比","10.5:1",[10.5]],
+    ["车机系统内存(GB)","●|16GB",[16]],["车机系统存储(GB)","○",[]],
+    ["车外扬声器数量","0个",[0]],["激光雷达线数(线)","128线 / 96线",[128,96]],
+    ["扬声器数量","8-12",[8,12]],["后轮转向角度(°)","±7.5°",[7.5]],
+    ["快充电量(%)","30%-80%",[30,80]],["电池能量(kWh)","75.26/74.98",[75.26,74.98]],
+  ]){
+    assert.ok(h.isNumericColumn(key),key);
+    assert.deepEqual(Array.from(h.numericObservations(key,raw)),values,key);
+  }
+  assert.equal(h.numericObservations("车机系统存储(GB)","5000元"),null);
+  assert.equal(h.formatTableCellDisplayText("车机系统存储(GB)","●"),"-");
+  assert.equal(h.formatTableCellDisplayText("热泵空调","●"),"●");
+  h.state.config={columnTypes:{number:["本地试验值"],text:["普通文本"]}};
+  assert.ok(h.isNumericColumn("本地试验值"));
+  assert.ok(!h.isNumericColumn("普通文本"));
+});
+
+test("sound brands canonicalize per alias without splitting protected names, suffixes or prices",()=>{
+  const {hooks:h}=catalogueApp(),key="音响品牌";
+  const display=raw=>h.formatTableCellDisplayText(key,raw);
+  for(const [val,expected]of [
+    ["丹拿|Dynaudio丹拿","丹拿"],["英国之宝|Meridian英国之宝","英国之宝"],
+    ["哈曼卡顿|Harman/Kardon哈曼卡顿|Harman Kardon","哈曼卡顿"],
+    ["B&O|Bang & Olufsen|Bang & Olufsen铂傲","B&O"],
+    ["宝华韦健|Bowers & Wilkins宝华韦健","宝华韦健"],
+    ["SONY索尼|索尼","索尼"],["Burmester柏林之声|柏林之声","柏林之声"],
+    ["丹拿|○ Dynaudio丹拿|○ 暂无价格","○ 丹拿"],
+    ["Dynaudio丹拿○ HUAWEI SOUND○","○ 丹拿\n○ HUAWEI SOUND"],
+    ["HUAWEI SOUND○","○ HUAWEI SOUND"],["● BOSE|○ B&O","● BOSE\n○ B&O"],
+    ["Naim|选配 Naim（60000元）","○ Naim（60000元）"],
+    ["HUAWEI SOUND|HUAWEI SOUND ULTIMATE","HUAWEI SOUND\nHUAWEI SOUND ULTIMATE"],
+    ["Dynaudio丹拿|易车:○","丹拿"],["○ 暂无价格","-"],["○ 3000元","-"]
+  ])assert.equal(display(val),expected,val);
+  assert.deepEqual(Array.from(h.enumTerms(key,"选配 Naim（60000元）|Naim")),["Naim（选配）"]);
+});
+
+test("audio projections retain separate brand options, supplier evidence, and old alias filters",()=>{
+  const {hooks:h}=catalogueApp(),key="音响品牌";
+  const car={...row("仅汽车之家",2026,"甲"),音响品牌:"丹拿",扬声器品牌名称:"Dynaudio丹拿"};
+  const source=JSON.stringify(car);
+  h.initializeRows([car,{...row("仅易车",2026,"乙"),音响品牌:"Harman/Kardon哈曼卡顿○"},
+    {...row("仅懂车帝",2026,"丙"),音响品牌:"懂车帝:丹拿|汽车之家:BOSE"}]);
+  h.clearAllFilters();
+  assert.equal(JSON.stringify(car),source);
+  assert.ok(!h.flagged(h.fieldNotes(h.state.rows[0]).get(key)));
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[2]).get(key)));
+  assert.deepEqual(Array.from(h.enumChoices(key)).sort(),["丹拿","哈曼卡顿（选配）","BOSE"].sort());
+  function names(){return Array.from(h.getFilteredRows(),r=>r.车型名称).sort();}
+  h.state.columnFilters={[key]:{operator:"contains",value:"Dynaudio"}};
+  assert.deepEqual(names(),["甲","丙"].sort());
+  h.state.columnFilters={[key]:{operator:"oneOf",values:["Harman/Kardon哈曼卡顿"]}};
+  assert.deepEqual(names(),["乙"]);
+  h.applySnapshot({...h.snapshotFilters(),columnFilters:{"扬声器品牌名称":{operator:"oneOf",values:["Dynaudio丹拿"]}}});
+  assert.deepEqual(names(),["甲","丙"].sort());
+  assert.deepEqual(Array.from(h.state.columnFilters[key].values),["丹拿"]);
+});
+
+test("amplifier watts are numbers, option prices and unknowns never match a range, both inputs use bounds",()=>{
+  const {hooks:h,elements}=catalogueApp(),watts="功放最大输出功率(W)";
+  const val=(k,v)=>({...row("仅易车",2026,k),[watts]:v});
+  h.initializeRows([val("甲","●"),val("乙","●|1000.00W"),val("丙","○ 5000元"),
+    val("丁","● 760W|○ 1.75kW"),val("戊","汽车之家:2000|懂车帝:1500"),
+    {...row("仅懂车帝",2026,"己"),"功放最大输出功率[W]":"○|○ 2232"}]);
+  h.clearAllFilters();h.state.mode="table";h.state.visibleColumns=new Set(["车型名称",watts]);
+  h.renderEverything();
+  const [a,b,c,e,f,g]=h.state.rows;
+  assert.equal(a[watts],undefined);
+  assert.equal(b[watts],1000);assert.equal(c[watts],undefined);
+  assert.ok(h.fieldNotes(a).get(watts).facts.some(x=>x.text==="●"));
+  assert.deepEqual(Array.from(e[watts]),[760,1750]);
+  assert.equal(g[watts],2232);
+  assert.equal(h.formatTableCellDisplayText(watts,e[watts],e),"● 760\n○ 1750");
+  assert.equal(h.formatTableCellDisplayText(watts,g[watts],g),"○ 2232");
+  assert.ok(h.flagged(h.fieldNotes(f).get(watts)));
+  assert.ok(!h.visibleResultColumns([a,c]).includes(watts));
+  const bounds=descendants(elements.get("tableHead")).filter(el=>el.dataset?.column===watts&&el.tagName==="INPUT");
+  assert.deepEqual(bounds.map(x=>x.dataset.columnBound),["min","max"]);
+  const field=elements.get("fieldSelect");field.value=watts;field.dispatch("change");
+  assert.ok(elements.get("fieldValue").hidden&&!elements.get("fieldMin").hidden&&!elements.get("fieldMax").hidden);
+  function matching(min,max){
+    h.state.columnFilters={[watts]:{operator:"range",min,max}};
+    return Array.from(h.getFilteredRows(),r=>r.车型名称).sort();
+  }
+  assert.deepEqual(matching("1700","1800"),["丁"]);
+  assert.deepEqual(matching("","1000"),["乙","丁"].sort());
+  assert.deepEqual(matching("5000",""),[]);
+  h.state.columnFilters={};
+  h.state.sortLevels=[{field:watts,dir:"desc"}];
+  const sorted=Array.from(h.getFilteredRows(),r=>r.车型名称);
+  assert.equal(sorted[0],"己");assert.deepEqual(sorted.slice(-2).sort(),["甲","丙"].sort());
+});
+
+test("stock audio snapshots keep brand and speaker-count options independent for the exact trim",()=>{
+  const {hooks:h}=catalogueApp();
+  const gt={...row("仅汽车之家",2026,"启境GT7 2026款 Ultra"),品牌:"启境",车系:"启境GT7",车款ID:"77247",官方指导价:"23.99万",
+    扬声器品牌名称:"HUAWEI SOUND",扬声器品牌:"○",扬声器数量:"15喇叭 / 21喇叭"};
+  const sound=(r,k)=>h.formatTableCellDisplayText(k,r[k],r);
+  h.initializeRows([gt]);
+  assert.equal(sound(h.state.rows[0],"音响品牌"),"● HUAWEI SOUND");
+  assert.equal(sound(h.state.rows[0],"扬声器数量"),"● 15\n○ 21");
+  h.initializeRows([{...gt,车款ID:"99999"}]);
+  assert.equal(sound(h.state.rows[0],"音响品牌"),"HUAWEI SOUND");
+  h.initializeRows([{...row("仅汽车之家",2026,"红旗天工06 2026款 610 超充版"),品牌:"红旗",车系:"红旗天工06",车款ID:"77367",
+    官方指导价:"19.18万",音响品牌:"丹拿|Dynaudio丹拿|○"}]);
+  assert.equal(sound(h.state.rows[0],"音响品牌"),"○ 丹拿");
+});
+
+test("the latest range-filter rendering survives a reentrant header refresh",()=>{
+  const {hooks:h,elements}=catalogueApp(), k="功放最大输出功率(W)";
+  h.initializeRows([{...row("仅易车",2026,"甲"),[k]:"300"},{...row("仅易车",2026,"乙"),[k]:"1800"}]);
+  h.clearAllFilters();h.state.mode="table";h.state.visibleColumns=new Set(["车型名称",k]);
+  const head=elements.get("tableHead"),desc=Object.getOwnPropertyDescriptor(FakeElement.prototype,"textContent");
+  let nested=false;
+  Object.defineProperty(head,"textContent",{configurable:true,get:desc.get,set(value){
+    if(!nested){nested=true;h.renderTableBody(h.state.rows,["车型名称",k],true);}
+    desc.set.call(this,value);
+  }});
+  h.renderTableBody(h.state.rows,["车型名称",k],true);
+  assert.ok(nested);
+  assert.equal(elements.get("tableBody").children.length,2);
+});
+
+test("numeric subitem evidence is scoped to a single linked SKU and overrides a bare status only",()=>{
+  const {hooks:h}=catalogueApp(),k="功放最大输出功率(W)";
+  const batch="aws-raw-20261214T020000Z";
+  h.state.equipmentSnapshot={manifests:{[batch]:"abc"},patterns:[["功放最大输出功率[W]",["760"],["1750"]]],
+    records:{"易车|61111|测试品牌|测试车系|2026":{[batch]:[0]}}};
+  const veh=(id,name)=>({...row("仅易车",2026,name),车款ID:id,易车车型ID:id,易车车型链接:"https://car.yiche.com/testmodel/m"+id+"/peizhi/",[k]:"●"});
+  h.initializeRows([veh("61111","甲"),veh("61112","乙")]);
+  const [a,b]=h.state.rows;
+  assert.equal(h.formatTableCellDisplayText(k,a[k],a),"● 760\n○ 1750");
+  assert.equal(h.formatTableCellDisplayText(k,b[k],b),"-");
 });
