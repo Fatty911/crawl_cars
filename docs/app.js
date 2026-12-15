@@ -4087,16 +4087,8 @@ const CarsCore = (() => {
     Object.keys(members).forEach(function (child) {
       if (row[child] != null) { read(row[child],members[child]); }
     });
-    // On two-row vehicles "rear" and "second row" are the same position.
-    if (parent === "电动车窗" && items.has("第二排") && items.has("后排") &&
-        /^[2-5]$/.test(String(row["座位数(个)"])) && !isObservedColumnSegment(row["第三排座椅"])) {
-      var second = items.get("第二排");
-      items.delete("第二排");
-      second.forEach(function (sources, mark) {
-        add("后排",mark);
-        sources.forEach(s => add("后排",mark,s));
-      });
-    }
+    // Keep positional source reports intact. The display projection below
+    // resolves rear/second-row overlap without granting a third-row feature.
     var output = [], disputed = false;
     items.forEach(function (variants, name) {
       if (variants.size > 1 && (variants.has("●") || variants.has("○"))) { variants.delete(""); }
@@ -4877,7 +4869,7 @@ const CarsCore = (() => {
   // Some core switches refer to a list, not a yes/no column. Keep these
   // available for more precise selection in the field picker as well.
   var listEnums = new Set([
-    "巡航系统", "方向盘功能", "特色掉头技术", "大灯功能", "厂商",
+    "巡航系统", "导航辅助驾驶", "方向盘功能", "特色掉头技术", "大灯功能", "厂商",
     "蓝牙/数字钥匙", "遥控钥匙类型", "钥匙类型", "智能钥匙", "手机App远程控制", "远程控制",
     "家用充电桩", "前排安全气囊", "侧安全气囊", "侧安全气帘", "座椅电动调节", "前/后扶手", "驻车雷达", "电动车窗",
     "驾驶模式切换", "驾驶模式选择", "语音识别控制系统", "前排座椅功能", "第二排座椅功能",
@@ -4926,6 +4918,7 @@ const CarsCore = (() => {
     if (/^(?:前|后|侧|主|副|左|右)(?:排|驾驶位?)?(?:[●○×—-]|\d+(?:\.\d+)?(?:个|W))$/i.test(left.replace(/^(?:[●○]|选配|选装|标配)\s*/, "")) &&
         /^\s*[前后侧主副左右]/.test(text.slice(i + 1))) { return true; }
     if (ch !== "/") { return false; }
+    if (column === "导航辅助驾驶") { return true; }
     if (slashLists.has(column)) { return true; }
     return /座椅功能|识别控制系统|驾驶辅助影像|手机互联/.test(column) && !/^(?:USB|NFC|智能手表|手表)$/i.test(left);
   }
@@ -4942,7 +4935,77 @@ const CarsCore = (() => {
     return CarsCore.splitEnumList(text, (ch, text, start, i) => enumBoundary(column, text, start, i));
   }
 
+  // These are Chinese catalogue terms, not a general substring ordering.
+  // An explicit option cannot replace an included feature (or vice versa).
+  var POSITION_FIELDS = new Set(["车窗一键升降","无钥匙进入范围","安全带未系提醒"]);
+  var MORE_SPECIFIC = {
+    "巡航系统":{"全速自适应巡航":["自适应巡航"]},
+    "电动车窗":{"第二排":["后排"]},
+    "驾驶辅助影像":{"540°全景影像":["360°全景影像"]},
+    "进气形式":{"双涡轮增压":["涡轮增压"]},
+    "供油方式":{"柴油直喷":["直喷"]},
+    "缸体材料":{"铝合金":["铝"],"铸铁":["铁"]},
+    "环保标准":{"国VI b":["国VI"],"国VI a":["国VI"]},
+    "电池特有技术":{"第二代刀片电池":["刀片电池"]},
+    "电池类型":{"三元锂电池":["三元锂"],"磷酸铁锂电池":["磷酸铁锂"]},
+    "制动器":{"陶瓷通风盘式":["通风盘式","盘式"],"碳陶通风盘式":["通风盘式","盘式"],
+      "碳纤通风盘式":["通风盘式","盘式"],"通风盘式":["盘式"],"实心盘式":["盘式"]},
+    "位置":{"全车":["前排","主驾驶位","第二排","后排","前两排"],"前排":["主驾驶位"],"前两排":["前排","主驾驶位","第二排"]}
+  };
+  var ENUM_SPELLINGS = {
+    "多媒体充电接口":{"SD":"SD卡槽"},
+    "驾驶模式选择":{"ECO":"经济","ECO/经济":"经济","标准舒适":"标准/舒适","自定义/个性化":"个性化"},
+    "驾驶辅助影像":{"360度全景影像":"360°全景影像","540度全景影像":"540°全景影像"},
+    "换挡形式":{"按键式换挡":"按键式"},
+    "位置":{"主驾":"主驾驶位","驾驶位":"主驾驶位","第一排":"前排"}
+  };
+
+  function twoRowWindows(row) {
+    if (!row || isObservedColumnSegment(row["第三排座椅"])) { return false; }
+    var layout = String(row["座椅布局"] || "");
+    if (/\d\s*[+-]\s*\d\s*[+-]\s*\d/.test(layout)) { return false; }
+    return /^[45]$/.test(String(row["座位数(个)"])) || /^\d[+-]\d$/.test(layout);
+  }
+
+  function enumGroup(column) {
+    if (POSITION_FIELDS.has(column)) { return "位置"; }
+    return /^(前|后)制动器类型$/.test(column) ? "制动器" : column;
+  }
+
+  function enumSpelling(column, name) {
+    if (column==="导航辅助驾驶") { return roadName(name); }
+    var dict = ENUM_SPELLINGS[enumGroup(column)];
+    if (dict && Object.prototype.hasOwnProperty.call(dict,name)) { return dict[name]; }
+    if (column === "手机无线充电功率" && /^\d+(?:\.\d+)?$/.test(name)) { return name+"W"; }
+    if (/^(?:中控下屏幕尺寸|后排液晶屏幕尺寸)$/.test(column)) {
+      return name.replace(/^(\d+(?:\.\d+)?)(?:吋|英寸)?$/, "$1英寸");
+    }
+    return name;
+  }
+
+  function enumDisplay(column, text, row) {
+    var key=enumGroup(column), rules=MORE_SPECIFIC[key];
+    if ((!rules && !ENUM_SPELLINGS[key] && !/^(手机无线充电功率|中控下屏幕尺寸|后排液晶屏幕尺寸)$/.test(column)) ||
+        /(?:汽车之家|懂车帝|易车)\s*[:：]|×/.test(text)) { return text; }
+    var lines = text.split(/\s*(?:[|\n]| +[／/] +)\s*/).map(function (line) {
+      var match = /^([●○]?)\s*(.*)$/.exec(line);
+      var name = enumSpelling(column,match[2]);
+      if (column==="电动车窗" && name==="第二排" && twoRowWindows(row)) { name="后排"; }
+      return {mark:match[1],name:name};
+    });
+    var keep = lines.filter(function (line) {
+      return !lines.some(function (other) {
+        if (line.mark !== other.mark && !(line.mark === "" && other.mark === "●")) { return false; }
+        if (line.name === other.name) { return line.mark === "" && other.mark === "●"; }
+        var covered = rules && rules[other.name];
+        return Array.isArray(covered) && covered.includes(line.name);
+      });
+    });
+    return Array.from(new Set(keep.map(x=>(x.mark ? x.mark+" " : "")+x.name))).join("\n");
+  }
+
   function enumFacets(column, body) {
+    body = enumSpelling(column,body);
     if (column === "座椅材质") { body = body.replace(/混搭$/, ""); }
     if (column === "可变悬架功能") { body = body.replace(/^(?:悬架)?(软硬|高低)(?:调节)?$/, "$1调节"); }
     if (column === "手机互联映射") { body = body.replace(/^支持/, ""); }
@@ -4985,7 +5048,99 @@ const CarsCore = (() => {
     return [body];
   }
 
+  // The highway and urban statuses are two independent claims about a trim.
+  // Only explicit subitem evidence can turn either into an included option.
+  var ROAD_FACTS = Symbol("roadFacts");
+  var ROAD_LABELS = ["城市路段","高速路段"];
+  function roadName(term) {
+    if (/^(?:城区路段|城市路段|城市领航|城区领航|城市NOA|城区NOA)$/.test(term)) { return "城市路段"; }
+    if (/^(?:高速路段|高快领航|高速领航|高速NOA)$/.test(term)) { return "高速路段"; }
+    return term;
+  }
+
+  function navigationEvidence(rows) {
+    var snapshots = new Map();
+    reviewedRules("roadSections").forEach(function (group) {
+      if (!group || !Array.isArray(group.trims) || !/^[a-f0-9]{64}$/.test(group.sha256) ||
+          !/^\d{4}-\d\d-\d\d$/.test(group.snapshotDate)) { return; }
+      group.trims.forEach(function (item) {
+        if (!Array.isArray(item) || item.length!==5 || !/^\d+$/.test(item[0])) { return; }
+        snapshots.set(item[0],snapshots.has(item[0]) ? null : {group,item});
+      });
+    });
+    var unique = CarsCore.uniqueIndex(rows.flatMap(function (row) {
+      return (row[SKU_SOURCE_LINKS] || []).filter(s=>s.source==="汽车之家" && snapshots.get(s.id))
+        .map(s=>({row,id:s.id,url:s.url}));
+    }),entry=>entry.id);
+    var archive = new Map();
+    unique.forEach(function (entry,id) {
+      if (!entry) { return; }
+      var {item,group}=snapshots.get(id), r=entry.row;
+      var year=/^(20\d\d)款/.exec(item[1]);
+      if (group.series!==r["车系"] || !year || modelYear(r)!==year[1] ||
+          !priceSegment(item[2]) || priceSegment(item[2])!==priceSegment(r["官方指导价"]) ||
+          flagged(r[AUDIT].notes.get("官方指导价"))) { return; }
+      archive.set(r,{item,group,url:entry.url});
+    });
+    rows.forEach(function (row) {
+      var field="导航辅助驾驶", original=markedEquipment(field,row[field],row);
+      if (!original && !archive.has(row) && !row["高速辅助驾驶"] && !row["NOA城市领航"]) { return; }
+      var claims=new Map(), extras=[];
+      function add(label,mark,source) {
+        if (!claims.has(label)) { claims.set(label,new Map()); }
+        if (mark) { claims.get(label).set(mark,source); }
+      }
+      function marker(text) {
+        if (/^(?:○|◯|选装|选配)|[（(]选[装配][）)]$/.test(text)) { return "○"; }
+        if (/^(?:●|标配|标准配置)|[（(]标配[）)]$/.test(text)) { return "●"; }
+        if (/^(?:不支持|未配备|无|否|×)/.test(text)) { return "×"; }
+        return "";
+      }
+      splitDisplaySegments(original).forEach(function (segment) {
+        var prefix=/^(汽车之家|懂车帝|易车)[:：]/.exec(segment);
+        stripSourceSegmentPrefix(segment).split(/\s*[\/／、]\s*/).forEach(function (part) {
+          var label=roadName(part.replace(/^(?:●|○|◯|标配|选装|选配|不支持|未配备|×)\s*/,"")
+            .replace(/[（(](?:标配|选配|选装)[）)]$/,"").trim());
+          if (ROAD_LABELS.includes(label)) { add(label,marker(part),prefix ? prefix[1] : "路段"); }
+          else if (isObservedColumnSegment(part)) { extras.push(part); }
+        });
+      });
+      ["NOA城市领航","高速辅助驾驶"].forEach(function (name,i) {
+        splitDisplaySegments(row[name]).forEach(function (part) {
+          var status=marker(stripSourceSegmentPrefix(part));
+          if (status && (status!=="×" || claims.has(ROAD_LABELS[i]))) { add(ROAD_LABELS[i],status,name); }
+        });
+      });
+      var prior=archive.get(row), supplemented=false;
+      if (prior && !(row[MARKET]||[]).some(e=>e.source==="汽车之家" && e.date>prior.group.snapshotDate &&
+          [field,"辅助驾驶路段","NOA城市领航","高速辅助驾驶"].includes(e.field))) {
+        ROAD_LABELS.forEach(function (name,i) {
+          var status=prior.item[3+i];
+          if (claims.has(name) && !claims.get(name).size && ["●","○"].includes(status)) {
+            add(name,status,"汽车之家"); supplemented=true;
+          }
+        });
+      }
+      var lines=[], terms=[], conflict=false;
+      ROAD_LABELS.forEach(function (name) {
+        var reports=claims.get(name);
+        if (!reports) { return; }
+        if (!reports.size) { lines.push("？ "+name); terms.push(name); return; }
+        if (reports.size>1) { conflict=true; }
+        reports.forEach(function (source,mark) {
+          lines.push(mark+" "+name+(reports.size>1 ? "（"+source+"）" : ""));
+          if (mark!=="×") { terms.push(name+(mark==="○" ? "（选配）" : "")); }
+        });
+      });
+      if (!lines.length) { return; }
+      row[ROAD_FACTS]={lines:lines.concat(extras),terms:terms.concat(extras),conflict:conflict,
+        source:supplemented ? prior.url : ""};
+      if (!original || isMissingColumnObservation(original)) { row[field]=lines.join("|"); }
+    });
+  }
+
   function enumTerms(column, value, row) {
+    if (column==="导航辅助驾驶" && row && row[ROAD_FACTS]) { return row[ROAD_FACTS].terms; }
     value = markedEquipment(column, value, row);
     return CarsCore.enumMembers(columnObservedTerms(value), report => splitEnumList(column, report), function normalize(part, report) {
       var groupOptional = /^(?:○|选配|选装)/.test(report);
@@ -5056,6 +5211,10 @@ const CarsCore = (() => {
         counts.set(term, (counts.get(term) || 0) + 1);
       }
       if (counts.size > (searchableLists.has(column) ? 600 : known ? 120 : 48)) { counts.clear(); break; }
+    }
+    if (column === "巡航系统" && !counts.has("自适应巡航") &&
+        (counts.has("全速自适应巡航") || counts.has("全速自适应巡航（选配）"))) {
+      counts.set("自适应巡航",0);
     }
     var choices = Array.from(counts.keys()).sort(function (a, b) {
       return counts.get(b) - counts.get(a) || a.localeCompare(b, "zh-Hans", {numeric:true});
@@ -5282,7 +5441,23 @@ const CarsCore = (() => {
           // In the Chinese catalogue the plain choice means available. Keep
           // the qualified choice for users explicitly requesting optional trims.
           var available = terms.map(function (term) { return term.replace(/（选配）$/, ""); });
-          return CarsCore.matchesEnum(filter.values, terms.concat(available), columnObservedTerms(row[column]));
+          if (column === "巡航系统" && available.includes("全速自适应巡航")) {
+            available.push("自适应巡航");
+          }
+          if (column === "电动车窗" && available.includes("第二排")) { available.push("后排"); }
+          if (column === "电动车窗" && twoRowWindows(row) && available.includes("后排")) { available.push("第二排"); }
+          if (POSITION_FIELDS.has(column)) {
+            available.slice().forEach(function (name) {
+              var covers = MORE_SPECIFIC["位置"][name];
+              if (Array.isArray(covers)) { available.push(...covers); }
+            });
+          }
+          var choices = filter.values.map(function (v) {
+            return String(v).replace(/^(.+?)(（选配）)?$/,function (_,name,mark) {
+              return enumSpelling(column,name)+(mark || "");
+            });
+          });
+          return CarsCore.matchesEnum(choices,terms.concat(available),columnObservedTerms(row[column]));
         }
         if (filter.operator === "present") { return columnObservedTerms(row[column]).length > 0; }
         if (filter.operator === "range") {
@@ -6074,6 +6249,7 @@ const CarsCore = (() => {
   }
 
   function formatTableCellDisplayText(column, rawValue, row) {
+    if (column==="导航辅助驾驶" && row && row[ROAD_FACTS]) { return row[ROAD_FACTS].lines.join("\n"); }
     var report = row && row[AUDIT] && row[AUDIT].notes.get(column);
     if (report && report.presentation) { return report.presentation.join("\n"); }
     if (measurementPatterns.has(column) && Array.isArray(rawValue)) { return rawValue.join(" | "); }
@@ -6093,7 +6269,7 @@ const CarsCore = (() => {
       return text.replace(/%$/, "") + "%（未注明起点）";
     }
     if (column === "上市时间") { return text.split("|").join("\n"); }
-    return equipmentDisplayText(column, text, row);
+    return enumDisplay(column,equipmentDisplayText(column, text, row),row);
   }
 
   function formatTableModelDisplayName(row, visibleColumns) {
@@ -6160,6 +6336,8 @@ const CarsCore = (() => {
           : sample[i][column];
         if (raw == null || raw === "" || raw === "-") { continue; }
         var formatted = formatTableCellDisplayText(column, raw, sample[i]);
+        var layout=compactList(column,String(formatted));
+        if (layout) { contentPx=Math.max(contentPx,layout.width); maxPx=Math.max(maxPx,layout.width); }
         var cellLines = String(formatted).split("\n");
         for (var j = 0; j < cellLines.length; j += 1) {
           var cellPx = visualTextWidthPx(cellLines[j]) + 14;
@@ -6393,12 +6571,67 @@ const CarsCore = (() => {
     return prefix && label && msrp ? [prefix,label,msrp].join("|") : "";
   }
 
+  var HIMA_MAKES = {zhijie:"智界",xiangjie:"享界",shangjie:"尚界",zunjie:"尊界",wenjie:"问界"};
+
+  function himaDocument(doc) {
+    var m = /^hima:(zhijie|xiangjie|shangjie|zunjie|wenjie):([a-z]{1,3}\d{1,3}t?(?:-new)?)$/.exec(doc.id);
+    if (!m || doc.year || doc.url !== "https://hima.auto/"+m[1]+"/"+m[2]+"/configuration/") { return false; }
+    var brand=HIMA_MAKES[m[1]], model=m[2].replace(/-new$/,"").toUpperCase();
+    return doc.series===brand+model && new RegExp("^"+brand+"新?"+model+"(?:Ultra)?参数配置表?-(?:鸿蒙智行|华为)官网$").test(doc.title);
+  }
+
+  // A menu does not establish model year. Require a unique official variant,
+  // price, energy and corroborating geometry. Discard a qualifier from the
+  // identity comparison only when it agrees with that same trim's evidence.
+  function himaMatches(row, doc, trim) {
+    var make=HIMA_MAKES[doc.id.split(":")[1]];
+    var brands=make==="问界" ? [make,"鸿蒙智行","AITO","AITO 问界"] : [make,"鸿蒙智行"];
+    if (!brands.includes(row["品牌"]) || !["增程式","纯电动"].includes(trim.energy) ||
+        skuEnergy(row)!==trim.energy || flagged(row[AUDIT].notes.get("能源类型"))) { return false; }
+    var matched=0;
+    for (var k of ["长(mm)","宽(mm)","轴距(mm)","座位数(个)"]) {
+      var value=Number(row[k]);
+      if (!trim.values[k] || !Number.isFinite(value) || !value) { continue; }
+      if (Number(trim.values[k])!==value) { return false; }
+      if (k!=="座位数(个)") { matched++; }
+    }
+    if (matched<2) { return false; }
+    var version=cleanText(row["车型名称"]).normalize("NFKC");
+    var series=cleanText(doc.series);
+    if (version.startsWith(series)) { version=version.slice(series.length); }
+    version=version.replace(/^(?:20)?\d{2}款/,"");
+    var label=cleanText(trim.name).normalize("NFKC");
+    function canonical(text) {
+      return text.replace(/(纯电|增程)版/g,"$1").replace(/长续航版/g,"长续航")
+        .replace(/(五座|六座|四驱|后驱)版/g,"$1");
+    }
+    version=canonical(version);
+    label=canonical(label);
+    if (trim.lidar && /^\d{2,4}线$/.test(trim.lidar)) {
+      version=version.replace(/\((\d{2,4}线)(?:双光路图像级)?激光雷达\)$/, (s,n)=>n===trim.lidar ? "" : s);
+    }
+    if (trim.values["电池能量(kWh)"]) {
+      version=version.replace(/(\d+(?:\.\d+)?)kwh/g,(s,n)=>Number(n)===Number(trim.values["电池能量(kWh)"]) ? "" : s);
+    }
+    if (["后驱","前驱","四驱"].includes(trim.drive)) {
+      version=version.replace(trim.drive,"");
+      label=label.replace(trim.drive,"");
+    }
+    var seats=/[五六]座/.exec(label);
+    if (seats && version.includes(seats[0])) {
+      label=label.replace(seats[0],"");
+      version=version.replace(seats[0],"");
+    }
+    return Boolean(label) && label===version;
+  }
+
   function trustedTable(doc, now) {
     if (!doc || typeof doc.id !== "string" || !/^[0-9a-f]{64}$/.test(doc.sha256) ||
         !Number.isInteger(doc.checked) || doc.checked > now + 300 || now-doc.checked > 7*86400 ||
         !Array.isArray(doc.trims) || !doc.trims.length || doc.trims.length > 80 ||
         typeof doc.series !== "string" || typeof doc.title !== "string" ||
         (doc.year && !/^20\d\d$/.test(doc.year))) { return false; }
+    if (doc.id.startsWith("hima:")) { return himaDocument(doc); }
     var code = doc.id.split(":")[1];
     if (/^mg:[a-z0-9_-]{2,24}$/.test(doc.id)) {
       return doc.url === "https://www.saicmg.com/configure.html?vehicle=" + code &&
@@ -6522,7 +6755,7 @@ const CarsCore = (() => {
   }
 
   function applyTrimTables(rows, documents) {
-    var refs = new Map(), candidates = new Map(), count=0;
+    var refs = new Map(), bySeriesPrice = new Map(), candidates = new Map(), count=0;
     if (!documents || !documents.length) { return 0; }
     var fields = new Set(["长(mm)","宽(mm)","高(mm)","前轮距(mm)","后轮距(mm)","轴距(mm)","整备质量(kg)",
       "满载质量(kg)","最小转弯半径(m)","最高车速(km/h)","座位数(个)","百公里加速(s)","电池能量(kWh)",
@@ -6530,6 +6763,12 @@ const CarsCore = (() => {
     documents.forEach(function (doc) {
       doc.trims.forEach(function (trim) {
         if (!trim || typeof trim.name !== "string" || !trim.values || !/^\d+(\.\d+)?$/.test(trim.price)) { return; }
+        if (doc.id.startsWith("hima:")) {
+          var group=doc.series+"|"+priceSegment(trim.price);
+          if (!bySeriesPrice.has(group)) { bySeriesPrice.set(group,[]); }
+          bySeriesPrice.get(group).push({doc,trim});
+          return;
+        }
         var key = makerTrimKey(doc.series,trim.name,trim.price);
         if (!key) { return; }
         if (!refs.has(key)) { refs.set(key, []); }
@@ -6537,6 +6776,14 @@ const CarsCore = (() => {
       });
     });
     rows.forEach(function (row) {
+      var price=priceSegment(row["官方指导价"]);
+      var hima=price && bySeriesPrice.get(row["车系"]+"|"+price);
+      if (hima) {
+        if (flagged(row[AUDIT].notes.get("官方指导价"))) { return; }
+        var fits=hima.filter(entry=>himaMatches(row,entry.doc,entry.trim));
+        if (fits.length===1) { candidates.set(fits[0],candidates.has(fits[0]) ? null : row); }
+        return;
+      }
       var key = makerTrimKey(row["车系"],row["车型名称"],row["官方指导价"]);
       // Some providers prefix a version with its energy type. Remove that
       // prefix only if the row explicitly agrees, retaining every variant token.
@@ -6568,7 +6815,8 @@ const CarsCore = (() => {
       });
       if (!exactYear && !matches) { return; }
       count++;
-      annotateChipOptions(row, doc, trim.chips);
+      var hima=doc.id.startsWith("hima:");
+      if (!hima) { annotateChipOptions(row, doc, trim.chips); }
       Object.keys(trim.values).forEach(function (column) {
         var v=trim.values[column], note=row[AUDIT].notes.get(column);
         if (column === ENERGY_USE && typeof v === "string") {
@@ -6584,11 +6832,11 @@ const CarsCore = (() => {
             (note && note.official)) { return; }
         if (column === THERMAL) {
           if (v !== "低温加热" || (row[column] && !/^(?:●|支持|标配|待查|-)$/.test(row[column]))) { return; }
-        } else if (!exactYear && !flagged(note)) { return; }
+        } else if (!exactYear && !flagged(note) && !hima) { return; }
         if (column !== THERMAL && !["电池冷却方式","电芯品牌"].includes(column) &&
             !(column === "快充电量(%)" ? /^\d{1,2}-\d{2,3}$/ : /^\d+(\.\d+)?$/).test(v)) { return; }
         var canFill = exactYear && /^(?:快充电量\(%\)|电池冷却方式|电芯品牌|电池能量\(kWh\))$/.test(column);
-        if (column === THERMAL && matches && row[column] == null) { canFill = true; }
+        if (column === THERMAL && matches && row[column] == null && !hima) { canFill = true; }
         compareManufacturer(row,column,v,{url:doc.url,digest:doc.sha256,
           date:new Date(doc.checked*1000).toISOString().slice(0,10),value:v},exactYear,canFill);
       });
@@ -6766,8 +7014,55 @@ const CarsCore = (() => {
     }
   }
 
-  function renderFactCell(td, text, note, row) {
-    if (flagged(note)) {
+  // Pair adjacent short list members. Never split compounds or reorder an
+  // option past a longer item. Width is planned with the same rule as layout.
+  function compactList(column, text) {
+    if (!text.includes("\n") || !(isEnumList(column) || STACKED_EQUIPMENT.has(column) || LIST_DISPLAY.has(column)) ||
+        /芯片|型号|算力|质保|来源|名称/.test(column) || /(?:汽车之家|懂车帝|易车)[:：]/.test(text)) { return null; }
+    var items=text.split("\n");
+    if (items.length<3 && column!=="导航辅助驾驶") { return null; }
+    var lines=[], width=0;
+    function short(value) {
+      return value && visualTextWidthPx(value.replace(/^[○●？×]\s*/,"").replace(/[／/]/g,""))<=78 && !/[（）()]/.test(value);
+    }
+    for (var i=0; i<items.length; i++) {
+      var first=items[i], second=items[i+1];
+      var pair=short(first) && short(second);
+      var size=pair ? Math.ceil(2*Math.max(visualTextWidthPx(first),visualTextWidthPx(second))+32) : 0;
+      if (pair && size<=228) {
+        width=Math.max(width,size);
+        lines.push([first,second]); i++;
+      } else { lines.push([first]); }
+    }
+    return width ? {lines,width} : null;
+  }
+
+  function renderCompactList(td, layout) {
+    var list=document.createElement("div");
+    list.className="enum-cell-grid";
+    layout.lines.forEach(function (line) {
+      line.forEach(function (text) {
+        var span=document.createElement("span");
+        span.className="equipment-line"+(line.length===1 ? " enum-cell-wide" : "")+
+          (text.startsWith("○") ? " equipment-optional" : text.startsWith("？") ? " equipment-unknown" : "");
+        span.textContent=text;
+        list.appendChild(span);
+      });
+    });
+    td.appendChild(list);
+  }
+
+  function renderFactCell(td, text, note, row, column, width) {
+    if (column==="导航辅助驾驶" && row[ROAD_FACTS]) {
+      var evidence=row[ROAD_FACTS];
+      td.title="● 标配　○ 选配　？ 未注明标配或选配　× 不支持"+(evidence.source ? "\n分项依据 "+evidence.source : "");
+      if (evidence.conflict) {
+        var badge=document.createElement("strong");
+        badge.className="fact-warning"; badge.textContent="⚠ 差异待核";
+        td.appendChild(badge);
+      }
+    }
+    if (flagged(note) && !(column==="导航辅助驾驶" && row[ROAD_FACTS])) {
       var label = document.createElement("strong");
       label.className = "fact-warning";
       label.textContent = "⚠ " + note.status;
@@ -6799,7 +7094,9 @@ const CarsCore = (() => {
         td.appendChild(div);
       });
     } else {
-      renderEquipmentText(td, text);
+      var layout=compactList(column,text);
+      if (layout && width>=layout.width) { renderCompactList(td,layout); }
+      else { renderEquipmentText(td, text); }
       if (note && note.official) {
         var link = document.createElement("a");
         link.className = "fact-confirmed";
@@ -6932,7 +7229,7 @@ const CarsCore = (() => {
               td.appendChild(dated);
             }
             if (/(?:○|选装|选配)\s*暂无价格/.test(String(row[column]))) { td.title = "选配，来源未提供选装费用"; }
-            renderFactCell(td, text, note, row);
+            renderFactCell(td, text, note, row, column, widthMap[column]);
           }
           tr.appendChild(td);
         });
@@ -9166,7 +9463,7 @@ const CarsCore = (() => {
   var MARKET = Symbol("market");
   var DEALER = "经销商参考价";
   var SOFTWARE = new Set(["哨兵模式/千里眼", "辅助驾驶系统", "辅助驾驶操作系统", "辅助驾驶路段",
-    "导航辅助驾驶", "NOA城市领航", "OTA升级", "远程启动", "车载智能系统", "手机App远程控制", "远程控制"]);
+    "导航辅助驾驶", "NOA城市领航", "高速辅助驾驶", "OTA升级", "远程启动", "车载智能系统", "手机App远程控制", "远程控制"]);
 
   function loadMarket(manifest) {
     var assets = (manifest.files || {}).additionalDataAssets || [];
@@ -9338,6 +9635,7 @@ const CarsCore = (() => {
     applyComputeOptions(state.rows, state.computeFeed);
     attachEquipmentFacts(state.rows, aliases);
     state.rows.forEach(projectFeatureLists);
+    navigationEvidence(state.rows);
     var cityCondition = (state.config.conditions || []).find(function (condition) {
       return condition.id === "city_navigation";
     });

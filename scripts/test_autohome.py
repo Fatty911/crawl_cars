@@ -291,10 +291,12 @@ def flatten_param_value(item, *, retain_city_road_status=False, retain_unnamed_s
         if not label:
             continue
         if retain_city_road_status and label in {"城市路段", "城区路段", "高速路段"}:
-            status = sub.get("value")
-            if status in ("●", "○"):
-                label = status + label
-            elif status in ("-", "—", "－"):
+            status = str(sub.get("value") or "").strip()
+            if status in ("●", "标配", "标准配置"):
+                label = "●" + label
+            elif status in ("○", "◯", "选配", "选装"):
+                label = "○" + label
+            elif status in ("-", "—", "－", "不支持", "未配备"):
                 label = "不支持" + label
         elif mixed and label not in {"选配", "选装", "标配", "●", "○"}:
             status = sub.get("value")
