@@ -186,7 +186,7 @@ jobs:
           SMOKE_ROOT=$(mktemp -d)
           trap 'rm -rf "$SMOKE_ROOT"' EXIT
           mkdir -p "$SMOKE_ROOT/scripts" "$SMOKE_ROOT/config"
-          cp scripts/merge_data.py scripts/publish_identity.py scripts/dealer_price_overlay.py "$SMOKE_ROOT/scripts/"
+          cp scripts/merge_data.py scripts/cars_data_core.py scripts/publish_identity.py scripts/dealer_price_overlay.py "$SMOKE_ROOT/scripts/"
           cp config/filter_conditions.json "$SMOKE_ROOT/config/"
           cd "$SMOKE_ROOT"
           python - <<'PY'

@@ -273,7 +273,7 @@ def test_ci_merge_smoke_uses_only_six_fixture_rows_and_preserves_both_identities
     # Copy only executable dependencies/config; no crawler data or dealer cache.
     (tmp_path / "scripts").mkdir()
     (tmp_path / "config").mkdir()
-    for name in ("merge_data.py", "publish_identity.py", "dealer_price_overlay.py"):
+    for name in ("merge_data.py", "cars_data_core.py", "publish_identity.py", "dealer_price_overlay.py"):
         shutil.copyfile(ROOT / "scripts" / name, tmp_path / "scripts" / name)
     shutil.copyfile(ROOT / "config/filter_conditions.json", tmp_path / "config/filter_conditions.json")
     env = dict(os.environ, TMPDIR=str(tmp_path), PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"])
