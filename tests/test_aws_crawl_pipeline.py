@@ -943,7 +943,8 @@ class FakePlatform:
             return {"commit": {"sha" if self.kind == "cnb" else "id": STORAGE["commit"]}}
         if "/git/tags/" in path or "/repository/tags/" in path:
             return {"commit": {"sha" if self.kind == "cnb" else "id": STORAGE["commit"]}} if self.release else None
-        if method == "GET" and ("/releases/tags/" in path or path.endswith("/releases/" + TAG)):
+        if method == "GET" and ("/releases/tags/" in path or path.endswith("/releases/" + TAG)
+                                or (self.kind == "cnb" and path.endswith("/releases/release-1"))):
             return copy.deepcopy(self.release)
         if method == "POST" and path.endswith("/releases"):
             if self.kind == "cnb":
@@ -1100,6 +1101,103 @@ class MirrorTests(unittest.TestCase):
         self.assertFalse(any(method in {"POST", "PUT_UNSIGNED"} for method, _, _ in api.calls))
         patch_index = next(i for i, call in enumerate(api.calls) if call[0] == "PATCH")
         self.assertEqual(sum("/releases/download/" in path for _, path, _ in api.calls[:patch_index]), 2 * len(api.files))
+
+    def _cnb_omitted_attachment(self):
+        api = FakePlatform(self.bundle, "cnb")
+        journal = {}
+        request = api.request
+        name = "dongchedi_aws.json"
+        acknowledgements = []
+
+        def omit_first(method, path, body=None, **kwargs):
+            result = request(method, path, body, **kwargs)
+            if "asset-upload-confirmation" in path and api.pending_name == name:
+                acknowledgements.append(name)
+                if len(acknowledgements) == 1:
+                    api.release["assets"].pop()
+            return result
+
+        api.request = omit_first
+        with patch.object(mirrors.time, "sleep"), patch.object(mirrors.time, "time", return_value=1000):
+            with self.assertRaisesRegex(mirrors.PlatformError, "not yet visible"):
+                self.call(api, journal)
+        self.assertEqual(set(journal["confirmed_assets"]), set(api.files))
+        self.assertEqual(journal["visibility_gap"]["name"], name)
+        self.assertTrue(api.release["draft"])
+        api.calls.clear()
+        return api, journal, name
+
+    def test_cnb_confirmed_but_unlisted_recovers_one_after_grace(self):
+        api, journal, name = self._cnb_omitted_attachment()
+        with patch.object(mirrors.time, "sleep"), patch.object(mirrors.time, "time", return_value=1001):
+            with self.assertRaisesRegex(mirrors.PlatformError, "not yet visible"):
+                self.call(api, journal)
+        self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+        self.assertEqual(journal["visibility_gap"]["since"], 1000)
+        api.calls.clear()
+        result = self.call(api, journal)
+        self.assertTrue(result["verified"])
+        self.assertFalse(api.release["draft"])
+        self.assertTrue(journal["association_repair"]["confirmed"])
+        uploads = [(idx, b) for idx, (m, url, b) in enumerate(api.calls) if url.endswith("asset-upload-url")]
+        self.assertEqual(len(uploads), 1)
+        index, body = uploads[0]
+        self.assertEqual(body["asset_name"], name)
+        self.assertIs(body["overwrite"], False)
+        self.assertEqual({url.split("/")[-1] for _, url, _ in api.calls[:index]
+                          if "/releases/download/" in url}, set(api.files))
+        self.assertEqual([m for m, _, _ in api.calls if m != "GET"], ["POST", "PUT_UNSIGNED", "POST", "PATCH"])
+        self.assertEqual({a["name"] for a in api.release["assets"]}, set(api.files))
+
+    def test_cnb_recovery_never_writes_when_bytes_or_ownership_are_uncertain(self):
+        for scenario in ("wrong-bytes", "different-id", "not-draft", "check-only", "published", "new-tag"):
+            with self.subTest(scenario=scenario):
+                api, journal, name = self._cnb_omitted_attachment()
+                original = api.request
+                if scenario == "published":
+                    api.release["draft"] = False
+
+                def read(method, path, body=None, **kwargs):
+                    record = original(method, path, body, **kwargs)
+                    if path.endswith("/releases/release-1"):
+                        if scenario == "different-id":
+                            record["id"] = "foreign"
+                        if scenario == "not-draft":
+                            record["draft"] = False
+                    if scenario == "new-tag" and "/git/tags/" in path:
+                        record["commit"]["sha"] = "f" * 40
+                    if scenario == "wrong-bytes" and path.endswith("/" + name):
+                        return b"x" * len(record)
+                    return record
+
+                api.request = read
+                with self.assertRaises(mirrors.PlatformError):
+                    self.call(api, journal, check_only=scenario == "check-only")
+                self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+                self.assertNotIn("association_repair", journal)
+
+    def test_cnb_interrupted_association_repair_is_durable_and_never_reissued(self):
+        api, journal, name = self._cnb_omitted_attachment()
+        saved = []
+        original = api.request
+
+        def interrupted(method, path, body=None, **kwargs):
+            if path.endswith("/asset-upload-url"):
+                self.assertEqual(saved[-1]["association_repair"]["name"], name)
+                raise mirrors.PlatformError("response unknown")
+            return original(method, path, body, **kwargs)
+
+        api.request = interrupted
+        with self.assertRaisesRegex(mirrors.PlatformError, "unknown"):
+            mirrors.mirror_cnb(api, "owner/cars", self.bundle, TAG, PRODUCER, STORAGE, journal,
+                               lambda: saved.append(copy.deepcopy(journal)))
+        api.request = original
+        api.calls.clear()
+        with patch.object(mirrors.time, "sleep"):
+            with self.assertRaisesRegex(mirrors.PlatformError, "not yet visible"):
+                self.call(api, saved[-1])
+        self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+        self.assertTrue(api.release["draft"])
 
     def test_cnb_lost_create_response_resumes_only_the_owned_draft(self):
         api = FakePlatform(self.bundle, "cnb")
