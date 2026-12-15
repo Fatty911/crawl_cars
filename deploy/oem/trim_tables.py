@@ -500,10 +500,15 @@ def chery_table(slug, raw):
     require(match)
     series = match[2] + match[3]
     require(slug.startswith(("tiggo" if match[2] == "瑞虎" else "arrizo") + match[3]))
-    if "PLUS" in title.upper():
-        series += " PLUS"
-    elif "PRO" in title.upper():
-        series += " PRO"
+    # A family number alone is not a series identity. A suffix such as
+    # 5x, 7L or 9X can identify a different product at a similar price.
+    suffix = re.match(r"[A-Za-z]+", match[4])
+    if suffix:
+        tail = suffix[0]
+        require(tail.upper() in {"PLUS", "PRO", "X", "L"})
+        require(slug.startswith(("tiggo" if match[2] == "瑞虎" else "arrizo") +
+                                match[3] + tail.lower()))
+        series += " " + tail.upper() if tail.upper() in {"PLUS", "PRO"} else tail
     tokens = re.split(r"\bvar\s+configJson\s*=\s*", text)
     require(len(tokens) == 2)
     cfg = json.JSONDecoder().raw_decode(tokens[1])[0]

@@ -207,6 +207,11 @@ def test_vehicle_menu_restricts_dynamic_model_pages_and_chery_uses_guide_not_pro
     assert result["trims"][0]["values"]["扬声器数量"] == "8"
     with pytest.raises(ValueError):
         tables.chery_table("tiggo9", html)
+    for product in ("瑞虎5x", "瑞虎7L", "瑞虎9X"):
+        sample = html.replace("艾瑞泽8".encode(), product.encode())
+        assert tables.chery_table("tiggo" + product[2:].lower(), sample)["series"] == product
+        with pytest.raises(ValueError):
+            tables.chery_table("tiggo" + product[2], sample)
     assert not tables.catalogue_fields([("轴距(mm)", "2900"), ("轴距(mm)", "2800")])
 
 
