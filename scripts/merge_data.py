@@ -67,6 +67,8 @@ import functools
 
 from datetime import date
 
+from cars_data_core import match_unique_rows
+
 
 
 
@@ -6022,6 +6024,29 @@ def match_score(ah_row, dcd_row, require_year, _cache=None):
 
 
 
+def _unique_targets_by_row(targets_by_row):
+    """Resolve prefiltered candidates without rescanning the catalogue.
+
+    A row with multiple options still competes with a single-option row.
+    Target index zero is valid, and independent matches must survive.
+
+    >>> _unique_targets_by_row({1: [2], 2: [2, 3], 3: [0]})
+    {3: 0}
+    >>> _unique_targets_by_row({3: [0], 2: [3, 2], 1: [2]})
+    {3: 0}
+    """
+    # Each row's eligible edges form one bucket. The same target index must
+    # retain its identity across buckets, including those with several edges.
+    edges = ((row_id, target) for row_id, targets in targets_by_row.items() for target in targets)
+    matches = match_unique_rows(
+        edges, targets_by_row.items(),
+        bucket=lambda item: item[0],
+        identity=lambda edge: edge[1],
+        compatible=lambda _edge, _row: True,
+    )
+    return {row_id: edge[1] for (row_id, _), edge in matches if edge is not None}
+
+
 def pair_rows_by_features(ah_rows, dcd_rows, stats, level, threshold=0.58, max_candidates=20000, score_func=None, require_degree_one=False):
 
 
@@ -6357,6 +6382,21 @@ def pair_rows_by_features(ah_rows, dcd_rows, stats, level, threshold=0.58, max_c
 
 
 
+    if require_degree_one:
+        targets_by_row = {}
+        for _, ai, di, _ in candidates:
+            targets_by_row.setdefault(di, []).append(ai)
+        matches = _unique_targets_by_row(targets_by_row)
+        ambiguous_a = stats.setdefault("_ambiguous_a", set())
+        ambiguous_d = stats.setdefault("_ambiguous_d", set())
+        for score, ai, di, reasons in candidates:
+            if matches.get(di) == ai:
+                pairs.append((ah_unused[ai], dcd_unused[di], score, reasons))
+            else:
+                ambiguous_a.add(id(ah_unused[ai]))
+                ambiguous_d.add(id(dcd_unused[di]))
+        return pairs
+
     top_by_a = {}
 
 
@@ -6456,69 +6496,6 @@ def pair_rows_by_features(ah_rows, dcd_rows, stats, level, threshold=0.58, max_c
 
 
     blocked_d = set(ambiguous_d)
-
-
-
-
-
-
-    if require_degree_one:
-
-
-
-
-
-
-        degree_a = {ai: sum(1 for _, candidate_ai, _, _ in candidates if candidate_ai == ai) for ai in top_by_a}
-
-
-
-
-
-
-        degree_d = {di: sum(1 for _, _, candidate_di, _ in candidates if candidate_di == di) for di in top_by_d}
-
-
-
-
-
-
-        degree_ambiguous_a = {ai for ai, degree in degree_a.items() if degree != 1}
-
-
-
-
-
-
-        degree_ambiguous_d = {di for di, degree in degree_d.items() if degree != 1}
-
-
-
-
-
-
-        for _, ai, di, _ in candidates:
-
-
-
-
-
-
-            if ai in degree_ambiguous_a or di in degree_ambiguous_d:
-
-
-
-
-
-
-                blocked_a.add(ai)
-
-
-
-
-
-
-                blocked_d.add(di)
 
 
 
@@ -14444,13 +14421,6 @@ def merge_yiche_rows(merged, yiche_rows, used_yiche, stats):
 
 
 
-    exact_target_to_yiche = {}
-
-
-
-
-
-
     exact_hard_blocked_yiche = set()
 
 
@@ -14577,188 +14547,27 @@ def merge_yiche_rows(merged, yiche_rows, used_yiche, stats):
 
 
 
-    filtered_exact_candidates = {}
-
-
-
-
-
-
-    exact_target_to_yiche = {}
-
-
-
-
-
-
+    # Apply hard conflicts to both sides before resolving competing claims.
+    targets_by_row = {}
+    exact_rows = []
     for yiche_id, (yiche_row, compatible) in exact_candidates.items():
-
-
-
-
-
-
         if yiche_id in exact_hard_blocked_yiche:
-
-
-
-
-
-
             continue
+        targets = [idx for idx in compatible if idx not in exact_hard_blocked_targets]
+        if targets:
+            targets_by_row[yiche_id] = targets
+            exact_rows.append(yiche_row)
 
-
-
-
-
-
-        compatible = [target_idx for target_idx in compatible if target_idx not in exact_hard_blocked_targets]
-
-
-
-
-
-
-        if not compatible:
-
-
-
-
-
-
-            continue
-
-
-
-
-
-
-        filtered_exact_candidates[yiche_id] = (yiche_row, compatible)
-
-
-
-
-
-
-        for target_idx in compatible:
-
-
-
-
-
-
-            exact_target_to_yiche.setdefault(target_idx, []).append(yiche_row)
-
-
-
-
-
-
-    exact_candidates = filtered_exact_candidates
-
-
-
-
-
-
-
-
-
-
-
-
-
+    exact_matches = _unique_targets_by_row(targets_by_row)
     exact_ambiguous_yiche = set()
-
-
-
-
-
-
     exact_ambiguous_targets = set()
-
-
-
-
-
-
-    for yiche_row, compatible in sorted(exact_candidates.values(), key=lambda item: model_sort_key(item[0])):
-
-
-
-
-
-
-        if len(compatible) != 1:
-
-
-
-
-
-
-            exact_ambiguous_yiche.add(id(yiche_row))
-
-
-
-
-
-
-            exact_ambiguous_targets.update(compatible)
-
-
-
-
-
-
+    for yiche_row in sorted(exact_rows, key=model_sort_key):
+        yiche_id = id(yiche_row)
+        target_idx = exact_matches.get(yiche_id)
+        if target_idx is None:
+            exact_ambiguous_yiche.add(yiche_id)
+            exact_ambiguous_targets.update(targets_by_row[yiche_id])
             continue
-
-
-
-
-
-
-        target_idx = compatible[0]
-
-
-
-
-
-
-        claimants = exact_target_to_yiche.get(target_idx, [])
-
-
-
-
-
-
-        if len(claimants) != 1:
-
-
-
-
-
-
-            exact_ambiguous_targets.add(target_idx)
-
-
-
-
-
-
-            exact_ambiguous_yiche.update(id(row) for row in claimants)
-
-
-
-
-
-
-            continue
-
-
-
-
-
-
         _merge_yiche_into_target(merged, target_idx, yiche_row, used_yiche, stats, "精确")
 
 

@@ -11,7 +11,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from cars_data_core import merge_partial
+from cars_data_core import match_unique_rows, merge_partial
 from merge_data import (
     _declared_pair_conflict,
     _preserved_value_parts,
@@ -464,28 +464,45 @@ def city_road_status_refines(legacy: object, fresh: object) -> bool:
     return marked
 
 
+def _unique_trim_matches(baseline, incoming, trim_id):
+    # Every occurrence claims its ID, even if later evidence checks reject it.
+    return match_unique_rows(
+        baseline, incoming, bucket=trim_id, identity=trim_id,
+        compatible=lambda _base, _row: True,
+    )
+
+
 def refine_published_autohome_evidence(
     output: list[dict], baseline_rows: list[dict], candidate_rows: list[dict],
     verified_legacy_ids: dict[int, str] | None = None,
 ) -> tuple[int, int]:
-    """Refresh road and sales evidence from a uniquely identified Autohome trim."""
+    """Refresh road and sales evidence from a uniquely identified Autohome trim.
+
+    A second observation with a conflicting name still makes the ID ambiguous.
+
+    >>> base = dict(数据来源="仅汽车之家", 车款ID="1", 车系="A", 车型名称="A",
+    ...             年款="2026", 官方指导价="10万", 辅助驾驶路段="城市路段")
+    >>> fresh = dict(base, 辅助驾驶路段="●城市路段")
+    >>> refine_published_autohome_evidence([base], [base], [fresh, dict(fresh, 车型名称="B")])
+    (0, 0)
+    >>> refine_published_autohome_evidence([base], [base], [fresh])
+    (1, 0)
+    """
     verified_legacy_ids = verified_legacy_ids or {}
-    baseline_ids = [verified_legacy_ids.get(i) or autohome_trim_id(row) for i, row in enumerate(baseline_rows)]
-    counts = Counter(baseline_ids)
-    incoming: dict[str, list[dict]] = {}
-    for row in candidate_rows:
-        native = autohome_trim_id(row)
-        if native:
-            incoming.setdefault(native, []).append(row)
+    published = (
+        (verified_legacy_ids.get(index) or autohome_trim_id(row), index)
+        for index, row in enumerate(baseline_rows)
+    )
+    observations = ((autohome_trim_id(row), row) for row in candidate_rows)
 
     road_refined = sale_refined = 0
     road_field = "辅助驾驶路段"
     sale_field = "上市状态_汽车之家"
-    for index, (base, native) in enumerate(zip(baseline_rows, baseline_ids)):
-        matches = incoming.get(native, [])
-        if not native or counts[native] != 1 or len(matches) != 1:
+    for (native, index), match in _unique_trim_matches(observations, published, lambda item: item[0]):
+        if match is None:
             continue
-        fresh = matches[0]
+        base = baseline_rows[index]
+        fresh = match[1]
         if set(atomic_source_names(fresh.get("数据来源"))) != {"汽车之家"}:
             continue
         refine_road = city_road_status_refines(base.get(road_field), fresh.get(road_field))
@@ -655,7 +672,6 @@ def preserve_partial_rows(
     # Reuse the published spelling for exact native matches whose trim label was
     # edited upstream without changing SKU identity or specs, preserving published keys.
     native_baseline: dict[str, list[dict]] = {}
-    dongchedi_baseline: dict[str, list[dict]] = {}
     legacy_by_id: dict[str, list[tuple[int, dict]]] = {}
     for index, row in enumerate(baseline_rows):
         native = str(row.get("车款ID") or "").strip()
@@ -663,28 +679,22 @@ def preserve_partial_rows(
             legacy_by_id.setdefault(native, []).append((index, row))
     verified_legacy_ids = {}
     for base in baseline_rows:
-        dcd = _dongchedi_id(base)
-        if dcd:
-            dongchedi_baseline.setdefault(dcd, []).append(base)
         native = autohome_trim_id(base)
         if native:
             native_baseline.setdefault(native, []).append(base)
     native_counts = Counter(autohome_trim_id(row) for row in candidate_rows)
-    dcd_counts = Counter(_dongchedi_id(row) for row in candidate_rows)
     normalized = []
-    for fresh in candidate_rows:
+    for fresh, peer in _unique_trim_matches(baseline_rows, candidate_rows, _dongchedi_id):
         native = autohome_trim_id(fresh)
         matches = native_baseline.get(native, [])
-        dcd = _dongchedi_id(fresh)
-        peers = dongchedi_baseline.get(dcd, [])
-        if (native and native_counts[native] == 1 and len(peers) == 1
-                and dcd_counts[dcd] == 1 and fresh.get("数据来源") == "汽车之家+懂车帝(车系级)"
+        if (native and native_counts[native] == 1 and peer is not None
+                and fresh.get("数据来源") == "汽车之家+懂车帝(车系级)"
                 and str(fresh.get("车款ID") or native) == native
-                and ((not matches and atomic_source_names(peers[0].get("数据来源")) == ["懂车帝"]
-                      and missing_value(peers[0].get("车款ID")))
-                     or (len(matches) == 1 and matches[0] is peers[0]
-                         and str(peers[0].get("车款ID")) == native))):
-            fresh = _published_observation(peers[0], fresh)
+                and ((not matches and atomic_source_names(peer.get("数据来源")) == ["懂车帝"]
+                      and missing_value(peer.get("车款ID")))
+                     or (len(matches) == 1 and matches[0] is peer
+                         and str(peer.get("车款ID")) == native))):
+            fresh = _published_observation(peer, fresh)
         fields = ("车系", "车型名称")
         saved = legacy_by_id.get(native, [])
         if native and native_counts[native] == 1 and len(saved) == 1:
