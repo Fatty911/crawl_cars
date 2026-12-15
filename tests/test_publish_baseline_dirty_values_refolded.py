@@ -274,6 +274,22 @@ def test_partial_aws_rebinds_exact_legacy_p7_without_appending():
     assert rows[:2] == [legacy, dict(legacy, 车系ID="3353")]
 
 
+def test_native_series_move_is_brand_independent_but_never_inferred_from_label():
+    old = _row(品牌="示例汽车", 车系="示例A", 年款="2026", 车型名称="示例A 2026款 长续航",
+               车系ID="975", 车款ID="80001", 懂车帝车型ID="10009", 官方指导价="16.88万",
+               辅助驾驶路段="城市路段 / 高速路段")
+    observation = dict(old, 车系ID="1409", 数据来源="仅汽车之家", 车款ID_汽车之家="80001",
+                       辅助驾驶路段="●城市路段 / 高速路段")
+    observation.pop("懂车帝车型ID")
+    rows, stats = PB.preserve_partial_rows([old], [observation])
+    assert len(rows) == 1 and rows[0]["车系ID"] == "975"
+    assert stats["candidate_city_status_refined"] == 1
+    for change in ({"车系ID": "0"}, {"车款ID_汽车之家": ""}, {"车款ID_懂车帝": "10009"},
+                   {"车系": "示例B"}, {"年款": "2024", "车型名称": "示例A 2024款 长续航"},
+                   {"车款ID_易车": "20000"}, {"官方指导价": "16.89万"}):
+        assert not PB._same_trim_moved_series(old, {**observation, **change}, "80001")
+
+
 def test_partial_aws_city_marker_survives_price_drift_with_matching_native_specs():
     specs = {
         "纯电续航(CLTC)": "670",

@@ -816,6 +816,7 @@ test("conflicting source links in one annotated SKU do not count towards verific
 
 test("911 Cabriolet does not borrow the hardtop's Dongchedi SKU ID or sale status", () => {
   const { hooks, elements } = loadAppForTest();
+  hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
   const wrong = {...row("汽车之家+懂车帝", 2026, "保时捷911 2026款 Carrera Cabriolet 3.0T"),
     "品牌": "保时捷", "车系": "保时捷911", "车款ID": "75254", "懂车帝车型ID": "252828",
     "车款ID_懂车帝": "252828", "上市状态_懂车帝": "在售"};
@@ -4152,7 +4153,7 @@ test("deep columnHierarchy enforces logical necessity, consolidates synonyms, an
   assert.equal(aliasSourceToCanon.get("透明底盘/540°影像"), "底盘透视");
   assert.equal(aliasSourceToCanon.get("透明底盘_540度影像"), "底盘透视");
   assert.equal(parentOf.get("车道居中保持"), "车道保持辅助系统");
-  assert.equal(parentOf.get("NOA城市领航"), "高速辅助驾驶");
+  assert.equal(parentOf.get("NOA城市领航"), "导航辅助驾驶");
   assert.deepEqual(config.columnHierarchy["NOA城市领航"] || [], []);
   for (const prereq of ["高速辅助驾驶", "自动变道辅助", "匝道自动驶出/入", "窄路辅助", "亚米级高精定位系统"]) {
     assert.notEqual(parentOf.get(prereq), "NOA城市领航", `${prereq} must not be under NOA城市领航`);
@@ -4559,8 +4560,8 @@ test("full hierarchy audit fixes frunk, engine, radar, climate, suspension and p
   assert.equal(h["车内PM2.5过滤装置"], undefined);
   assert.equal(h["转向类型"], undefined);
   assert.deepEqual(h["百公里耗电量(kWh/100km)"], ["实测平均电耗(kWh/100km)"]);
-  assert.deepEqual(h["导航辅助驾驶"], ["高速辅助驾驶"]);
-  assert.deepEqual(h["高速辅助驾驶"], ["NOA城市领航"]);
+  assert.deepEqual(h["导航辅助驾驶"], ["高速辅助驾驶", "NOA城市领航"]);
+  assert.equal(h["高速辅助驾驶"], undefined);
 
   const flatCond = config.conditions.find((c) => c.id === "front_seat_flat");
   assert.equal(flatCond.defaultEnabled, false);
@@ -5072,12 +5073,12 @@ test("multi-value tire specs wrap standard vs optional wheel sizes onto separate
   const { elements, hooks, flushFrames } = loadAppForTest();
   hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
   assert.equal(hooks.formatTableCellDisplayText("前轮胎规格", "225/60 R18"), "225/60 R18");
-  assert.equal(hooks.formatTableCellDisplayText("前轮胎规格", "225/60 R18 / 255/45 R20|225/60 R18"), "● 225/60 R18\n○ 255/45 R20");
+  assert.equal(hooks.formatTableCellDisplayText("前轮胎规格", "225/60 R18 / 255/45 R20|225/60 R18"), "225/60 R18\n255/45 R20");
 
   hooks.initializeRows([
     Object.assign(row("汽车之家", 2026, "选装轮胎样本"), {
-      "前轮胎规格": "225/60 R18 / 255/45 R20|225/60 R18",
-      "后轮胎规格": "225/60 R18 / 255/45 R20",
+      "前轮胎规格": "● 225/60 R18 / ○ 255/45 R20|225/60 R18",
+      "后轮胎规格": "● 225/60 R18 / ○ 255/45 R20",
     }),
   ]);
   hooks.clearAllFilters();
@@ -5097,7 +5098,7 @@ test("multi-value tire specs wrap standard vs optional wheel sizes onto separate
   assert.equal(hooks.formatTableCellDisplayText("后轮胎规格", "225/60 R18|255/45 R20"),
     "225/60 R18\n255/45 R20", "differing source reports alone do not prove optionality");
   assert.equal(hooks.formatTableCellDisplayText("后轮胎规格", "245/45 R20 / 245/40 R21 / 255/45 R20"),
-    "● 245/45 R20\n○ 245/40 R21\n○ 255/45 R20");
+    "245/45 R20\n245/40 R21\n255/45 R20");
   assert.equal(hooks.formatTableCellDisplayText("前轮胎规格", "● 225/60 R18 / ○ 255/45 R20"),
     "● 225/60 R18\n○ 255/45 R20");
   assert.ok(String(rowCells[1].className).split(/\s+/).includes("col-multiline-cell"));
@@ -5203,6 +5204,7 @@ test("Galaxy TT flagship matches each verified chip to its own TOPS reading and 
     conditions: [],
     defaultVisibleColumns: [column],
     columnAliases: { [column]: ["芯片算力"] },
+    reviewedEvidence: JSON.parse(fs.readFileSync(path.join(__dirname,"../config/filter_conditions.json"),"utf8")).reviewedEvidence,
   };
   const base = {
     ...row("仅汽车之家", 2026, "基础样本"),
@@ -5587,7 +5589,10 @@ test("manufacturer resolution requires fresh, unique, scope-bound evidence and r
   h.state.makerFeed=feed;
   h.initializeRows([star]);
   const r=h.state.rows[0], note=h.fieldNotes(r).get("电池类型");
-  assert.equal(r.电池类型,"磷酸铁锂电池"); assert.equal(note.official.exact,true);
+  assert.equal(r.电池类型,"三元锂电池|磷酸铁锂电池");
+  assert.equal(note.official.exact,true);
+  assert.equal(h.flagged(note),true);
+  assert.match(note.official.comparison,/懂车帝/);
   assert.ok(note.facts.some(f=>f.text==="三元锂电池"));
   assert.equal(JSON.stringify(star),original);
   assert.equal(r.三电系统质保,"8年或15万公里");
@@ -6106,7 +6111,7 @@ test("battery charging is an expandable heading, never a placeholder column or a
   assert.equal(r["快充电量(%)"],"10-80");
   assert.equal(h.fieldNotes(r).get("快充电量(%)").facts.length,2);
   assert.equal(h.flagged(h.fieldNotes(r).get("快充电量(%)")),false);
-  assert.equal(h.formatTableCellDisplayText("电池温度管理",r.电池温度管理,r),"● 液态冷却\n● 电池预加热");
+  assert.equal(h.formatTableCellDisplayText("电池温度管理",r.电池温度管理,r),"液态冷却\n● 电池预加热");
   assert.equal(h.formatTableCellDisplayText("电池温度管理","●"),"● 方式未注明");
   h.state.columnSearch="电池充电"; h.renderColumnList();
   const section=descendants(elements.get("columnList")).find(n=>n.className==="charging-group");
@@ -6199,10 +6204,11 @@ test("exact-year official resolution keeps all source observations and refuses w
     "轴距(mm)":"汽车之家:2900|易车:2870"};
   h.initializeRows([base]);
   const car=h.state.rows[0],note=h.fieldNotes(car).get("轴距(mm)");
-  assert.equal(String(car["轴距(mm)"]),"2900");
+  assert.equal(String(car["轴距(mm)"]),"2900|2870");
   assert.equal(note.official.exact,true);
   assert.equal(note.facts.length,2);
-  assert.equal(h.flagged(note),false);
+  assert.equal(h.flagged(note),true);
+  assert.match(note.official.comparison,/汽车之家/);
   h.initializeRows([{...base,年款:"2026",车型名称:"深蓝L06 2026款 560Max"}]);
   assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get("轴距(mm)")));
 });
@@ -6232,4 +6238,110 @@ test("native options are checked against ID, year, price, trim and observed valu
     car=h.state.rows[0];
     assert.doesNotMatch(car[field],/标配/);
   }
+});
+
+test("consumption compares only like cycles and separates road measurements", () => {
+  const {hooks:h}=catalogueApp();
+  const k="百公里耗电量(kWh/100km)", actual="实测平均电耗(kWh/100km)";
+  h.initializeRows([
+    {...row("仅汽车之家",2026,"甲"),[k]:"CLTC:14.00|WLTC:18.5|实测:20.3"},
+    {...row("仅易车",2026,"乙"),[k]:"懂车帝:CLTC:13.5|易车:CLTC:14"},
+    {...row("仅懂车帝",2026,"丙"),[k]:"汽车之家:14.0|易车:18.5"},
+    {...row("仅易车",2026,"丁"),[k]:"15.9",[actual]:"14.58"},
+    {...row("仅汽车之家",2026,"戊"),[k]:"路测:16.2"}
+  ]);
+  const [a,b,c,e,f]=h.state.rows;
+  assert.equal(a[actual],"20.3");
+  assert.equal(a[k],"CLTC:14|WLTC:18.5");
+  assert.equal(h.fieldNotes(a).get(k).status,"按工况列示");
+  assert.equal(h.fieldNotes(b).get(k).status,"冲突");
+  assert.equal(h.fieldNotes(c).get(k).status,"差异待核");
+  assert.match(h.formatTableCellDisplayText(k,c[k],c),/工况未注明 14 · 汽车之家\n工况未注明 18.5 · 易车/);
+  assert.equal(c[actual],undefined);
+  assert.equal(e[k],"15.9");
+  assert.equal(e[actual],"14.58");
+  assert.equal(f[actual],"16.2");
+  assert.ok(!f[k]);
+});
+
+test("manufacturer readings corroborate one supplier without silently replacing others", () => {
+  const {hooks:h}=catalogueApp(), k="百公里耗电量(kWh/100km)";
+  const fixture=JSON.parse(fs.readFileSync(path.join(__dirname,"../docs/oem-trims.json"),"utf8"));
+  const doc=fixture.documents.find(doc=>doc.id==="xp:g7_2026");
+  doc.checked=Math.floor(Date.now()/1000);
+  h.state.trimFeeds=[{version:1,documents:[doc]}];
+  const base={...row("汽车之家+懂车帝+易车",2026,"小鹏G7 2026款 增程 1704 Max 科技版"),
+    品牌:"小鹏汽车",车系:"小鹏G7",能源类型:"增程式",官方指导价:"19.58万",
+    [k]:"懂车帝:18.5|汽车之家:18.50|易车:14"};
+  h.initializeRows([base]);
+  const r=h.state.rows[0], note=h.fieldNotes(r).get(k);
+  assert.equal(note.official.value,"CLTC:14");
+  assert.match(note.official.comparison,/易车/);
+  assert.equal(note.status,"差异待核");
+  assert.equal(note.facts.length,3);
+  assert.equal(r[k],"18.5|CLTC:14");
+  assert.match(h.formatTableCellDisplayText(k,r[k],r),/工况未注明 18.5 · 懂车帝、汽车之家[\s\S]*CLTC 14 · 厂家/);
+  for (const delta of [{官方指导价:"20.68万"},{品牌:"测试品牌"},{能源类型:"纯电动"},{车型名称:base.车型名称+" 特别版"}]) {
+    h.initializeRows([{...base,...delta}]);
+    assert.equal(h.fieldNotes(h.state.rows[0]).get(k).official,undefined);
+  }
+});
+
+test("motor children return to their family regardless of selection order and parent visibility",()=>{
+  const {hooks:h,elements}=catalogueApp();
+  h.initializeRows([{...row("仅懂车帝",2026,"示例"),电动机型号:"M1 / M2",前电机型号:"M1",后电机型号:"M2",座椅材质:"织物"}]);
+  h.clearAllFilters();
+  const group=["电动机型号","前电机型号","后电机型号"];
+  h.state.visibleColumns=new Set([group[0],group[2],"座椅材质",group[1]]);
+  for(const mode of ["table","core"]){
+    h.state.mode=mode;
+    const columns=()=>Array.from(h.visibleResultColumns(h.state.rows));
+    assert.deepEqual(columns().slice(0,3),group);
+    h.state.visibleColumns.delete(group[1]);h.state.visibleColumns.add(group[1]);
+    assert.deepEqual(columns().slice(0,3),group);
+    h.state.visibleColumns.delete(group[0]);
+    assert.deepEqual(columns().slice(0,2),group.slice(1));
+    assert.ok(!columns().includes(group[0]));
+    h.state.visibleColumns.add(group[0]);
+  }
+  h.state.columnSearch="后电机型号";h.renderColumnList();
+  const found=descendants(elements.get("columnList")).filter(n=>n.tagName==="INPUT").map(n=>n.dataset.column);
+  assert.ok(found.includes(group[0]) && found.includes(group[2]));
+});
+
+test("line breaks are semantic and do not manufacture equipment markers",()=>{
+  const {hooks:h}=catalogueApp(), display=h.formatTableCellDisplayText;
+  assert.equal(display("安全带未系提醒","前排 / 第二排"),"前排\n第二排");
+  assert.equal(display("电动机型号","TZ100A/YS200B"),"TZ100A\nYS200B");
+  assert.equal(display("电池温度管理","低温加热 / 液态冷却"),"低温加热\n液态冷却");
+  assert.equal(display("手机App远程控制","车况查询/诊断 / 车辆定位/寻车"),"车况查询/诊断\n车辆定位/寻车");
+  assert.equal(display("电机类型","前感应/异步 / 后永磁/同步"),"前感应/异步\n后永磁/同步");
+  for(const [k,v] of [["驾驶模式选择","经济/标准"],["座椅布局","2/2/3"],["前轮胎规格","245/45 R19"],
+    ["备注","https://example.test/models/a/b/"],["智能座舱","设备（单屏/双屏）"],["后电机型号","M1（A/B）"]]) {
+    assert.equal(display(k,v),v);
+  }
+});
+
+test("reviewed option rules work across brands only for complete chip and package tokens",()=>{
+  const {hooks:h}=catalogueApp(),column="辅助驾驶芯片算力(TOPS)";
+  const rule=h.state.config.reviewedEvidence.packageCompute[0];
+  Object.assign(rule,{brand:"测试品牌",series:"测试车系",ids:["12888"]});
+  const model=(chip,pack)=>({...row("仅汽车之家",2026,"测试车系 2026款 示例"),车款ID:"12888",
+    辅助驾驶芯片:"英伟达 Drive Thor-U / 地平线"+chip,芯片总算力:"700 TOPS",
+    选装包列表:JSON.stringify({示例包:{状态:"选配",描述:"包含千里浩瀚辅助驾驶"+pack+"方案"}})});
+  h.initializeRows([model("J6M","H7")]);
+  assert.match(h.state.rows[0][column],/128 TOPS.*700 TOPS/);
+  for (const r of [model("J6Max","H7"),model("J6M","H70"),{...model("J6M","H7"),车款ID:"12889"}]) {
+    h.initializeRows([r]);
+    assert.doesNotMatch(String(h.state.rows[0][column]),/128 TOPS/);
+  }
+});
+
+test("orphan package descriptions and equivalent lidar units are handled outside brand rules",()=>{
+  const {hooks:h}=catalogueApp(), k="激光雷达点云数量(万/秒)";
+  h.initializeRows([{...row("仅汽车之家",2026,"示例"),[k]:"80-100|80-100万/秒",
+    星光加装包_1:"车门氛围灯/阅读灯",额外双色车顶_1:"纯白/纯黑额外双色车顶",舒适副驾_1:"副驾10向加热座椅"}]);
+  assert.ok(!h.state.columns.some(s=>s.endsWith("_1")));
+  assert.equal(h.state.rows[0][k],"80-100");
+  assert.ok(!h.flagged(h.fieldNotes(h.state.rows[0]).get(k)));
 });

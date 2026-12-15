@@ -54,6 +54,16 @@ def extract(label, value):
         return dict(zip(("长(mm)", "宽(mm)", "高(mm)"), match.groups())) if match else {}
     if re.fullmatch(r"前/后轮距\(mm\)", name) and re.fullmatch(r"\d{4}/\d{4}", text):
         return dict(zip(("前轮距(mm)", "后轮距(mm)"), text.split("/")))
+    # The manufacturer page establishes provenance, not a drive cycle.
+    # Keep an unlabeled number unqualified even if the next row says CLTC.
+    consumption = re.fullmatch(
+        r"(?:(CLTC|WLTC|NEDC|WLTP|EPA))?(?:综合工况|综合|百公里)?(?:电耗|耗电量|电能消耗量)\(kWh/100km\)",
+        name, re.I)
+    if consumption and re.fullmatch(r"\d+(?:\.\d+)?(?:kWh/100km)?", text, re.I):
+        value = re.sub("kWh/100km$", "", text, flags=re.I)
+        if 0 < float(value) < 200:
+            cycle = consumption[1]
+            return {"百公里耗电量(kWh/100km)": (cycle.upper() + ":" if cycle else "") + value}
     if name.startswith("直流快充时间"):
         span = re.search(r"(\d{1,2})%[-~至充]+(\d{2,3})%", name)
         if span and 0 <= int(span[1]) < int(span[2]) <= 100:

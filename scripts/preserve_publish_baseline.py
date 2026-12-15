@@ -557,6 +557,28 @@ def _can_reuse_published_autohome_name(base: dict, fresh: dict) -> bool:
     return True
 
 
+def _same_trim_moved_series(base: dict, fresh: dict, native: str) -> bool:
+    """A provider may move the unchanged native trim to a new series id.
+
+    The caller checks native uniqueness on both sides. Never infer identity
+    from the name, the brand or an old/new pair of series ids alone.
+    """
+    old, new = (str(row.get("车系ID") or "").strip() for row in (base, fresh))
+    dcd = _dongchedi_id(base)
+    if (not native or not dcd or dcd == native or old == new or not row_year(base)
+            or not all(re.fullmatch(r"[1-9][0-9]*", value) for value in (old, new))
+            or str(base.get("车款ID") or "") != native
+            or str(fresh.get("车款ID_汽车之家") or "") != native
+            or str(base.get("车款ID_汽车之家") or native) != native
+            or set(atomic_source_names(fresh.get("数据来源"))) != {"汽车之家"}
+            or set(atomic_source_names(base.get("数据来源"))) != {"汽车之家", "懂车帝"}
+            or any(not missing_value(fresh.get(k)) for k in ("懂车帝车型ID", "车款ID_懂车帝"))
+            or any(not missing_value(row.get(k)) for row in (base, fresh) for k in ("车款ID_易车", "易车车型ID"))
+            or any(missing_value(base.get(k)) or base[k] != fresh.get(k) for k in ("品牌", "车系", "车型名称"))):
+        return False
+    return _can_reuse_published_autohome_name(base, {**fresh, "车系ID": old})
+
+
 def _reparented_trim(base: dict, fresh: dict, native: str) -> dict | None:
     """An exact subseries name moved from before the model year into the trim.
 
@@ -695,24 +717,10 @@ def preserve_partial_rows(
                         )
                         and _can_reuse_published_autohome_name(base, fresh)):
                     fresh = {**fresh, **dict(zip(fields, old))}
-        # Autohome moved the new-generation P7 trims from the shared legacy
-        # series key to its own series. Match the original trim and keep its key.
-        legacy = legacy_by_id.get(native, [])
-        if len(legacy) == 1 and native_counts[native] == 1 and not fresh.get("懂车帝车型ID"):
-            index, base = legacy[0]
-            fresh_price = _price_norm(fresh.get("官方指导价"))
-            if (str(fresh.get("车系ID")) == "5213" and str(base.get("车系ID")) == "3352"
-                    and set(atomic_source_names(fresh.get("数据来源"))) == {"汽车之家"}
-                    and set(atomic_source_names(base.get("数据来源"))) == {"汽车之家", "懂车帝"}
-                    and all(base.get(k) == fresh.get(k) for k in ("品牌", "车系", "车型名称"))
-                    and base.get("品牌") == "小鹏汽车" and base.get("车系") == "小鹏P7"
-                    and str(base.get("懂车帝车型ID") or "").isdigit()
-                    and str(base.get("懂车帝车型ID")) != native
-                    and not base.get("车款ID_易车") and not base.get("易车车型ID")
-                    and str(base.get("车款ID_汽车之家") or native) == native
-                    and fresh_price and fresh_price == _price_norm(base.get("官方指导价"))
-                    and row_year(base) == row_year(fresh)
-                    and not model_variant_conflict_reason(base, fresh)):
+        if len(saved) == 1 and native_counts[native] == 1:
+            index, base = saved[0]
+            if ((not matches or (len(matches) == 1 and matches[0] is base))
+                    and _same_trim_moved_series(base, fresh, native)):
                 verified_legacy_ids[index] = native
                 fresh = {**fresh, "车系ID": base["车系ID"]}
         normalized.append(fresh)
