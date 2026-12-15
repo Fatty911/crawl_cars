@@ -1949,7 +1949,7 @@ const CarsCore = (() => {
     if (column === "语音分区域唤醒识别") { return v.replace(/([单双两三四五六])音区$/, "$1区域"); }
     if (column === "膝部气囊") { return v.replace(/(主驾|副驾)膝部气囊$/,"$1"); }
     if (column === "感应雨刷方式") { return v.replace(/^速度感应/, "车速感应"); }
-    if (column === "手机互联映射") { return v.replace(/^支持/, "").replace(/\s+/g,""); }
+    if (column === "手机互联映射") { return phoneLinkLabel(v).replace(/\s+/g,""); }
     if (column === AUDIO_BRAND) { return canonicalAudioBrand(v); }
     if (column === "备胎") { return v.replace(/^仅补胎工具$/, "补胎工具"); }
     if (column === "可变悬架功能") { return v.replace(/^(?:悬架)?(软硬|高低)(?:调节)?$/, "$1调节"); }
@@ -5092,7 +5092,7 @@ const CarsCore = (() => {
   ]);
   var searchableLists = new Set([
     "电芯品牌", "电池特有技术", "发动机特有技术", "电动机品牌", "前电动机品牌", "后电动机品牌",
-    "前电机型号", "后电机型号", "电动机型号", "辅助驾驶芯片", "车载智能芯片", "辅助驾驶系统",
+    "前电机型号", "后电机型号", "电动机型号", "辅助驾驶芯片", "车载智能芯片", "辅助驾驶系统", "车载智能系统",
     "音响品牌", "厂商", "USB/Type-C最大充电功率", "中控屏幕分辨率", "后排液晶屏幕尺寸", "后排屏幕分辨率", "音响布局"
   ]);
 
@@ -6374,6 +6374,10 @@ const CarsCore = (() => {
     var note=row[AUDIT].notes.get(field) || {column:field,facts:[]};
     note.presentation=lines;
     if (conflict) { note.status="冲突"; }
+    if (flagged(note) && note.facts.length) {
+      // Keep a named discrepancy trace when the two source reports differ.
+      note.evidence=Array.from(new Set(note.facts.map(f=>f.source+"："+f.text)));
+    }
     row[AUDIT].notes.set(field,note);
   }
 

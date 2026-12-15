@@ -6548,6 +6548,18 @@ test("phone projection and a single enum choice cover either status without merg
   assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称).sort(),["甲","乙"].sort());
 });
 
+test("phone links use the same aliases for audit and filters; large system lists remain searchable",()=>{
+  const {hooks:h}=catalogueApp(), k="手机互联映射";
+  const models=Array.from({length:217},(_,i)=>({...row("仅懂车帝",2026,"甲"+i),车载智能系统:"系统 "+i}));
+  models[0][k]="懂车帝:Hicar|汽车之家:支持HUAWEI HiCar";
+  models[1][k]="懂车帝:原厂原机|汽车之家:亿连";
+  h.initializeRows(models);
+  assert.equal(h.enumChoices("车载智能系统").length,217);
+  assert.ok(!h.flagged(h.fieldNotes(h.state.rows[0]).get(k)));
+  assert.equal(h.formatTableCellDisplayText(k,h.state.rows[0][k],h.state.rows[0]),"HUAWEI HiCar");
+  assert.equal(h.state.rows[1][k],"原厂原机|亿连");
+});
+
 test("a provider trim sheet distinguishes standard and optional sizes and counts from unscoped totals",()=>{
   const {hooks:h}=catalogueApp();
   h.state.config.reviewedEvidence.trimEquipment=[{series:"测试车系",sha256:"c".repeat(64),snapshotDate:"2026-12-15",
