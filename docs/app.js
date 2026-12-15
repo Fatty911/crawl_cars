@@ -3379,7 +3379,7 @@ const CarsCore = (() => {
   var INTERNAL_COLUMNS = new Set(["车系ID","车款ID","车型ID","源车型名称","数据来源","核验来源","交叉核验",
     "零整比来源明细","排量(L)分组","定速巡航"]);
   function internalColumn(column) {
-    return INTERNAL_COLUMNS.has(column) || MODEL_FACETS.includes(column) ||
+    return column==="远程控制功能" || INTERNAL_COLUMNS.has(column) || MODEL_FACETS.includes(column) ||
       /^(?:懂车帝|汽车之家|易车)?(?:车款|车型|车系)ID(?:_.*)?$/i.test(column) ||
       /^选装\d+$/.test(column) || FACET_PARENT.has(column);
   }
@@ -4639,8 +4639,10 @@ const CarsCore = (() => {
     var navigation = typedEquipmentFieldEvidence(row, genericFields.filter(function (field) {
       return field !== roadField;
     }), navValues, false);
-    if (navigation.negative || !(city.positive || navigation.positive || road.positive)) { return ""; }
-    return city.optional || road.optional || navigation.optional ? "○" : "●";
+    var verified = row[ROAD_FACTS] && row[ROAD_FACTS].city;
+    if (navigation.negative || verified==="×" ||
+        !(city.positive || navigation.positive || road.positive || verified)) { return ""; }
+    return verified==="○" || city.optional || road.optional || navigation.optional ? "○" : "●";
   }
 
   var ALL_REPORT_RANGES = new Set([
@@ -4746,6 +4748,9 @@ const CarsCore = (() => {
       if (condition.id === "auto_headlight" || condition.id === "rear_wheel_steering" || condition.type === "pagesEquipment") {
         var equipment = strictEquipmentFieldEvidence(row, condition.fields || [], {});
         return equipment.positive && !equipment.negative;
+      }
+      if ((condition.id==="remote_control" || condition.id==="remote_start") && ORIGINAL_REMOTE in row) {
+        row=Object.assign({},row,{"远程控制":row[ORIGINAL_REMOTE]});
       }
       if (condition.id === "remote_control") {
         var controlFields = (condition.fields || []).map(strictEquipmentKey);
@@ -5277,8 +5282,15 @@ const CarsCore = (() => {
       if (!entry) { return; }
       var {item,group}=snapshots.get(id), r=entry.row;
       var year=/^(20\d\d)款/.exec(item[1]);
-      if (group.series!==r["车系"] || !year || modelYear(r)!==year[1] ||
-          !priceSegment(item[2]) || priceSegment(item[2])!==priceSegment(r["官方指导价"]) ||
+      // A documented MSRP revision needs the reviewed historical archive
+      // with the exact old price, series ID and full trim name. Keep both prices.
+      var proof=group.confirmedVersions?.[id];
+      var revised=proof && /^[a-f0-9]{64}$/.test(proof.archiveSha256) && proof.archiveSha256!==group.sha256 &&
+        group.seriesId===String(r["车系ID"]) && String(r["车款ID_汽车之家"])===id &&
+        proof.fullName===group.series+" "+item[1] && proof.fullName===r["车型名称"] &&
+        proof.archivedPrice===r["官方指导价"] && priceSegment(proof.archivedPrice);
+      if (group.series!==r["车系"] || !year || modelYear(r)!==year[1] || !priceSegment(item[2]) ||
+          (!revised && priceSegment(item[2])!==priceSegment(r["官方指导价"])) ||
           flagged(r[AUDIT].notes.get("官方指导价"))) { return; }
       archive.set(r,{item,group,url:entry.url});
     });
@@ -5311,12 +5323,15 @@ const CarsCore = (() => {
           if (status && (status!=="×" || claims.has(ROAD_LABELS[i]))) { add(ROAD_LABELS[i],status,name); }
         });
       });
+      // Only fill unmarked scopes. A second, conflicting independent
+      // supplement is a dispute, not a reason to pick the better feature.
+      var missing=new Set(ROAD_LABELS.filter(name=>claims.has(name) && !claims.get(name).size));
       var prior=archive.get(row), supplemented=false;
       if (prior && !(row[MARKET]||[]).some(e=>e.source==="汽车之家" && e.date>prior.group.snapshotDate &&
           [field,"辅助驾驶路段","NOA城市领航","高速辅助驾驶"].includes(e.field))) {
         ROAD_LABELS.forEach(function (name,i) {
           var status=prior.item[3+i];
-          if (claims.has(name) && !claims.get(name).size && ["●","○"].includes(status)) {
+          if (missing.has(name) && ["●","○"].includes(status)) {
             add(name,status,"汽车之家"); supplemented=true;
           }
         });
@@ -5325,7 +5340,7 @@ const CarsCore = (() => {
       if (matchedTable) {
         ROAD_LABELS.forEach(function (name) {
           var status=matchedTable.marks[name];
-          if (claims.has(name) && !claims.get(name).size && ["●","○","×"].includes(status)) {
+          if (missing.has(name) && ["●","○","×"].includes(status)) {
             add(name,status,"配置表"); tableUsed=true;
           }
         });
@@ -5342,8 +5357,10 @@ const CarsCore = (() => {
         });
       });
       if (!lines.length) { return; }
+      var urban=claims.get("城市路段");
       row[ROAD_FACTS]={lines:lines.concat(extras),terms:terms.concat(extras),conflict:conflict,
-        source:supplemented ? prior.url : tableUsed ? matchedTable.url : ""};
+        city:urban && urban.size===1 ? urban.keys().next().value : "",
+        source:[supplemented && prior.url,tableUsed && matchedTable.url].filter(Boolean).join("\n")};
       if (!original || isMissingColumnObservation(original)) { row[field]=lines.join("|"); }
     });
   }
@@ -6218,6 +6235,93 @@ const CarsCore = (() => {
     });
   }
 
+  function categorical(column) {
+    var type=columnType(column);
+    return type==="enum" || type==="multiEnum";
+  }
+
+  // A symbol describes availability, never the option's name. Only restore
+  // names from the already matched provider/trim/field, not another car.
+  var ONLY_MARK=/^(●|○|◯|标配|选装|选配)(?:\s*暂无价格)?$/;
+  function restoreEnumDetails(row) {
+    row[EQUIPMENT_FACTS]?.forEach(function (facts,column) {
+      if (!categorical(column) || column===AUDIO_BRAND || column==="导航辅助驾驶") { return; }
+      var parts=splitDisplaySegments(row[column]);
+      if (!parts.some(p=>ONLY_MARK.test(stripSourceSegmentPrefix(p)))) { return; }
+      var restored=parts.flatMap(function (part) {
+        var mark=ONLY_MARK.exec(stripSourceSegmentPrefix(part));
+        if (!mark) { return [part]; }
+        var optional=!/^(●|标配)$/.test(mark[1]);
+        var prefix=/^(汽车之家|懂车帝|易车)[:：]/.exec(part);
+        var matches=prefix ? facts.filter(f=>f.source===prefix[1]) : facts;
+        if (matches.length!==1) { return [part]; }
+        var fact=matches[0], values=[];
+        for (var [key,symbol] of [["standard","●"],["optional","○"]]) {
+          for (var name of fact[key]) {
+            if (typeof name!=="string" || !isObservedColumnSegment(name) || ONLY_MARK.test(name) ||
+                /^(?:暂无价格|不支持|标配|选配|有|无|是|否|支持|待查|[●○◯×]|[\d.]+元)$/.test(name)) { continue; }
+            values.push((prefix ? prefix[0] : "")+symbol+" "+name);
+          }
+        }
+        // A wholly optional parent cannot promote any of its members to standard.
+        if (optional && fact.standard.length) { return [part]; }
+        return values.length ? values : [part];
+      });
+      row[column]=Array.from(new Set(restored)).join("|");
+    });
+  }
+
+  // Keep the original columns for the independent start/control predicates.
+  // The app field groups services; the other two enumerate individual actions.
+  var ORIGINAL_REMOTE=Symbol("remoteActions");
+  function projectRemoteActions(row) {
+    var alias="远程控制功能", field="远程控制";
+    if (!row[alias] || isMissingColumnObservation(row[alias])) { return; }
+    row[ORIGINAL_REMOTE]=row[field];
+    var entries=new Map(), pending=[];
+    [field,alias].forEach(function (column) {
+      splitDisplaySegments(markedEquipment(column,row[column],row)).forEach(function (part) {
+        displayParts(column,part).forEach(function (name) {
+          var value=stripSourceSegmentPrefix(name);
+          if (!isObservedColumnSegment(value)) { return; }
+          if (ONLY_MARK.test(value)) { pending.push(name); return; }
+          var mark=/^(●|○|◯|选配|选装|标配)\s*/.exec(value);
+          var key=cleanText(mark ? value.slice(mark[0].length) : value).normalize("NFKC");
+          var status=mark ? (/^(○|◯|选配|选装)$/.test(mark[1]) ? "○" : "●") : "";
+          if (!entries.has(key)) { entries.set(key,new Map()); }
+          var variants=entries.get(key);
+          if (!variants.has(status)) { variants.set(status,name); }
+        });
+      });
+    });
+    var lines=[], disputed=false;
+    entries.forEach(function (variants) {
+      if (variants.size>1) { variants.delete(""); }
+      if (variants.size>1) { disputed=true; }
+      variants.forEach(name=>lines.push(name));
+    });
+    pending.forEach(function (part) {
+      // A generic positive flag adds no operation to an existing detail list.
+      if (!entries.size || /[○◯]|选[装配]/.test(part)) { lines.push(part); }
+    });
+    if (lines.length) {
+      row[field]=Array.from(new Set(lines)).join("|");
+      if (disputed) {
+        var note=row[AUDIT].notes.get(field) || {column:field,facts:[]};
+        note.status="冲突";
+        note.presentation=lines;
+        row[AUDIT].notes.set(field,note);
+      }
+    }
+  }
+
+  function describeAvailability(column,text) {
+    if ((!categorical(column) && columnType(column)!=="text") || !/[●○◯]/.test(text)) { return text; }
+    var label=/车内开门方式$/.test(column) ? "方式未注明" : "具体项未注明";
+    return text.replace(/(^|\n)([●○◯])[ \t]*((?:汽车之家|懂车帝|易车)[:：])?(?=\n|$)/g,
+      function (_,start,mark,source) { return start+mark+" "+(source || "")+label; });
+  }
+
   var brandDictionary, brandNames=new Map();
   function brandToken(value) {
     return cleanText(value).normalize("NFKC").replace(/[·/\-_.()]/g,"");
@@ -6693,7 +6797,7 @@ const CarsCore = (() => {
   function formatTableCellDisplayText(column, rawValue, row) {
     if (column==="导航辅助驾驶" && row && row[ROAD_FACTS]) { return row[ROAD_FACTS].lines.join("\n"); }
     var report = row && row[AUDIT] && row[AUDIT].notes.get(column);
-    if (report && report.presentation) { return report.presentation.join("\n"); }
+    if (report && report.presentation) { return describeAvailability(column,report.presentation.join("\n")); }
     if (column===AMPLIFIER || column===AUDIO_BRAND) {
       return audioProjection(column,rawValue,row).lines.join("\n") || "-";
     }
@@ -6717,7 +6821,7 @@ const CarsCore = (() => {
       return text.replace(/%$/, "") + "%（未注明起点）";
     }
     if (column === "上市时间") { return text.split("|").join("\n"); }
-    return enumDisplay(column,equipmentDisplayText(column, text, row),row);
+    return describeAvailability(column,enumDisplay(column,equipmentDisplayText(column, text, row),row));
   }
 
   function formatTableModelDisplayName(row, visibleColumns) {
@@ -6878,7 +6982,7 @@ const CarsCore = (() => {
       th.scope = "col";
       var trail = columnLineage(column,hierarchy);
       if (trail.length > 1) { th.dataset.parent = trail[trail.length-2]; }
-      button.title = [columnPath(column).major,columnPath(column).minor].concat(trail).join(" / ") + " · 点击排序";
+      button.title = [columnPath(column).major,columnPath(column).minor].concat(trail).join(" / ") + " · 点击排序，拖选复制表头";
       var name = document.createElement("span");
       name.className = "col-header-text";
       name.textContent = formatColumnHeaderText(column);
@@ -7178,6 +7282,23 @@ const CarsCore = (() => {
 
   var VERIFIED_ROADS=Symbol("verifiedRoads");
 
+  // Called only after the trusted catalogue, unique version and MSRP checks.
+  // An undated trim also needs two independent corroborating measurements.
+  function roadTrimMatches(row, trim, exactYear) {
+    var energy=skuEnergy(row), label=cleanText(trim.name).replace(/^20\d\d款/,"");
+    if ((trim.energy && trim.energy!==energy) ||
+        (/^纯电/.test(label) && energy!=="纯电动") ||
+        (/^增程/.test(label) && energy!=="增程式") ||
+        (/^混动/.test(label) && !["插电式混合动力","油电混合"].includes(energy))) { return false; }
+    var anchors=0;
+    for (var key of ["长(mm)","宽(mm)","轴距(mm)","最高车速(km/h)","整备质量(kg)"]) {
+      if (!trim.values[key] || !Number(row[key])) { continue; }
+      if (Number(trim.values[key])!==Number(row[key])) { return false; }
+      anchors++;
+    }
+    return anchors >= (exactYear ? 1 : 2);
+  }
+
   function catalogueDocument(doc) {
     var id=/^(kia|chery):([a-z0-9-]{2,35})$/.exec(doc.id);
     if (!id || doc.year || !doc.series || doc.series.length>40 || !doc.title ||
@@ -7304,7 +7425,7 @@ const CarsCore = (() => {
       count++;
       var url=doc.id.startsWith("kia:") ? doc.url.replace(/\d+\/$/,trim.modelId+"/") : doc.url;
       if (doc.id.startsWith("xp:")) { annotateChipOptions(row,doc,trim.chips); }
-      if (exactYear && doc.id.startsWith("deep:") && trim.roads && matches) {
+      if (trim.roads && matches && roadTrimMatches(row,trim,exactYear)) {
         row[VERIFIED_ROADS]={marks:trim.roads,url:url};
       }
       Object.keys(trim.values).forEach(function (column) {
@@ -7571,7 +7692,7 @@ const CarsCore = (() => {
         note.presentation.forEach(function (line) {
           var reading = document.createElement("div");
           reading.className = "fact-value";
-          renderEquipmentText(reading,line);
+          renderEquipmentText(reading,describeAvailability(column,line));
           td.appendChild(reading);
         });
         return;
@@ -7583,7 +7704,7 @@ const CarsCore = (() => {
       lines.forEach(function (line) {
         var div = document.createElement("div");
         div.className = "fact-value";
-        renderEquipmentText(div, layoutCell(note.column, equipmentDisplayText(note.column, line)));
+        renderEquipmentText(div,describeAvailability(column,layoutCell(note.column,equipmentDisplayText(note.column,line))));
         td.appendChild(div);
       });
     } else {
@@ -7652,7 +7773,96 @@ const CarsCore = (() => {
     return details;
   }
 
+  var clearCellSelection=null;
+  function gridBounds(a,b) {
+    return {top:Math.min(a.row,b.row),bottom:Math.max(a.row,b.row),
+      left:Math.min(a.col,b.col),right:Math.max(a.col,b.col)};
+  }
+
+  function gridText(cell) {
+    // Exclude audit badges and expanded source links. Keep one TSV field
+    // per displayed cell, including multiline equipment and optional values.
+    var summary=cell.querySelector("summary");
+    var lines=summary ? Array.from(summary.childNodes).filter(n=>n.nodeName!=="SMALL").map(n=>n.textContent) : [cell.innerText];
+    return lines.join(" ").replace(/\t/g," ").split(/\r?\n/).map(t=>t.trim())
+      .filter(Boolean).join(" | ");
+  }
+
+  function bindCellSelection() {
+    var body=els.tableBody;
+    if (!body || !document.addEventListener || !window.getSelection) { return; }
+    var anchor=null, end=null, rectangle=null, status="";
+    function location(node) {
+      var cell=node?.closest?.("td");
+      if (!cell || cell.parentNode.parentNode!==body) { return null; }
+      return {row:cell.parentNode.sectionRowIndex,col:cell.cellIndex};
+    }
+    function highlight(box,on) {
+      if (!box) { return; }
+      for (var i=box.top;i<=box.bottom;i++) {
+        var cells=body.rows[i].cells;
+        for (var j=box.left;j<=box.right;j++) { cells[j].classList.toggle("cell-selected",on); }
+      }
+    }
+    function finish() {
+      anchor=null;
+      body.classList.remove("selecting-cells");
+    }
+    function clear() {
+      finish();
+      highlight(rectangle,false);
+      if (rectangle && els.tableRenderStatus) { els.tableRenderStatus.textContent=status; }
+      rectangle=end=null;
+    }
+    clearCellSelection=clear;
+    document.addEventListener("mousedown",function (e) {
+      if (e.button!==0) { return; }
+      clear();
+      if (e.target.closest?.("a,button,input,textarea,select,[contenteditable]")) { return; }
+      anchor=location(e.target);
+    });
+    document.addEventListener("mousemove",function (e) {
+      if (!anchor) { return; }
+      if (!(e.buttons&1)) { finish(); return; }
+      var hit=location(e.target);
+      if (!hit || (end && end.row===hit.row && end.col===hit.col)) { return; }
+      // Leave native character selection intact until crossing a cell boundary.
+      if (!rectangle && hit.row===anchor.row && hit.col===anchor.col) { return; }
+      e.preventDefault();
+      if (!rectangle) { status=els.tableRenderStatus?.textContent || ""; }
+      window.getSelection()?.removeAllRanges();
+      body.classList.add("selecting-cells");
+      highlight(rectangle,false);
+      end=hit;
+      rectangle=gridBounds(anchor,end);
+      highlight(rectangle,true);
+      if (els.tableRenderStatus) {
+        els.tableRenderStatus.textContent="已选 "+(rectangle.bottom-rectangle.top+1)+" 行 × "+
+          (rectangle.right-rectangle.left+1)+" 列 · Ctrl/Cmd+C 复制 · Esc 取消";
+      }
+    });
+    document.addEventListener("mouseup",finish);
+    window.addEventListener("blur",finish);
+    document.addEventListener("keydown",function (e) {
+      if (e.key==="Escape" || e.key==="Tab") { clear(); }
+    });
+    document.addEventListener("copy",function (e) {
+      if (!rectangle || !e.clipboardData || e.defaultPrevented ||
+          document.activeElement?.matches?.("textarea,input,[contenteditable]") ||
+          !window.getSelection()?.isCollapsed) { return; }
+      var rows=[];
+      for (var i=rectangle.top;i<=rectangle.bottom;i++) {
+        var cells=body.rows[i].cells, fields=[];
+        for (var j=rectangle.left;j<=rectangle.right;j++) { fields.push(gridText(cells[j])); }
+        rows.push(fields.join("\t"));
+      }
+      e.clipboardData.setData("text/plain",rows.join("\r\n"));
+      e.preventDefault();
+    });
+  }
+
   function renderTableBody(rows, visibleColumns, refreshHeader) {
+    if (clearCellSelection) { clearCellSelection(); }
     var epoch = ++state.tableRenderEpoch;
     visibleColumns = visibleColumns || visibleResultColumns(rows);
     var all = state.tableDisplayMode === "all";
@@ -8997,6 +9207,7 @@ const CarsCore = (() => {
   }
 
   function snapshotColumnName(column) {
+    if (column==="远程控制功能") { return "远程控制"; }
     if (column === "遥控钥匙类型" || column === "钥匙类型") { return KEY_TYPES; }
     if (column === "感应雨刷功能" || column === "雨量感应式雨刷") { return "感应雨刷方式"; }
     if (Object.prototype.hasOwnProperty.call(VERIFIED_SPELLING_ALIASES, column)) {
@@ -9061,6 +9272,7 @@ const CarsCore = (() => {
         }
       }
       if (standard === column) { return; }
+      if (column==="远程控制功能" && restored[standard]) { return; } // Preserve both saved predicates.
       if (!Object.prototype.hasOwnProperty.call(restored, standard)) {
         restored[standard] = restored[column];
       }
@@ -9663,7 +9875,10 @@ const CarsCore = (() => {
       });
     }
 
+    bindCellSelection();
     els.tableHead.addEventListener("click", function (event) {
+      var selection=window.getSelection?.();
+      if (event.detail && selection && !selection.isCollapsed && els.tableHead.contains(selection.anchorNode)) { return; }
       var button = event.target.closest(".sort-button");
       if (!button) {
         return;
@@ -10162,6 +10377,8 @@ const CarsCore = (() => {
     state.rows = state.rows.map(applyVerifiedDrivingAssistPairs);
     applyComputeOptions(state.rows, state.computeFeed);
     attachEquipmentFacts(state.rows, aliases);
+    state.rows.forEach(restoreEnumDetails);
+    state.rows.forEach(projectRemoteActions);
     attachAudioSnapshots(state.rows);
     state.rows.forEach(projectAudio);
     state.rows.forEach(projectFeatureLists);

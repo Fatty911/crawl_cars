@@ -30,6 +30,36 @@ def mg_data():
         ]}]}]}).encode()
 
 
+def test_navigation_rows_only_supply_their_own_explicit_scope_across_templates():
+    future = json.loads(mg_data())
+    future["title"] = "MG 99"
+    cells = future["th"][0]["val"][0]["val"]
+    for label, values in [
+        ("城区导航辅助（City NOA）", ["●", "○"]),
+        ("高速导航辅助（Highway NOA）", ["○", "●"]),
+        ("高速NOA领航驾驶辅助<br/> （按导航路径行驶、智能调速、出入匝道）", ["●"]),
+        ("高速领航辅助（City NCA）", ["●", "○"]),
+        ("园区领航辅助（Campus NCA）", ["○", "○"]),
+        ("高速爆胎稳定系统", ["●", "●"]),
+    ]:
+        cells.append(dict(name=label, val=[dict(val=x) for x in values]))
+    a, b = tables.mg_table("mg99", "MG 99", json.dumps(future).encode())["trims"]
+    assert a["roads"] == {"城市路段": "●", "高速路段": "○"}
+    assert b["roads"] == {"城市路段": "○", "高速路段": "●"}
+
+    lines = [("轴距(mm)", ["2800", "2800"]), ("整备质量(kg)", ["1750", "1750"]),
+             ("城区领航辅助（City NCA）", ["选配", "—"]),
+             ("高速领航辅助（Highway NCA）", ["●", "标配"]),
+             ("城市漫游辅助(CPA-City)", ["●", "●"]), ("城市巡航", ["●", "●"])]
+    a, b = tables.table("示例", "", b"", "", ["A", "B"], ["18万", "19万"], lines)["trims"]
+    assert a["roads"] == {"城市路段": "○", "高速路段": "●"}
+    assert b["roads"] == {"高速路段": "●"}
+    assert tables.navigation_road("高速NOA领航驾驶辅助<br/>（按导航路径行驶、智能调速、出入匝道）") == "高速路段"
+    with pytest.raises(ValueError):
+        tables.table("示例", "", b"", "", ["A", "B"], ["18万", "19万"],
+                     lines + [("高速NOA", ["○", "○"])])
+
+
 def test_mg_menu_drives_future_models_without_allowing_urls():
     assert tables.mg_menu(b'[{"name":"MG8","modal":"mg8"}]') == {"mg8": "MG8"}
     for slug in ("../escape", "C:/a", "https://example.com", "vehicle?x=y"):
