@@ -15,6 +15,10 @@ import requests
 MG = "https://www.saicmg.com/"
 DEEPAL = "https://deepal.com.cn/car/configuration?car={}&source=1&sort=1"
 XPENG = "https://www.xiaopeng.com/{}/configuration.html"
+KIA = "https://www.kia.cn"
+KIA_SPECS = KIA + "/assets/~/media/files/genfiles/cmdc.js"
+KIA_VERSIONS = KIA + "/dyk/api/CARS/GetCarModelsWithCarSeriesInfo"
+CHERY = "https://www.chery.cn/m/vehicles/"
 HIMA = "https://hima.auto/"
 HIMA_BRANDS = {"zhijie": "智界", "xiangjie": "享界", "shangjie": "尚界", "zunjie": "尊界", "wenjie": "问界"}
 HOLD = {401, 402, 403, 451}
@@ -66,6 +70,20 @@ def extract(label, value):
         if 0 < float(value) < 200:
             cycle = consumption[1]
             return {"百公里耗电量(kWh/100km)": (cycle.upper() + ":" if cycle else "") + value}
+    count = re.fullmatch(r"(毫米波雷达|超声波雷达|激光雷达|扬声器|车外摄像头|车内摄像头|摄像头)(?:数量)?(?:\(个\))?", name)
+    if count and re.fullmatch(r"●?\d{1,2}(?:个|颗|只|扬声器)?", text):
+        amount = re.search(r"\d+", text)[0]
+        if 0 < int(amount) < 80:
+            return {count[1] + "数量": amount}
+    for pattern, field, limit in (
+        (r"发动机最大扭矩\(N[·.・]m(?:/rpm)?\)", "最大扭矩(N·m)", 2000),
+        (r"发动机最大功率\(kW(?:/rpm)?\)", "最大功率(kW)", 1500),
+        (r"发动机最大马力\(Ps(?:/rpm)?\)", "最大马力(Ps)", 2000),
+    ):
+        if re.fullmatch(pattern, name, re.I):
+            value = re.fullmatch(r"(\d+(?:\.\d+)?)(?:/\d{3,5}(?:[~-]\d{3,5})?)?", text)
+            if value and 0 < float(value[1]) <= limit:
+                return {field: value[1]}
     if name.startswith("直流快充时间"):
         span = re.search(r"(\d{1,2})%[-~至充]+(\d{2,3})%", name)
         if span and 0 <= int(span[1]) < int(span[2]) <= 100:
@@ -92,6 +110,9 @@ def extract(label, value):
         (r"最高车速(?:\(km/h\)|km/h)?", "最高车速(km/h)", r"公里/小时|km/h", 60, 500),
         (r"(?:0[-~]100km/h加速时间|百公里加速时间)\(s\)", "百公里加速(s)", r"秒|s", 1, 60),
         (r"座位数(?:\(个\))?", "座位数(个)", "座|个", 1, 12),
+        (r"接近角(?:\(°\)|\(度\))?", "接近角(°)", "°|度", 1, 90),
+        (r"离去角(?:\(°\)|\(度\))?", "离去角(°)", "°|度", 1, 90),
+        (r"油箱容积\(L\)", "油箱容积(L)", "L|升", 1, 300),
     ]:
         if not re.fullmatch(pattern, name, re.I):
             continue
@@ -157,16 +178,48 @@ def deepal_table(code, raw):
     require(len(titles) == 1)
     title = compact(titles[0].get_text())
     require("配置表" in title and "深蓝" in title and re.search(r"深蓝(?:20\d\d款)?" + re.escape(code) + r"(?![0-9])", title))
-    lines = []
+    lines, marked = [], []
     for block in doc.select('[class*="configurationLite___"]'):
         cells = block.select('[class*="configurationLiteValue___"] > div > div')
         if cells:
             label = block.find(recursive=False).get_text(strip=True)
             lines.append((label, [v.get_text(strip=True) for v in cells]))
+            marked.append((plain(label), cells))
     require(len(lines) > 10 and "标配" in lines[0][0] and "指导价" in lines[1][0])
     year = re.search(r"(20\d\d)款", title)
-    return table("深蓝" + code, DEEPAL.format(code), raw, title, lines[0][1], lines[1][1], lines[2:],
-                 year[1] if year else "")
+    result = table("深蓝" + code, DEEPAL.format(code), raw, title, lines[0][1], lines[1][1], lines[2:],
+                   year[1] if year else "")
+    # Deepal uses icons rather than text for standard, optional and absent.
+    # CPA, cruise and NCA are separate functions; only NCA supplies road status.
+    for label, cells in marked:
+        if len(cells) != len(result["trims"]):
+            continue
+        for trim, cell in zip(result["trims"], cells):
+            marks = set()
+            if cell.select(".icon-biaopei"):
+                marks.add("●")
+            if cell.select(".icon-xuanpei"):
+                marks.add("○")
+            if cell.select(".icon-wu"):
+                marks.add("×")
+            if len(marks) != 1:
+                continue
+            mark = marks.pop()
+            if label in {"高速领航辅助(NCA-Highway)", "城市领航辅助(NCA-City)"}:
+                road = label[:2] + "路段"
+                roads = trim.setdefault("roads", {})
+                require(roads.get(road, mark) == mark)
+                roads[road] = mark
+            speaker = re.fullmatch(r"(?:高品质)?(\d{1,2})个?扬声器(?:、.*)?", label)
+            if speaker and mark == "●":
+                trim["values"]["扬声器数量"] = speaker[1]
+            if label == "高感知摄像头" and mark == "●":
+                text = compact(cell.get_text())
+                positions = re.fullmatch(
+                    r"前视[x×](\d)个侧视[x×](\d)个环视[x×](\d)个后视[x×](\d)个", text)
+                if positions:
+                    trim["values"]["车外摄像头数量"] = str(sum(map(int, positions.groups())))
+    return result
 
 
 def xpeng_table(slug, raw):
@@ -406,7 +459,135 @@ def hima_table(brand, slug, raw):
     return result
 
 
-def refresh(previous=None, fetch=download, render=None):
+def catalogue_fields(entries):
+    """A scalar must be unique per trim. A disjunction or a package is not a scalar."""
+    facts = {}
+    for name, raw in entries:
+        if not isinstance(name, str) or not isinstance(raw, str):
+            continue
+        label = plain(name).replace("x宽", "×宽")
+        value = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", plain(raw)).replace("x", "×")
+        if re.fullmatch(r"\d{1,2}个?扬声器", label) and value == "●":
+            value, label = re.match(r"\d+", label)[0], "扬声器数量"
+        for key, fact in extract(label, value).items():
+            facts.setdefault(key, set()).add(fact)
+    return {k: next(iter(v)) for k, v in facts.items() if len(v) == 1}
+
+
+def vehicle_menu(raw, prefix):
+    doc = BeautifulSoup(raw.decode("utf8"), "html.parser")
+    links = {}
+    for node in doc.select("a[href]"):
+        match = re.fullmatch(re.escape(prefix) + r"([a-z0-9-]{2,35})/", node["href"])
+        if match and re.search(r"[a-z]", match[1]):
+            links[match[1]] = None
+    require(links)
+    return list(links)[:24]
+
+
+def catalogue_table(series, title, url, digest, trims):
+    require(0 < len(trims) <= 60 and 1 < len(series) <= 40)
+    require(len({(t["name"], t["price"], t.get("year")) for t in trims}) == len(trims))
+    return dict(series=series, title=title, url=url, year="", sha256=digest, trims=trims)
+
+
+def chery_table(slug, raw):
+    require(re.fullmatch("[a-z0-9-]{2,35}", slug))
+    text = raw.decode("utf8")
+    doc = BeautifulSoup(text, "html.parser")
+    title = compact(doc.title.get_text())
+    match = re.fullmatch(r"((?:全新一代|第[一二三四五六七八九十]代)?(瑞虎|艾瑞泽)([0-9]+)([^<>]{0,17}))配置表?", title)
+    require(match)
+    series = match[2] + match[3]
+    require(slug.startswith(("tiggo" if match[2] == "瑞虎" else "arrizo") + match[3]))
+    if "PLUS" in title.upper():
+        series += " PLUS"
+    elif "PRO" in title.upper():
+        series += " PRO"
+    tokens = re.split(r"\bvar\s+configJson\s*=\s*", text)
+    require(len(tokens) == 2)
+    cfg = json.JSONDecoder().raw_decode(tokens[1])[0]
+    require(isinstance(cfg["config"], list) and len(cfg["config"]) <= 60)
+    trims = []
+    for row in cfg["config"]:
+        require(isinstance(row, dict) and len(row) == 1)
+        name, sections = next(iter(row.items()))
+        items = [(k, v) for group in sections.values() for field in group for k, v in field.items()]
+        prices = [plain(v) for k, v in items if plain(k) in {"官方指导价(元)", "上市指导价(元)", "厂商指导价(元)"}]
+        # Never substitute a promotion, deposit or subsidy for MSRP.
+        if len(prices) != 1 or not re.fullmatch(r"(?:\d{5,7}|\d{1,3},\d{3})", prices[0]):
+            continue
+        fields = catalogue_fields(items)
+        if len(fields) < 3:
+            continue
+        year = re.match(r"(20\d\d)款", name)
+        power = next((plain(v) for k, v in items if plain(k) in {"动力总成", "动总"}), "")
+        trims.append(dict(name=compact(name), price=price(prices[0]), values=fields,
+                          year=year[1] if year else "", power=power[:45]))
+    return catalogue_table(series, title, CHERY + slug + "/carconfig/", hashlib.sha256(raw).hexdigest(), trims)
+
+
+def kia_ids(page, slug):
+    require(re.fullmatch("[a-z0-9-]{2,35}", slug))
+    text = page.decode("utf8")
+    found = re.findall(r"\$Mson\['CarSeriesID'\]='([1-9]\d{0,5})'", text)
+    require(len(found) == 1 and "/vehicles/" + slug + "/" in text)
+    return found[0]
+
+
+def kia_versions(number):
+    require(re.fullmatch(r"[1-9]\d{0,5}", number))
+    # Same anonymous, read-only catalogue lookup as the public specs page.
+    with requests.post(KIA_VERSIONS, json={"Str": number}, allow_redirects=False,
+                       timeout=(4, 8), stream=True) as response:
+        if response.status_code != 200:
+            raise ValueError("http_" + str(response.status_code))
+        payload = response.raw.read(600001, decode_content=True)
+        require(len(payload) <= 600000)
+        return payload
+
+
+def kia_table(slug, page, versions, catalogue):
+    kia_ids(page, slug)
+    response = json.loads(versions)
+    require(response.get("success") is True)
+    info = response["data"]
+    title = compact(info["CarSeriesName"])
+    series = re.sub(r"^(?:20\d\d款|全新|新一代|新)", "", title)
+    require(series and series in compact(BeautifulSoup(page.decode("utf8"), "html.parser").title.text))
+    if re.fullmatch(r"[A-Za-z]+\d+", series):
+        series = "起亚" + series
+    groups = [v for v in json.loads(catalogue.decode("utf-8-sig"))
+              if str(v["CarSeriesID"]) == str(info["CarSeriesCMSID"])]
+    require(len(groups) == 1)
+    models = groups[0]["CarModels"]
+    require(0 < len(info["Lists"]) <= 60)
+    for field in ("CarModelID", "CMSID"):
+        require(len({str(v[field]) for v in info["Lists"]}) == len(info["Lists"]))
+    trims = []
+    year = re.match(r"(20\d\d)款", title)
+    for item in info["Lists"]:
+        matches = [t for t in models if str(t["CarModelID"]) == str(item["CMSID"])]
+        require(len(matches) == 1 and re.fullmatch(r"[1-9]\d{0,8}", str(item["CarModelID"])))
+        guide = item.get("OriginalPrice") or item["Price"]
+        if item.get("IsFixedPrice") and not item.get("OriginalPrice"):
+            continue
+        fields = [(v["Name"], v["Value"]) for s in matches[0]["Sections"] for v in s["Fields"]]
+        values = catalogue_fields(fields)
+        if len(values) < 3:
+            continue
+        drive = next((plain(v) for k, v in fields if plain(k) == "驱动方式"), "")
+        gear = next((plain(v) for k, v in fields if plain(k) == "变速箱类型"), "")
+        trims.append(dict(name=compact(item["Name"]), price=price(str(guide)), values=values,
+                          modelId=str(item["CarModelID"]), drive=drive[:16], gear=gear[:16],
+                          year=year[1] if year else ""))
+    require(trims)
+    base = KIA + "/vehicles/" + slug + "/specs/"
+    return catalogue_table(series, title, base + trims[0]["modelId"] + "/",
+                           hashlib.sha256(page + versions + catalogue).hexdigest(), trims)
+
+
+def refresh(previous=None, fetch=download, render=None, versions=None):
     now = int(time.time())
     previous = previous or {}
     pending = {}
@@ -447,10 +628,9 @@ def refresh(previous=None, fetch=download, render=None):
             body = collect("deep:" + code, lambda: render(code))
             if body:
                 add("deep:" + code, lambda: deepal_table(code, body))
-                if code == "L06":
-                    for new in deepal_menu(body):
-                        if new not in codes and len(codes) < 10:
-                            codes.append(new)
+                for new in deepal_menu(body):
+                    if new not in codes and len(codes) < 10:
+                        codes.append(new)
 
     # One host-wide budget, including the brand menus. collect() pauses all
     # HIMA requests on refusal and retains the explicit hold across runs.
@@ -467,6 +647,31 @@ def refresh(previous=None, fetch=download, render=None):
                 continue
             url = HIMA + brand + "/" + slug + "/configuration/"
             add(key, lambda: hima_table(brand, slug, fetch(url)))
+
+    # Cap the new adapters independently. A slow catalogue must not starve its peers.
+    for make in ("kia", "chery"):
+        deadline = time.monotonic() + 35
+        if make == "kia":
+            if versions is None:
+                continue
+            catalogue = collect("kia:specs", lambda: fetch(KIA_SPECS))
+            if not catalogue:
+                continue
+            menu = collect("kia:menu", lambda: vehicle_menu(fetch(KIA + "/vehicles/"), "/vehicles/"))
+        else:
+            menu = collect("chery:menu", lambda: vehicle_menu(fetch(CHERY + "arrizo8/carconfig/"), "/m/vehicles/"))
+        for slug in menu or []:
+            key = make + ":" + slug
+            if time.monotonic() >= deadline or make in paused:
+                pending.setdefault(key, "budget")
+                continue
+            if make == "kia":
+                def read_kia():
+                    page = fetch(KIA + "/vehicles/" + slug + "/")
+                    return kia_table(slug, page, versions(kia_ids(page, slug)), catalogue)
+                add(key, read_kia)
+            elif slug.startswith(("arrizo", "tiggo")):
+                add(key, lambda: chery_table(slug, fetch(CHERY + slug + "/carconfig/")))
 
     # Retain a known good parse only for a temporary failure. Never renew its date.
     for doc in previous.get("documents", []):
@@ -491,7 +696,7 @@ def main():
     with sync_playwright() as driver:
         browser = driver.chromium.launch(channel="chrome", headless=True)
         try:
-            feed = refresh(prev, render=lambda code: deepal_render(code, browser))
+            feed = refresh(prev, render=lambda code: deepal_render(code, browser), versions=kia_versions)
         finally:
             browser.close()
     print("Manufacturer tables", [(d["id"], len(d["trims"])) for d in feed["documents"]], feed["pending"])

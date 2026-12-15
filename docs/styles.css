@@ -1517,9 +1517,8 @@ td .equipment-optional,
 .enum-actions button:last-child { background: var(--accent); color: white; }
 
 #factStats { grid-column: 1 / -1; font-size: 12px; color: var(--muted); margin: 0 0 6px; }
-.sku-audit, .fact-confirmed, .fact-warning { display: block; font-size: 11px; line-height: 1.5; }
+.sku-audit, .fact-warning { display: block; font-size: 11px; line-height: 1.5; }
 .sku-audit, .fact-warning { color: #8d4a05; }
-.fact-confirmed { color: var(--accent-strong); }
 td .fact-value, .fact-evidence { white-space: pre-line; overflow-wrap: anywhere; line-height: 1.45; }
 td.col-multiline-cell { overflow-wrap: anywhere; text-wrap: pretty; }
 th[data-parent] .col-header-text { border-inline-start: 2px solid #aad4d6; padding-inline-start: 3px; }

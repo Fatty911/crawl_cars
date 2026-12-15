@@ -5600,8 +5600,9 @@ test("manufacturer resolution requires fresh, unique, scope-bound evidence and r
   assert.match(note.official.comparison,/懂车帝/);
   assert.ok(note.facts.some(f=>f.text==="三元锂电池"));
   assert.equal(JSON.stringify(star),original);
-  assert.equal(r.三电系统质保,"8年或15万公里");
-  assert.match(r.三电首任车主质保政策,/非营运/);
+  assert.equal(r.三电系统质保,undefined);
+  assert.equal(r.三电首任车主质保政策,undefined);
+  assert.ok(!h.state.auditStats.includes("厂家依据"));
   for (const mismatch of [{官方指导价:"8.98万"},{能源类型:"纯电动"},{年款:"2026"},{车型名称:"2025款 70km 智能标准型 改款"}]){
     h.initializeRows([{...star,...mismatch}]);
     assert.equal(h.fieldNotes(h.state.rows[0]).get("电池类型").official,undefined);
@@ -5609,10 +5610,10 @@ test("manufacturer resolution requires fresh, unique, scope-bound evidence and r
   const benz={...row("汽车之家",2025,"奔驰EQE 500 4MATIC"), 品牌:"奔驰",车系:"奔驰EQE", 能源类型:"纯电动",
     电池组质保:"十年或25万公里", 三电系统质保:"八年或16万公里"};
   h.initializeRows([benz]);
-  assert.match(h.state.rows[0].电池组质保,/^10年或25万公里.*出租车/);
-  assert.match(h.state.rows[0].电控系统质保,/^8年或16万公里/);
+  assert.equal(h.state.rows[0].电池组质保,"10年或25万公里");
+  assert.equal(h.state.rows[0].电控系统质保,undefined);
   h.initializeRows([{...benz,电池组质保:"8年或15万公里"}]);
-  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get("电池组质保")));
+  assert.ok(!h.flagged(h.fieldNotes(h.state.rows[0]).get("电池组质保")));
   h.state.makerFeed={...feed,checked:feed.checked-8*86400};
   h.initializeRows([star]);
   assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get("电池类型")));
@@ -6286,8 +6287,8 @@ test("manufacturer readings corroborate one supplier without silently replacing 
   assert.match(note.official.comparison,/易车/);
   assert.equal(note.status,"差异待核");
   assert.equal(note.facts.length,3);
-  assert.equal(r[k],"18.5|CLTC:14");
-  assert.match(h.formatTableCellDisplayText(k,r[k],r),/^18.5 · 懂车帝、汽车之家\n14 · 易车\nCLTC 14 · 厂家$/);
+  assert.equal(r[k],"18.5|14");
+  assert.equal(h.formatTableCellDisplayText(k,r[k],r),"18.5 · 懂车帝、汽车之家\n14 · 易车");
   for (const delta of [{官方指导价:"20.68万"},{品牌:"测试品牌"},{能源类型:"纯电动"},{车型名称:base.车型名称+" 特别版"}]) {
     h.initializeRows([{...base,...delta}]);
     assert.equal(h.fieldNotes(h.state.rows[0]).get(k).official,undefined);
@@ -6480,13 +6481,14 @@ test("HIMA documents require the official URL, energy, price, geometry and a uni
     title:"尚界H5参数配置-鸿蒙智行官网",sha256:"a".repeat(64),checked:Math.floor(Date.now()/1000),year:"",
     trims:[{name:"纯电Pro长续航版",price:"17.98",energy:"纯电动",drive:"后驱",values:{"长(mm)":"4780","轴距(mm)":"2840","整备质量(kg)":"1960"}}]};
   const r={...row("仅易车",2026,"尚界H5 2026款 纯电 Pro 长续航"),品牌:"尚界",车系:"尚界H5",
-    官方指导价:"17.98万",能源类型:"纯电动","长(mm)":"4780","轴距(mm)":"2840","整备质量(kg)":"1965"};
+    官方指导价:"17.98万",能源类型:"纯电动","长(mm)":"4780","轴距(mm)":"2840","整备质量(kg)":"汽车之家:1965|易车:1960"};
   function read(data,car){
     h.state.trimFeeds=[{version:1,documents:[data]}];h.initializeRows([car]);
     return h.fieldNotes(h.state.rows[0]).get("整备质量(kg)")?.official;
   }
   assert.equal(read(doc,r).value,"1960");
-  assert.equal(h.state.rows[0]["整备质量(kg)"],"1965");
+  assert.equal(h.state.rows[0]["整备质量(kg)"],"1965|1960");
+  assert.ok(!read(doc,{...r,"整备质量(kg)":"1965"}));
   for(const patch of [{品牌:"别家"},{能源类型:"增程式"},{"轴距(mm)":"2850"},{官方指导价:"17.88万"},{车型名称:r.车型名称+"四驱"}])assert.ok(!read(doc,{...r,...patch}));
   for(const patch of [{url:doc.url+"extra"},{id:"hima:shangjie:h6"},{year:"2026"},{trims:doc.trims.concat(doc.trims)}])assert.ok(!read({...doc,...patch},r));
 });
@@ -6531,4 +6533,89 @@ test("short features pair in a grid while long items span both columns; filter v
   assert.ok(grid.children[5].className.includes("equipment-optional"));
   assert.equal(h.state.rows[0][col],values.join("|"));
   assert.ok(h.enumChoices(col).includes("车况查询/诊断"));
+});
+
+test("Autohome 79422 replays the independently marked highway status without granting it to another trim",()=>{
+  const {hooks:h,elements}=catalogueApp();
+  const vehicle={...row("仅汽车之家",2027,"深蓝L06 2027款 670Ultra激光版"),品牌:"深蓝汽车",车系:"深蓝L06",车系ID:"8244",
+    车款ID_汽车之家:"79422",车款ID:"79422",官方指导价:"13.99万",辅助驾驶路段:"●城市路段 / 高速路段"};
+  function check(delta){
+    h.initializeRows([{...vehicle,...delta}]);
+    const r=h.state.rows[0];
+    return h.formatTableCellDisplayText("导航辅助驾驶",r.导航辅助驾驶,r);
+  }
+  assert.equal(check({}),"● 城市路段\n● 高速路段");
+  assert.equal(check({车款ID:"79400",车款ID_汽车之家:"79400"}),"● 城市路段\n？ 高速路段");
+  assert.equal(check({官方指导价:"14.99万"}),"● 城市路段\n？ 高速路段");
+  assert.equal(check({辅助驾驶路段:"●城市路段 / ○高速路段"}),"● 城市路段\n○ 高速路段");
+  assert.equal(vehicle.辅助驾驶路段,"●城市路段 / 高速路段");
+});
+
+test("position and status determine front, side and curtain airbags independently",()=>{
+  const {hooks:h}=catalogueApp();
+  const inputs=["主驾驶位|副驾驶位|主●&nbsp;/&nbsp;副●","● 主● 副","● 主驾驶位● 副驾驶位","主●&#160;/&#xA0;副●"];
+  const car=(raw,i)=>({...row("仅汽车之家",2026,"甲"+i),前排安全气囊:raw,主驾驶安全气囊:"●",副驾驶安全气囊:"●",
+    侧安全气囊:"前排|后排|前●/后○",第一排侧气囊:"●",第二排侧气囊:"○",侧安全气帘:"前●/后●",
+    膝部气囊:"主驾膝部气囊 / 副驾膝部气囊|主驾驶位|副驾驶位",副驾驶座垫式气囊:"●",中央安全气囊:"●","座位数(个)":"5"});
+  h.initializeRows(inputs.map(car));h.clearAllFilters();
+  for(const r of h.state.rows){
+    const display=k=>h.formatTableCellDisplayText(k,r[k],r);
+    assert.equal(display("前排安全气囊"),"● 主驾驶位\n● 副驾驶位");
+    assert.equal(display("侧安全气囊"),"● 前排\n○ 后排");
+    assert.equal(display("侧安全气帘"),"● 前排\n● 后排");
+    assert.equal(display("膝部气囊"),"主驾驶位\n副驾驶位");
+  }
+  for(const key of ["第一排侧气囊","第二排侧气囊","主驾驶安全气囊","副驾驶安全气囊"])assert.ok(!h.state.columns.includes(key));
+  for(const key of ["侧安全气帘","中央安全气囊","副驾驶座垫式气囊"])assert.ok(h.state.columns.includes(key),key);
+  h.state.columnFilters={侧安全气囊:{operator:"oneOf",values:["第二排（选配）"]}};
+  assert.equal(h.getFilteredRows().length,inputs.length);
+  h.initializeRows([{...row("仅易车",2026,"乙"),前排安全气囊:"主●/副-",侧安全气囊:"前排",第二排侧气囊:"○","座位数(个)":"7"}]);
+  assert.equal(h.state.rows[0].前排安全气囊,"● 主驾驶位");
+  assert.equal(h.state.rows[0].侧安全气囊,"前排|○ 第二排");
+  assert.ok(!h.enumChoices("侧安全气囊").some(s=>s.includes("第三排")));
+});
+
+test("warning members are selectable without conflating automatic braking or inventing availability",()=>{
+  const {hooks:h}=catalogueApp();
+  const car={...row("仅汽车之家",2026,"示例"),主动安全预警系统:"前方碰撞预警|DOW开门预警|前方交通穿行制动",
+    前方碰撞预警:"●",倒车车侧预警系统:"○",开门碰撞预警:"●",DOW开门预警:"●",车道偏离预警系统:"●",前方交通穿行制动:"●"};
+  h.initializeRows([car]);h.clearAllFilters();
+  const k="主动安全预警系统",r=h.state.rows[0];
+  assert.equal(r[k].split("DOW开门预警").length,2);
+  assert.ok(!r[k].includes("制动"));
+  assert.ok(h.state.columns.includes("前方交通穿行制动"));
+  assert.ok(!h.state.columns.includes("车道偏离预警系统"));
+  assert.ok(h.enumChoices(k).includes("倒车车侧预警（选配）"));
+  h.state.columnFilters={[k]:{operator:"oneOf",values:["倒车车侧预警"]}};
+  assert.equal(h.getFilteredRows().length,1);
+  h.initializeRows([{...car,DOW开门预警:"○"}]);
+  assert.equal(h.fieldNotes(h.state.rows[0]).get(k).status,"差异待核");
+  assert.equal(car.主动安全预警系统,"前方碰撞预警|DOW开门预警|前方交通穿行制动");
+});
+
+test("Kia catalogue attaches only to a flagged field and never adds a manufacturer badge or silently replaces data",()=>{
+  const {hooks:h,elements}=catalogueApp();
+  const field="最大扭矩(N·m)";
+  const car={...row("仅易车",2027,"起亚K3 2027款 1.5L CVT舒适版"),品牌:"起亚",车系:"起亚K3",
+    官方指导价:"9.73万","轴距(mm)":"2700","宽(mm)":"1780",能源类型:"汽油",[field]:"懂车帝:144|汽车之家:143.9"};
+  const doc={id:"kia:thenewk3",url:"https://www.kia.cn/vehicles/thenewk3/specs/109/",series:"起亚K3",
+    title:"2027款K3",year:"",checked:Math.floor(Date.now()/1000),sha256:"c".repeat(64),
+    trims:[{year:"2027",modelId:"109",gear:"IVT",price:"9.73",name:"1.5L舒适版",
+      values:{[field]:"143.9","轴距(mm)":"2700","宽(mm)":"1780","长(mm)":"4666"}}]};
+  h.state.trimFeeds=[{version:1,documents:[doc]}];
+  h.initializeRows([car]); h.clearAllFilters();h.state.mode="table";
+  h.state.visibleColumns=new Set(["车型名称",field]);h.renderEverything();
+  const sku=h.state.rows[0],n=h.fieldNotes(sku).get(field);
+  assert.equal(n.official.url,doc.url);
+  assert.match(n.official.comparison,/汽车之家/);
+  assert.equal(sku[field],"144|143.9");
+  assert.equal(sku["长(mm)"],undefined);
+  assert.doesNotMatch(h.state.auditStats,/厂家依据|厂家配置匹配/);
+  assert.ok(!descendants(elements.get("tableBody")).some(e=>e.className==="fact-confirmed"));
+  for(const patch of [{[field]:"144"},{年款:"2026"},{官方指导价:"10万"},{"轴距(mm)":"2600"}]){
+    h.initializeRows([{...car,...patch}]);
+    assert.ok(!h.fieldNotes(h.state.rows[0]).get(field)?.official);
+  }
+  h.state.trimFeeds=[{version:1,documents:[{...doc,url:"https://example.org/vehicles/thenewk3/specs/109/"}]}];
+  h.initializeRows([car]);assert.ok(!h.fieldNotes(h.state.rows[0]).get(field).official);
 });
