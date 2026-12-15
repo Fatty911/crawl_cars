@@ -273,6 +273,11 @@ def verify_bytes(payload, expected):
         raise PlatformError("remote raw asset size or SHA-256 mismatch")
 
 
+# An ordinary delayed listing is read-only. Require another scheduled check
+# after the visibility window before considering a single missing association.
+CNB_VISIBILITY_GRACE = 15 * 60
+
+
 def mirror_cnb(api, repo, bundle, tag, producer, storage, journal, save, *, check_only=False):
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise PlatformError("invalid approved CNB repository")
@@ -355,21 +360,48 @@ def mirror_cnb(api, repo, bundle, tag, producer, storage, journal, save, *, chec
     confirmed = set(journal.get("confirmed_assets", ()))
     if confirmed - set(assets):
         raise PlatformError("CNB journal names an unexpected confirmed asset")
-    for name in sorted(missing - confirmed):
+
+    def attach(name):
         upload = api.request("POST", base + "releases/" + release["id"] + "/asset-upload-url", {
             "asset_name": name, "size": assets[name]["size"], "overwrite": False, "ttl": 0,
         })
-        api.put_signed(upload["upload_url"], bundle / name)
         verify = urllib.parse.urlsplit(upload["verify_url"])
         prefix = base + "releases/" + release["id"] + "/asset-upload-confirmation/"
-        if (verify.scheme and (verify.scheme != "https" or verify.netloc != "api.cnb.cool")) or not verify.path.startswith(prefix):
+        if ((verify.scheme or verify.netloc) and (verify.scheme != "https" or verify.netloc != "api.cnb.cool")
+                or not verify.path.startswith(prefix) or ".." in verify.path.split("/")):
             raise PlatformError("CNB confirmation URL escaped the owned release")
+        api.put_signed(upload["upload_url"], bundle / name)
         api.request("POST", verify.path + "?ttl=0")
         confirmed.add(name)
         journal["confirmed_assets"] = sorted(confirmed)
         save()
+
+    for name in sorted(missing - confirmed):
+        attach(name)
     if release["draft"]:
         release_id = release["id"]
+        gap = journal.get("visibility_gap")
+        if (len(missing) == 1 and confirmed == set(assets) and isinstance(gap, dict)
+                and gap.get("release_id") == release_id and gap.get("name") in missing
+                and type(gap.get("since")) is int and 0 < gap["since"] <= time.time() - CNB_VISIBILITY_GRACE
+                and not journal.get("association_repair")):
+            # Acknowledged object bytes may exist without a release asset entry.
+            # Repair only this owned draft, never overwrite, and never repeat
+            # the write if it was interrupted or its result is unknown.
+            name = gap["name"]
+            verify_bytes(api.request("GET", base + "releases/download/" + tag + "/" + name, binary=True), assets[name])
+            by_id = api.request("GET", base + "releases/" + release_id)
+            if (by_id.get("id") != release_id or by_id.get("tag_name") != tag
+                    or by_id.get("body") != description or by_id.get("draft") is not True
+                    or by_id.get("prerelease") is not True
+                    or api.request("GET", base + "git/tags/" + tag).get("commit", {}).get("sha") != storage["commit"]):
+                raise PlatformError("CNB draft or tag changed before confirmed attachment recovery")
+            if set(assets) - visible_assets(by_id) == missing:
+                journal["association_repair"] = {"name": name, "release_id": release_id, "started": int(time.time())}
+                save()
+                attach(name)
+                journal["association_repair"]["confirmed"] = True
+                save()
         for delay in (0, 2, 4, 8, 16, 30):
             if delay:
                 time.sleep(delay)
@@ -381,6 +413,15 @@ def mirror_cnb(api, repo, bundle, tag, producer, storage, journal, save, *, chec
             if visible_assets(release) == set(assets):
                 break
         else:
+            absent = set(assets) - visible_assets(release)
+            if (release["draft"] and len(absent) == 1 and confirmed == set(assets)
+                    and not journal.get("association_repair")):
+                name = next(iter(absent))
+                if not isinstance(gap, dict) or gap.get("name") != name or gap.get("release_id") != release_id:
+                    journal["visibility_gap"] = {"name": name, "release_id": release_id, "since": int(time.time())}
+                    save()
+            elif journal.pop("visibility_gap", None) is not None:
+                save()
             raise PlatformError("CNB confirmed assets are not yet visible; draft remains pending")
         if verified(release):
             raise PlatformError("CNB draft assets are not all verified")
