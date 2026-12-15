@@ -465,6 +465,21 @@ td.col-multiline-cell {
 #tableHead .col-header-text { cursor: text; }
 #tableHead .sort-button > span:last-child { user-select: none; }
 #tableBody.selecting-cells { user-select: none; cursor: cell; }
+.fact-value.fact-corroborated {
+  border-inline-start: 3px solid #138375;
+  padding-inline-start: 4px;
+}
+.availability-hint::before {
+  content: "";
+  display: inline-block;
+  width: .55em;
+  height: .55em;
+  border-radius: 50%;
+  background: #bc7917;
+  margin-right: .3em;
+  vertical-align: .08em;
+  cursor: help;
+}
 #tableBody td.cell-selected {
   background-color: #d6f3ef;
   box-shadow: inset 0 0 0 1px #36998d;

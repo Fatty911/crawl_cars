@@ -5180,7 +5180,7 @@ test("normalizes VTOL discharge, L2 levels, TOPS compute + 2-line header, turnin
   assert.equal(hooks.state.rows[0]["辅助驾驶芯片算力(TOPS)"], "1500");
   assert.equal(hooks.state.rows[1]["辅助驾驶芯片算力(TOPS)"], "254");
   assert.equal(hooks.state.rows[2]["辅助驾驶芯片算力(TOPS)"], "1500");
-  assert.equal(hooks.state.rows[3]["辅助驾驶芯片算力(TOPS)"], "待查");
+  assert.equal(hooks.state.rows[3]["辅助驾驶芯片算力(TOPS)"], "-");
   assert.equal(hooks.state.rows[4]["辅助驾驶芯片算力(TOPS)"], "254");
 
   assert.equal(hooks.state.rows[0]["最小转弯半径(m)"], 5.5);
@@ -5246,7 +5246,7 @@ test("Galaxy TT flagship matches each verified chip to its own TOPS reading and 
     el.className && el.className.includes("equipment-optional")).map(el => el.textContent).sort(),
     ["○ 700 TOPS", "○ 英伟达 Drive Thor-U"]);
   assert.equal(ultra[column], undefined);
-  assert.equal(unquantified[column], "待查");
+  assert.equal(unquantified[column], "-");
   hooks.state.saleScope = "all";
   hooks.state.visibleColumns = new Set([column]);
   hooks.renderTableHead();
@@ -5782,7 +5782,7 @@ test("individual key choices match compound reports in both filter pickers witho
   const pick=(v)=>{const box=boxes().find(n=>n.value===v);box.checked=true;box.dispatch("change");};
   open();
   const entries=boxes().map(n=>n.value);
-  assert.deepEqual(entries.slice().sort(),[...choices,"智能遥控钥匙","蓝牙钥匙（选配）"].sort());
+  assert.deepEqual(entries.slice().sort(),[...choices,"智能遥控钥匙"].sort());
   pick("UWB数字钥匙");apply();
   const names=()=>Array.from(h.getFilteredRows(),r=>r.车型名称).sort();
   assert.deepEqual(names(),["全部","单项","紧凑"].sort());
@@ -5852,7 +5852,7 @@ test("multi-source, multi-position choices use the same precise terms for sugges
   const sample=(name,radar,map)=>({...row("易车",2026,name),车系:name,驻车雷达:radar,地图品牌:map,"4G/5G网络":"4G / 5G"});
   h.initializeRows([sample("甲","前●/后●","高德/腾讯"),sample("乙","前○/后●","百度/高德"),sample("丙","前-/后●","腾讯")]);
   h.clearAllFilters();
-  assert.deepEqual(Array.from(h.enumChoices("驻车雷达")).sort(),["前","前（选配）","后"].sort());
+  assert.deepEqual(Array.from(h.enumChoices("驻车雷达")).sort(),["前","后"].sort());
   assert.deepEqual(Array.from(h.enumChoices("地图品牌")).sort(),["百度","高德","腾讯"].sort());
   assert.deepEqual(Array.from(h.enumChoices("4G/5G网络")).sort(),["4G","5G"]);
   const match=(c,v)=>{
@@ -6120,7 +6120,7 @@ test("battery charging is an expandable heading, never a placeholder column or a
   assert.equal(h.fieldNotes(r).get("快充电量(%)").facts.length,2);
   assert.equal(h.flagged(h.fieldNotes(r).get("快充电量(%)")),false);
   assert.equal(h.formatTableCellDisplayText("电池温度管理",r.电池温度管理,r),"液态冷却\n● 电池预加热");
-  assert.equal(h.formatTableCellDisplayText("电池温度管理","●"),"● 方式未注明");
+  assert.equal(h.formatTableCellDisplayText("电池温度管理","●"),"-");
   h.state.columnSearch="电池充电"; h.renderColumnList();
   const section=descendants(elements.get("columnList")).find(n=>n.className==="charging-group");
   assert.ok(section?.open);
@@ -6405,7 +6405,7 @@ test("cruise enum uses explicit capabilities only and keeps optional status with
   assert.ok(["定速巡航","自适应巡航","全速自适应巡航","自适应巡航(ACC)"].every(k=>!h.state.columns.includes(k)));
   assert.ok(h.state.columns.includes("前车驶离提醒"));
   assert.deepEqual(Array.from(h.state.rows,r=>r[k]||""),["","○ 自适应巡航","● 全速自适应巡航","","自适应巡航"]);
-  assert.deepEqual(Array.from(h.enumChoices(k)).sort(),["自适应巡航","自适应巡航（选配）","全速自适应巡航"].sort());
+  assert.deepEqual(Array.from(h.enumChoices(k)).sort(),["自适应巡航","全速自适应巡航"].sort());
   h.state.columnFilters={[k]:{operator:"oneOf",values:["自适应巡航"]}};
   assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称).sort(),["乙","丙","戊"].sort());
   h.state.columnFilters={[k]:{operator:"oneOf",values:["全速自适应巡航"]}};
@@ -6503,9 +6503,9 @@ test("enumerations require names, keep observed subitems and never invent a door
   h.initializeRows([base,{...base,车款ID:"81999",车型名称:"乙"}]);
   const [one,two]=h.state.rows;
   assert.equal(h.formatTableCellDisplayText(k,one[k],one),"● 电子按钮\n○ 机械把手");
-  assert.equal(h.formatTableCellDisplayText(k,two[k],two),"● 方式未注明");
-  assert.equal(h.formatTableCellDisplayText("后排车内开门方式",one.后排车内开门方式,one),"○ 方式未注明");
-  assert.deepEqual(Array.from(h.enumChoices(k)).sort(),["电子按钮","机械把手（选配）"].sort());
+  assert.equal(h.formatTableCellDisplayText(k,two[k],two),"-");
+  assert.equal(h.formatTableCellDisplayText("后排车内开门方式",one.后排车内开门方式,one),"-");
+  assert.deepEqual(Array.from(h.enumChoices(k)).sort(),["电子按钮","机械把手"].sort());
   assert.equal(base[k],"●");
   for(const field of [...h.state.config.columnTypes.enum,...h.state.config.columnTypes.multiEnum]){
     for(const raw of ["●","○","○ 暂无价格","●|○ 细项"]){
@@ -6533,6 +6533,44 @@ test("reverse drag selects a rectangle and a multiline value stays in one clipbo
   const {hooks:h}=catalogueApp();
   assert.deepEqual({...h.gridBounds({row:3,col:5},{row:1,col:2})},{top:1,bottom:3,left:2,right:5});
   assert.equal(h.gridText({querySelector:()=>null,innerText:"● 甲\n○ 乙\t丙"}),"● 甲 | ○ 乙 丙");
+});
+
+test("phone projection and a single enum choice cover either status without merging unrelated services",()=>{
+  const {hooks:h}=catalogueApp(),k="手机互联映射";
+  const sample=(name,v)=>({...row("仅汽车之家",2026,name),[k]:v});
+  h.initializeRows([sample("甲","CarPlay|HUAWEI HiCar|支持CarPlay / 支持Hicar / Flyme link|Flyme Link"),
+    sample("乙","○ HiCar|原厂互联/映射"),sample("丙","CarLife|Carlink")]);
+  const a=h.state.rows[0];
+  assert.equal(h.formatTableCellDisplayText(k,a[k],a),"CarPlay\nHUAWEI HiCar\nFlyme Link");
+  assert.deepEqual(Array.from(h.enumChoices(k)).sort(),["CarPlay","Carlink","CarLife","Flyme Link","原厂互联/映射","HUAWEI HiCar"].sort());
+  h.clearAllFilters();
+  h.state.columnFilters={[k]:{operator:"oneOf",values:["HUAWEI HiCar"]}};
+  assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称).sort(),["甲","乙"].sort());
+});
+
+test("a provider trim sheet distinguishes standard and optional sizes and counts from unscoped totals",()=>{
+  const {hooks:h}=catalogueApp();
+  h.state.config.reviewedEvidence.trimEquipment=[{series:"测试车系",sha256:"c".repeat(64),snapshotDate:"2026-12-15",
+    trims:[["81536","2026款 甲","20万",["●225/50R18","○245/45R19"],null,["●5","○11"],["●3"]]]}];
+  const sample={...row("仅汽车之家",2026,"甲"),车款ID:"81536",前轮胎规格:"245/45 R19 / 225/50 R18",
+    摄像头数量:"5|11",毫米波雷达数量:"3|5"};
+  const project=patch=>{h.initializeRows([{...sample,...patch}]);const r=h.state.rows[0];return k=>h.formatTableCellDisplayText(k,r[k],r);};
+  const read=project({});
+  assert.equal(read("前轮胎规格"),"● 225/50 R18\n○ 245/45 R19");
+  assert.equal(read("摄像头数量"),"● 5\n○ 11");
+  assert.equal(read("毫米波雷达数量(个)"),"● 3");
+  assert.ok(h.fieldNotes(h.state.rows[0]).get("毫米波雷达数量(个)").facts.length>=2);
+  assert.match(project({年款:"2025"})("前轮胎规格"),/^？/);
+  assert.match(project({摄像头数量:"4|6"})("摄像头数量"),/4.*6/);
+});
+
+test("unreported names stay out of values and pending tokens cannot leak into a displayed measurement",()=>{
+  const {hooks:h}=catalogueApp();
+  h.initializeRows([{...row("仅易车",2026,"示例"),前排车内开门方式:"●",电机类型:"前待查/后永磁同步",车载智能系统:"待查"}]);
+  const r=h.state.rows[0],display=k=>h.formatTableCellDisplayText(k,r[k],r);
+  assert.equal(display("前排车内开门方式"),"-");
+  assert.equal(display("电机类型"),"后永磁同步");
+  assert.equal(display("车载智能系统"),"-");
 });
 
 test("urban and highway scope never inherit the adjacent mark",()=>{
@@ -6668,7 +6706,7 @@ test("warning members are selectable without conflating automatic braking or inv
   assert.ok(!r[k].includes("制动"));
   assert.ok(h.state.columns.includes("前方交通穿行制动"));
   assert.ok(!h.state.columns.includes("车道偏离预警系统"));
-  assert.ok(h.enumChoices(k).includes("倒车车侧预警（选配）"));
+  assert.ok(h.enumChoices(k).includes("倒车车侧预警"));
   h.state.columnFilters={[k]:{operator:"oneOf",values:["倒车车侧预警"]}};
   assert.equal(h.getFilteredRows().length,1);
   h.initializeRows([{...car,DOW开门预警:"○"}]);
@@ -6778,7 +6816,7 @@ test("audio projections retain separate brand options, supplier evidence, and ol
   assert.equal(JSON.stringify(car),source);
   assert.ok(!h.flagged(h.fieldNotes(h.state.rows[0]).get(key)));
   assert.ok(h.flagged(h.fieldNotes(h.state.rows[2]).get(key)));
-  assert.deepEqual(Array.from(h.enumChoices(key)).sort(),["丹拿","哈曼卡顿（选配）","BOSE"].sort());
+  assert.deepEqual(Array.from(h.enumChoices(key)).sort(),["丹拿","哈曼卡顿","BOSE"].sort());
   function names(){return Array.from(h.getFilteredRows(),r=>r.车型名称).sort();}
   h.state.columnFilters={[key]:{operator:"contains",value:"Dynaudio"}};
   assert.deepEqual(names(),["甲","丙"].sort());
