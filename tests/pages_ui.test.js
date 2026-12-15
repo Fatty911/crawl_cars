@@ -407,7 +407,7 @@ function loadAppForTest(Clock = Date) {
   const source = fs.readFileSync(appPath, "utf8").replace(
     /\}\(\)\);\s*$/,
     `window.CARS_TEST_HOOKS = {
-      gridBounds, gridText, skuProviderConflict: skuProviderConflict,
+      pairedCatalogue, gridBounds, gridText, skuProviderConflict: skuProviderConflict,
       atomicSources: typeof atomicSources === "function" ? atomicSources : undefined,
       fieldNotes: row => row[AUDIT].notes, flagged, combineMakerFeeds, loadMakerFeed,
       getFilteredRows: getFilteredRows,
@@ -6546,6 +6546,19 @@ test("phone projection and a single enum choice cover either status without merg
   h.clearAllFilters();
   h.state.columnFilters={[k]:{operator:"oneOf",values:["HUAWEI HiCar"]}};
   assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称).sort(),["甲","乙"].sort());
+});
+
+test("two matching official catalogues require a unique superset and reject conflicting readings",()=>{
+  const {hooks:h}=catalogueApp();
+  const brief={doc:{id:"hima:wenjie:m6",series:"问界M6"},trim:{name:"增程Max+",price:"25.98",values:{"轴距(mm)":"2950"}}};
+  const full={doc:{id:"aito:wenjie:m6",series:"问界M6"},trim:{...brief.trim,values:{...brief.trim.values,毫米波雷达数量:"5"}}};
+  assert.equal(h.pairedCatalogue([brief,full]),full);
+  assert.equal(h.pairedCatalogue([full,brief]),full);
+  assert.equal(h.pairedCatalogue([brief,brief]),null);
+  assert.equal(h.pairedCatalogue([brief,full,full]),null);
+  for(const other of [{name:"增程Max"},{price:"23.98"},{values:{毫米波雷达数量:"3"}},{values:{"轴距(mm)":"2850"}}]){
+    assert.equal(h.pairedCatalogue([full,{...brief,trim:{...brief.trim,...other}}]),null);
+  }
 });
 
 test("phone links use the same aliases for audit and filters; large system lists remain searchable",()=>{

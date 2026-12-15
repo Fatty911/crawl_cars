@@ -229,6 +229,21 @@ def test_aito_discovery_axle_specific_options_and_scoped_cameras():
         tables.hima_table("wenjie", "m7", doc.encode(), aito=True)
 
 
+def test_aito_ultra_checks_spacer_alignment_and_keeps_the_version_qualifier():
+    doc = _hima_page(("问界新M5纯电Ultra后驱", "问界新M5纯电Ultra四驱")).decode().replace(
+        "尚界H5参数配置-鸿蒙智行官网", "问界新M5Ultra参数配置表-赛力斯华为联合设计").replace("line-header", "first-line")
+    doc = doc.replace('<div class="list">', '<div class="list"><div></div>')
+    doc += ('<div class="line"><div>毫米波雷达</div><div class="list"><div></div>'
+            '<div>●3个（4D毫米波雷达）</div><div>●5个（4D毫米波雷达）</div></div></div>')
+    parsed = tables.hima_table("wenjie", "m5-new", doc.encode(), aito=True)
+    assert [t["values"]["毫米波雷达数量"] for t in parsed["trims"]] == ["3", "5"]
+    shifted = doc.replace("<div></div><div>●3个", "<div>●3个")
+    parsed = tables.hima_table("wenjie", "m5-new", shifted.encode(), aito=True)
+    assert all("毫米波雷达数量" not in t["values"] for t in parsed["trims"])
+    with pytest.raises(ValueError):
+        tables.hima_table("wenjie", "m5-new", doc.replace("Ultra后驱", "后驱").encode(), aito=True)
+
+
 def test_hima_refusal_pauses_the_host_and_holds_the_refused_page_next_time():
     calls = []
 

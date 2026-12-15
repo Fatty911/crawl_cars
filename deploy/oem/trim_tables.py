@@ -74,7 +74,7 @@ def extract(label, value):
     count = re.fullmatch(r"(毫米波雷达|超声波雷达|激光雷达|扬声器|车外摄像头|车内摄像头|摄像头)(?:数量)?(?:\(个\))?", name)
     if name == "毫米波雷达":
         # The distributed set is included in, not in addition to, the stated total.
-        radar = re.fullmatch(r"●?([1-9]\d?)个(?:4D)?毫米波雷达(?:\(含\d套分布式毫米波雷达\))?", text)
+        radar = re.fullmatch(r"●?([1-9]\d?)个(?:(?:4D)?毫米波雷达(?:\(含\d套分布式毫米波雷达\))?|\(4D毫米波雷达\))", text)
         if radar:
             return {"毫米波雷达数量": radar[1]}
     if count and re.fullmatch(r"●?\d{1,2}(?:个|颗|只|扬声器)?", text):
@@ -431,7 +431,7 @@ def hima_table(brand, slug, raw, *, aito=False):
     doc = BeautifulSoup(raw.decode("utf8"), "html.parser")
     require(doc.title)
     title = compact(doc.title.get_text())
-    suffix = r"(?:参数配置表)?-赛力斯华为联合设计(?:-AITO)?" if aito else r"(?:Ultra)?参数配置表?-(?:鸿蒙智行|华为)官网"
+    suffix = r"(?:Ultra)?(?:参数配置表)?-赛力斯华为联合设计(?:-AITO)?" if aito else r"(?:Ultra)?参数配置表?-(?:鸿蒙智行|华为)官网"
     require(re.fullmatch(make + "新?" + code + suffix, title))
     for footnote in doc.select("sup"):
         footnote.decompose()
@@ -442,6 +442,7 @@ def hima_table(brand, slug, raw, *, aito=False):
     # Divide on actual header rows. Merged cells do not establish positional
     # identity; only use complete one-cell-per-trim rows from the same sheet.
     sheets = []
+    leading_spacer = False
     for line in doc.select(".line"):
         heading = line.find("div", recursive=False)
         if not heading:
@@ -451,7 +452,16 @@ def hima_table(brand, slug, raw, *, aito=False):
             continue
         nodes = line.select(".list > div")
         cells = [text(cell) for cell in nodes]
-        if ("first-line" if aito else "line-header") in line.get("class", []):
+        header = ("first-line" if aito else "line-header") in line.get("class", [])
+        if header:
+            leading_spacer = aito and len(cells) > 1 and not cells[0] and all(cells[1:])
+        if leading_spacer and cells:
+            # A blank first header must also be blank on each aligned data row.
+            # Reject a shifted row rather than assigning values to an adjacent SKU.
+            if cells[0] or (not header and len(cells) != len(sheets[-1][0]) + 1):
+                continue
+            cells, nodes = cells[1:], nodes[1:]
+        if header:
             if any("six-seat-title" in node.get("class", []) for node in nodes):
                 cells = []
                 for node in nodes:
@@ -485,6 +495,8 @@ def hima_table(brand, slug, raw, *, aito=False):
         names = []
         for label in labels:
             name = re.sub("^" + make + "新?" + code, "", label)
+            if aito and code + "Ultra" in title:
+                require("Ultra" in name)
             require(name and not re.match(r"^(?:问界|智界|享界|尊界|尚界|[A-Z]\d{1,3})", name))
             names.append(name)
         lines = []
