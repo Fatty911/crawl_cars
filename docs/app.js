@@ -7414,7 +7414,8 @@ const CarsCore = (() => {
       var model=aito[1].replace(/-new$/,"").toUpperCase();
       return !doc.year && doc.series==="问界"+model &&
         doc.url==="https://aito.auto/model/"+aito[1]+"/configuration/" &&
-        new RegExp("^问界新?"+model+"(?:参数配置表)?-赛力斯华为联合设计(?:-AITO)?$").test(doc.title);
+        new RegExp("^问界新?"+model+"(?:Ultra)?(?:参数配置表)?-赛力斯华为联合设计(?:-AITO)?$").test(doc.title) &&
+        (!doc.title.includes("Ultra") || doc.trims.every(t=>t && String(t.name).includes("Ultra")));
     }
     var code = doc.id.split(":")[1];
     if (/^mg:[a-z0-9_-]{2,24}$/.test(doc.id)) {
@@ -7590,6 +7591,22 @@ const CarsCore = (() => {
     return !!name && name===expected;
   }
 
+  // Both official catalogues publish the same Wenjie trims. Use a strict
+  // superset only; never splice two variants or choose a disputed reading.
+  function pairedCatalogue(fits) {
+    if (fits.length!==2) { return null; }
+    var a=fits.find(f=>f.doc.id.startsWith("aito:wenjie:"));
+    var b=fits.find(f=>f.doc.id.startsWith("hima:wenjie:"));
+    if (!a || !b || a.doc.id.split(":")[2]!==b.doc.id.split(":")[2] ||
+        a.doc.series!==b.doc.series) { return null; }
+    function contains(full,subset) {
+      if (!subset || typeof subset!=="object") { return full===subset; }
+      return full && typeof full==="object" && Object.keys(subset).every(k=>
+        Object.prototype.hasOwnProperty.call(full,k) && contains(full[k],subset[k]));
+    }
+    return contains(a.trim,b.trim) ? a : contains(b.trim,a.trim) ? b : null;
+  }
+
   function applyTrimTables(rows, documents) {
     var refs = new Map(), bySeriesPrice = new Map(), candidates = new Map(), count=0;
     if (!documents || !documents.length) { return 0; }
@@ -7620,7 +7637,8 @@ const CarsCore = (() => {
         if (flagged(row[AUDIT].notes.get("官方指导价"))) { return; }
         var fits=hima.filter(({doc,trim})=>/^(?:aito|hima):/.test(doc.id) ?
           himaMatches(row,doc,trim) : catalogueMatches(row,doc,trim));
-        if (fits.length===1) { candidates.set(fits[0],candidates.has(fits[0]) ? null : row); }
+        var fit=fits.length===1 ? fits[0] : pairedCatalogue(fits);
+        if (fit) { candidates.set(fit,candidates.has(fit) ? null : row); }
         return;
       }
       var key = makerTrimKey(row["车系"],row["车型名称"],row["官方指导价"]);
