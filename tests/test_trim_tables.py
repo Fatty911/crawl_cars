@@ -55,6 +55,21 @@ def test_deepal_requires_exact_series_and_row_width():
     assert tables.deepal_menu(raw) == ["S07"]
     doc = tables.deepal_table("L06", raw)
     assert doc["year"] == "2027" and doc["trims"][1]["values"] == {"轴距(mm)": "2920", "电池能量(kWh)": "80"}
+    std = '<i class="iconfont icon-biaopei"></i>'
+    opt = '<i class="iconfont icon-xuanpei"></i>'
+    none = '<i class="iconfont icon-wu"></i>'
+    more = (line("高速领航辅助(NCA-Highway)", std, opt) +
+            line("城市领航辅助(NCA-City)", none, std) +
+            line("城市漫游辅助(CPA-City)", std, opt) +
+            line("高感知摄像头", std + "前视x2个侧视x4个环视x4个后视x1个", "11个") +
+            line("毫米波雷达", "3个", "5个") + line("高品质8扬声器", std, none)).encode()
+    a, b = tables.deepal_table("L06", raw + more)["trims"]
+    assert a["roads"] == {"城市路段": "×", "高速路段": "●"}
+    assert b["roads"] == {"城市路段": "●", "高速路段": "○"}
+    assert a["values"]["车外摄像头数量"] == "11" and "摄像头数量" not in a["values"]
+    assert "车外摄像头数量" not in b["values"]
+    assert a["values"]["毫米波雷达数量"] == "3" and b["values"]["毫米波雷达数量"] == "5"
+    assert a["values"]["扬声器数量"] == "8" and "扬声器数量" not in b["values"]
     with pytest.raises(ValueError):
         tables.deepal_table("SL03", raw)
 
@@ -175,3 +190,45 @@ def test_hima_refusal_pauses_the_host_and_holds_the_refused_page_next_time():
     second = tables.refresh(first, fetch)
     assert second["pending"][key] == "access_on_hold"
     assert tables.HIMA + "zhijie/r7/configuration/" not in calls
+
+
+def test_vehicle_menu_restricts_dynamic_model_pages_and_chery_uses_guide_not_promo():
+    menu = b'<a href="/m/vehicles/arrizo8/"></a><a href="//evil.invalid/m/vehicles/leak/"></a><a href="/m/vehicles/../x/"></a>'
+    assert tables.vehicle_menu(menu, "/m/vehicles/") == ["arrizo8"]
+    fields = {"车型参数": [{"官方指导价（元）": "105,900"}, {"限时优惠价": "82,900"}, {"动力总成": "1.6TGDI-7DCT"}],
+              "基本信息": [{"长×宽×高(mm)": "4780×1843×1469"}, {"轴距(mm)": "2790"}],
+              "动力": [{"发动机最大功率（kW/rpm）": "147/5500"}, {"发动机最大扭矩(N.m/rpm)": "310/2000-4000"}],
+              "音响": [{"8扬声器": "●"}, {"12扬声器": "○"}]}
+    html = ("<title>艾瑞泽8 配置表</title><script>var configJson = " +
+            json.dumps({"config": [{"2026款 尚": fields}]}) + ";</script>").encode()
+    result = tables.chery_table("arrizo8", html)
+    assert result["series"] == "艾瑞泽8" and result["trims"][0]["price"] == "10.59"
+    assert result["trims"][0]["values"]["最大扭矩(N·m)"] == "310"
+    assert result["trims"][0]["values"]["扬声器数量"] == "8"
+    with pytest.raises(ValueError):
+        tables.chery_table("tiggo9", html)
+    assert not tables.catalogue_fields([("轴距(mm)", "2900"), ("轴距(mm)", "2800")])
+
+
+def test_kia_joins_declared_version_ids_and_rejects_ambiguous_mappings():
+    page = b"<title>K3</title><script>$Mson['CarSeriesID']='25';</script>/vehicles/thenewk3/"
+    version = dict(CarModelID="109", CMSID="1263", Name="1.5L 舒适版", Price="69900.00", OriginalPrice=97300, IsFixedPrice=True)
+    data = dict(success=True, data=dict(CarSeriesName="2027款 K3", CarSeriesCMSID="261", Lists=[version]))
+    model = dict(CarModelID="1263", Sections=[dict(Fields=[
+        {"Name":"长*宽*高 (mm)","Value":"4,666x1,780x1,450"}, {"Name":"轴距(mm)","Value":"2,700"},
+        {"Name":"发动机最大扭矩 (N･m/rpm)","Value":"143.9/4,500"}])])
+
+    def parse(models):
+        return tables.kia_table("thenewk3", page, json.dumps(data).encode(),
+                                json.dumps([dict(CarSeriesID="261",CarModels=models)]).encode())
+
+    document = parse([model])
+    assert document["url"].endswith("/thenewk3/specs/109/")
+    assert document["trims"][0]["price"] == "9.73"
+    assert document["trims"][0]["values"]["最大扭矩(N·m)"] == "143.9"
+    for models in ([], [model, model]):
+        with pytest.raises(ValueError):
+            parse(models)
+    version["OriginalPrice"] = None
+    with pytest.raises(ValueError):
+        parse([model])
