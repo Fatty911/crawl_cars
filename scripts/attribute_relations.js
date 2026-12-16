@@ -82,6 +82,14 @@ function inspect(rows, navigation = row=>row["导航辅助驾驶"]) {
         rule.examples.push([outcome,row["车系"],row["车型名称"]]);
       }
     }
+    // Enforce the rendered schema, while still allowing disputed observations
+    // within one dimension (e.g. two different roof types).
+    const styles=String(row["车身结构"] || "").split("|");
+    const frames=String(row["车体结构"] || "").split("|");
+    if (styles.some(v=>/^(?:(?:非|半)?承载式|车架式|空间框架式)$/.test(v) || /^\d+(?:门|座)/.test(v)) ||
+        frames.some(v=>/^(?:\d+门|\d+(?:\/\d+)?座|SUV|MPV|三厢车|两厢车|掀背车|旅行车|硬顶跑车|敞篷车)/i.test(v))) {
+      losses.push([row["车系"],row["车型名称"],"车身形式、门座或承载方式串列"]);
+    }
     // The UI constructs both projections from one observation. Unlike a
     // provider disagreement, a missing parent here is a processing error.
     if ((read("无钥匙进入范围").size && !row["无钥匙进入"]) ||

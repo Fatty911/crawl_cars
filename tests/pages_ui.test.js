@@ -6598,6 +6598,59 @@ test("unreported names stay out of values and pending tokens cannot leak into a 
   assert.equal(display("车载智能系统"),"-");
 });
 
+test("body styles, construction, doors and seat alternatives stay separate for historical and new rows",()=>{
+  const {hooks:h}=catalogueApp();
+  const raw=Object.freeze({...row("仅易车",2026,"甲"),车体结构:"三厢车|4门5座三厢车|承载式"});
+  h.initializeRows([raw,{...row("仅懂车帝",2026,"乙"),车身结构:"非承载式车身",车体结构:"SUV|5门5/7座SUV"},
+    {...row("仅汽车之家",2026,"丙"),车身结构:"SUV|SUV跨界车",车体结构:"承载式"},
+    {...row("仅易车",2026,"丁"),车体结构:"5门SUV"},
+    {...row("仅易车",2026,"戊"),车身结构:"4座两厢车",车体结构:"空间框架式"}]);
+  const [a,b,c,d,e]=h.state.rows;
+  assert.equal(a.车身结构,"三厢车");assert.equal(a.车体结构,"承载式");
+  assert.equal(a["车门数(个)"],"4");assert.equal(a["座位数(个)"],"5");
+  assert.equal(b.车身结构,"SUV");assert.equal(b.车体结构,"非承载式");
+  assert.equal(b["座位数(个)"],"5/7");
+  assert.equal(c.车身结构,"SUV跨界车");
+  assert.equal(d["车门数(个)"],"5");assert.equal(d.车体结构,undefined);
+  assert.equal(e["座位数(个)"],"4");assert.equal(e.车体结构,"空间框架式");
+  assert.equal(raw.车体结构,"三厢车|4门5座三厢车|承载式");
+  const checks=require("../scripts/attribute_relations.js");
+  assert.equal(checks.inspect([raw]).losses.length,1);
+  assert.equal(checks.inspect(h.state.rows).losses.length,0);
+  for (const key of ["车身结构","车体结构"]) assert.ok(h.enumChoices(key).every(v=>!/[门座]/.test(v)));
+  h.clearAllFilters();
+  function hits(field,rule){
+    h.state.columnFilters={[field]:rule};
+    return Array.from(h.getFilteredRows(),r=>r.车型名称).sort();
+  }
+  assert.deepEqual(hits("车体结构",{operator:"contains",value:"承载式"}),["甲","丙"].sort());
+  assert.deepEqual(hits("车体结构",{operator:"oneOf",values:["非承载式"]}),["乙"]);
+  assert.deepEqual(hits("车身结构",{operator:"oneOf",values:["SUV"]}),["乙","丙","丁"].sort());
+  assert.deepEqual(hits("车身结构",{operator:"oneOf",values:["SUV跨界车"]}),["丙"]);
+  assert.deepEqual(hits("座位数(个)",{operator:"oneOf",values:["7"]}),["乙"]);
+  assert.deepEqual(hits("车体结构",{operator:"oneOf",values:["5门7座SUV","空间框架式"]}),["乙","戊"].sort());
+  h.applySnapshot({...h.snapshotFilters(),visibleColumns:["车体结构"],
+    columnFilters:{车体结构:{operator:"oneOf",values:["5门7座SUV"]}}});
+  assert.ok(h.state.visibleColumns.has("车身结构"));
+  assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称),["乙"]);
+});
+
+test("body audit ignores series-only sibling claims and retains competing trim reports",()=>{
+  const {hooks:h}=catalogueApp();
+  const input={车体结构:"汽车之家:硬顶敞篷车|承载式|懂车帝:硬顶跑车|2门2座硬顶跑车|承载式"};
+  h.initializeRows([{...row("汽车之家+懂车帝(车系级)",2026,"甲"),...input},
+    {...row("汽车之家+懂车帝",2026,"乙"),...input},
+    {...row("仅易车",2026,"丙"),车身结构:"5门7座SUV","座位数(个)":"5",车体结构:"承载式|非承载式"}]);
+  const [a,b,c]=h.state.rows;
+  assert.equal(a.车身结构,"硬顶敞篷车");assert.equal(a.车体结构,"承载式");
+  assert.equal(a["车门数(个)"],undefined);
+  const body=h.fieldNotes(b).get("车身结构");
+  assert.ok(h.flagged(body));assert.ok(body.presentation.some(line=>line.includes("懂车帝")));
+  assert.equal(c["座位数(个)"],"5");
+  assert.ok(h.flagged(h.fieldNotes(c).get("座位数(个)")));
+  assert.ok(h.flagged(h.fieldNotes(c).get("车体结构")));
+});
+
 test("keyless access is a status, not a door position, and never implies a phone key",()=>{
   const {hooks:h}=catalogueApp(), status="无钥匙进入",scope="无钥匙进入范围";
   const sample=(name,v)=>({...row("仅易车",2026,name),...v});

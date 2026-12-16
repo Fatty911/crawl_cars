@@ -2006,9 +2006,6 @@ const CarsCore = (() => {
     if (column === "电池类型" && keys.includes("锂离子电池")) {
       return keys.find(k => /^(磷酸铁锂|三元锂|磷酸锰铁锂)电池$/.test(k)) || "";
     }
-    if (column === "车身结构") {
-      return keys.find(k => /^\d+门\d+座/.test(k) && keys.includes(k.replace(/^\d+门\d+座/, ""))) || "";
-    }
     return "";
   }
 
@@ -2139,6 +2136,105 @@ const CarsCore = (() => {
     return true;
   }
 
+  var BODY_STYLE="车身结构", BODY_FRAME="车体结构";
+  var BODY_GENERAL=new Map([
+    ["SUV跨界车","SUV"],["三厢车","轿车"],["两厢车","轿车"],["掀背车","轿车"],
+    ["硬顶跑车","跑车"],["软顶跑车","跑车"],["软顶敞篷车","敞篷车"],["硬顶敞篷车","敞篷车"],
+    ["旅行跨界车","旅行车"],["两厢跨界车","两厢车"],["三厢跨界车","三厢车"]
+  ]);
+
+  function parseBodyClaim(text) {
+    var v=String(text).normalize("NFKC").replace(/\s/g,"");
+    var frame=/^((?:非|半)?承载式|空间框架式|车架式)(?:车身|结构)?$/.exec(v);
+    if (frame) { return {field:BODY_FRAME,name:frame[1]}; }
+    var shape=/^(?:(\d{1,2})门)?(?:(\d{1,2}(?:\/\d{1,2})*)座)?(SUV(?:跨界车)?|MPV|皮卡|轿车|(?:两厢|三厢|旅行)(?:跨界)?车|掀背车|(?:硬顶|软顶)?(?:跑车|敞篷车)|越野车|面包车)$/i.exec(v);
+    if (!shape) { return null; }
+    return {field:BODY_STYLE,name:shape[3].replace(/^(suv|mpv)/i,s=>s.toUpperCase()),
+      doors:shape[1],seats:shape[2]?.split("/")};
+  }
+
+  function coversStyle(name, parent) {
+    for (var key=name;key;key=BODY_GENERAL.get(key)) {
+      if (key===parent) { return true; }
+    }
+    return false;
+  }
+
+  // Use the original, already matched SKU inputs: older releases can have
+  // shape, door and seat counts and frame construction in either column.
+  function projectBody(row, items, notes) {
+    var claims=new Map([[BODY_STYLE,[]],[BODY_FRAME,[]]]);
+    for (var item of items) {
+      var providers=atomicSources(item["数据来源"]), seriesOnly=seriesOnlySources(item["数据来源"]);
+      for (var field of claims.keys()) {
+        var raw=item[field];
+        if (!raw) { continue; }
+        var source=providers.length===1 ? providers[0] : "来源未细分";
+        var text=String(raw).replace(/\bN\/A\b/gi,"-").replace(/(\d)\s*[／/]\s*(?=\d)/g,"$1/");
+        for (var token of text.split(/[|｜、;；]|(?<!\d)[／/]/)) {
+          var part=token.trim(), prefix=/^(汽车之家|懂车帝|易车)\s*[:：]\s*/.exec(part);
+          if (prefix) { source=prefix[1]; part=part.slice(prefix[0].length); }
+          // A series-level donor may describe the coupe sibling of a convertible.
+          if (seriesOnly.has(source) || !isObservedColumnSegment(part) ||
+              /^(?:●|○|标配|选配|支持)$/.test(part)) { continue; }
+          var parsed=parseBodyClaim(part) || {field,name:part};
+          claims.get(parsed.field).push({...parsed,source,text:parsed.name,raw:field+" · "+token.trim()});
+        }
+      }
+    }
+    for (var [key,facts] of claims) {
+      delete row[key];
+      if (!facts.length) { continue; }
+      var names=Array.from(new Set(facts.map(f=>f.name)));
+      if (key===BODY_STYLE) {
+        names=names.filter(name=>!names.some(other=>other!==name && coversStyle(other,name)));
+      }
+      row[key]=names.join("|");
+      var note={column:key,facts,evidence:Array.from(new Set(facts.map(f=>f.source+" · "+f.raw))),
+        status:"按结构分项",presentation:names};
+      if (names.length>1) {
+        note.status="差异待核";
+        note.presentation=names.map(name=>name+"（"+Array.from(new Set(facts.filter(f=>f.name===name)
+          .map(f=>f.source))).join("、")+"）");
+      }
+      notes.set(key,note);
+    }
+    // A detailed shape may supply missing counts. Do not relabel two
+    // alternative seat counts as standard and optional, or replace a conflict.
+    for (var [column,property] of [["车门数(个)","doors"],["座位数(个)","seats"]]) {
+      var named=claims.get(BODY_STYLE).filter(f=>f[property]);
+      if (!named.length) { continue; }
+      var defined=columnObservedTerms(row[column]), values=new Set();
+      for (var fact of named) {
+        for (var n of [fact[property]].flat()) { if (Number(n)>0) { values.add(n); } }
+      }
+      if (!values.size) { continue; }
+      if (!defined.length && values.size===1) { row[column]=Array.from(values)[0]; continue; }
+      var reported=defined.flatMap(v=>v.match(/\d+/g) || []);
+      if (!defined.length && named.every(f=>String(f[property])===String(named[0][property]))) {
+        row[column]=Array.from(values).join("/"); continue;
+      }
+      var extra=Array.from(values).filter(n=>!reported.includes(n));
+      if (!extra.length) { continue; }
+      if (!defined.length) { row[column]=extra.join("|"); }
+      var prior=notes.get(column), lines=prior?.presentation || defined;
+      notes.set(column,{column,status:"差异待核",facts:(prior?.facts || []).concat(named),
+        presentation:lines.concat(extra.map(n=>n+"（车身结构）")),
+        evidence:Array.from(new Set(named.map(f=>f.source+" · "+f.raw)))});
+    }
+  }
+
+  // A saved "5门5座SUV" filter must not widen into all SUVs.
+  function matchBodyChoice(row, field, value) {
+    var claim=parseBodyClaim(value);
+    if (!claim) { return columnObservedTerms(row[field]).includes(value); }
+    if (claim.field!==field) { return false; }
+    if (!columnObservedTerms(row[claim.field]).some(name=>coversStyle(name,claim.name))) { return false; }
+    if (!claim.doors && !claim.seats) { return true; }
+    return row[AUDIT]?.notes.get(BODY_STYLE)?.facts.some(f=>coversStyle(f.name,claim.name) &&
+      (!claim.doors || claim.doors===f.doors) && (!claim.seats || claim.seats.every(n=>f.seats?.includes(n))));
+  }
+
   function fieldAudit(row, aliases, reverseAliases) {
     var items = row[SKU_INPUTS] || [];
     var reports = new Map();
@@ -2159,6 +2255,7 @@ const CarsCore = (() => {
         if (raw == null || raw === "" || raw === "-" || typeof raw === "object") { return; }
         if (/^__|ID$|链接$|^上市状态|^选装包列表$|^(?:数据来源|交叉核验|核验来源|车系|车型名称|品牌|年款|源车型名称|易车上市状态)$/.test(field)) { return; }
         var key = field === "遥控钥匙类型" ? KEY_TYPES : aliases[field] || VERIFIED_SPELLING_ALIASES[field] || field;
+        if (key===BODY_STYLE || key===BODY_FRAME) { return; }
         if (key===AUDIO_BRAND || key===AMPLIFIER) {
           // Keep the source boundary until both the name/value and status
           // have been read. A status-only report cannot label another source.
@@ -2388,6 +2485,7 @@ const CarsCore = (() => {
       notes.set(column, {column:column, facts:originalFacts,
         status:pending ? (certain ? "冲突" : "差异待核") : "原始记录"});
     });
+    projectBody(row,items.length ? items : [row],notes);
     row[ENTRY_REPORTS]=collectEntry(items.length ? items : [row]);
     delete row[SKU_INPUTS];
     row[AUDIT] = {notes:notes, agrees:witnesses};
@@ -5817,6 +5915,16 @@ const CarsCore = (() => {
           }
           return true;
         }
+        if (column===BODY_STYLE || column===BODY_FRAME) {
+          if (filter.operator==="oneOf") {
+            // Old mixed menus could put both domains into one OR expression.
+            return filter.values.some(v=>matchBodyChoice(row,parseBodyClaim(v)?.field || column,v));
+          }
+          if (["contains","not_contains","equals"].includes(filter.operator) && parseBodyClaim(String(filter.value))) {
+            var matches=matchBodyChoice(row,column,String(filter.value));
+            return filter.operator==="not_contains" ? !matches : matches;
+          }
+        }
         if (filter.operator === "oneOf") {
           var terms = enumTerms(column, row[column], row);
           // In the Chinese catalogue the plain choice means available. Keep
@@ -7348,6 +7456,8 @@ const CarsCore = (() => {
       var trail = columnLineage(column,hierarchy);
       if (trail.length > 1) { th.dataset.parent = trail[trail.length-2]; }
       button.title = [columnPath(column).major,columnPath(column).minor].concat(trail).join(" / ") + " · 点击排序，拖选复制表头";
+      if (column===BODY_STYLE) { button.title+="\n车身形式，如 SUV、三厢车、掀背车。门数和座位数单独列出。"; }
+      if (column===BODY_FRAME) { button.title+="\n车体的承载与构造方式，如承载式、非承载式。"; }
       var name = document.createElement("span");
       name.className = "col-header-text";
       name.textContent = formatColumnHeaderText(column);
@@ -9631,6 +9741,19 @@ const CarsCore = (() => {
 
   function restoreColumnFilters(filters) {
     var restored = Object.assign({}, filters || {});
+    // Migrate single-domain legacy selections without losing the compound
+    // token: it still restricts the original door and seat combination.
+    for (var old of [BODY_STYLE,BODY_FRAME]) {
+      var saved=restored[old];
+      if (!saved) { continue; }
+      var choices=saved.operator==="oneOf" ? saved.values : [saved.value];
+      var other=old===BODY_STYLE ? BODY_FRAME : BODY_STYLE;
+      if (!restored[other] && Array.isArray(choices) && choices.length &&
+          choices.every(v=>parseBodyClaim(String(v))?.field===other)) {
+        restored[other]=saved;
+        delete restored[old];
+      }
+    }
     for (var old of ENTRY_FIELDS) {
       var rule=restored[old];
       if (!rule || old===ENTRY_SCOPE || restored[ENTRY_SCOPE]) { continue; }
@@ -9765,6 +9888,9 @@ const CarsCore = (() => {
       var restoredColumns = snapshot.visibleColumns.map(displayColumnForSnapshot).filter(function (column) {
         return state.columns.indexOf(column) !== -1;
       });
+      for (var bodyColumn of [BODY_FRAME,BODY_STYLE]) {
+        if (state.columnFilters[bodyColumn] && state.columns.includes(bodyColumn)) { restoredColumns.push(bodyColumn); }
+      }
       if (restoredColumns.includes(ENTRY) && state.columnFilters[ENTRY_SCOPE] && state.columns.includes(ENTRY_SCOPE)) {
         restoredColumns.push(ENTRY_SCOPE);
       }
