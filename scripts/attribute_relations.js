@@ -90,6 +90,12 @@ function inspect(rows, navigation = row=>row["导航辅助驾驶"]) {
         frames.some(v=>/^(?:\d+门|\d+(?:\/\d+)?座|SUV|MPV|三厢车|两厢车|掀背车|旅行车|硬顶跑车|敞篷车)/i.test(v))) {
       losses.push([row["车系"],row["车型名称"],"车身形式、门座或承载方式串列"]);
     }
+    for (const field of ["前排车内开门方式","后排车内开门方式"]) {
+      if (String(row[field] || "").split("|").some(part=>
+        /^(?:(?:汽车之家|懂车帝|易车)[:：])?(?:[●○◯]|支持|标配|选配|选装|有|是)(?:\s*暂无价格)?$/.test(part.trim()))) {
+        losses.push([row["车系"],row["车型名称"],field+" 仅剩配置状态"]);
+      }
+    }
     // The UI constructs both projections from one observation. Unlike a
     // provider disagreement, a missing parent here is a processing error.
     if ((read("无钥匙进入范围").size && !row["无钥匙进入"]) ||

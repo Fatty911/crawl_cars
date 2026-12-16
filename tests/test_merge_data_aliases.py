@@ -35,6 +35,22 @@ def test_incompatible_roof_or_frame_prevents_fuzzy_pair_but_generic_shape_does_n
     assert not model_variant_conflict_reason({"车体结构": "承载式"}, {"车身结构": "SUV"})
 
 
+def test_door_opening_names_and_exterior_handle_actuation_do_not_collapse_to_presence():
+    from scripts.merge_data import normalize_attribute_keys
+    assert norm("隐藏电动门把手") == "隐藏电动门把手"
+    raw = {"前排车内开门方式": "●", "后排车内开门方式": "●|机械把手",
+           "隐藏电动门把手": "○", "隐藏式门把手": "●"}
+    entry = norm_rows([raw], "易车")[0]
+    assert "前排车内开门方式" not in entry and raw["前排车内开门方式"] == "●"
+    assert entry["后排车内开门方式"] == "机械把手"
+    assert (entry["隐藏式门把手"], entry["隐藏电动门把手"]) == ("●", "○")
+    split = {"前排车内开门方式": "●", "前排车内开门方式 - 电子按钮": "●",
+             "后排车内开门方式 - 电子与机械集成式把手": "○"}
+    result = norm_rows(normalize_attribute_keys([split]), "易车")[0]
+    assert "电子按钮" in result["前排车内开门方式"]
+    assert result["后排车内开门方式"] == "○ 电子与机械集成式把手"
+
+
 def test_alias_lookup_returns_none_when_config_is_empty() -> None:
     # The committed config ships an empty aliases list.
     aliases = _load_header_aliases()

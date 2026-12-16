@@ -469,16 +469,13 @@ td.col-multiline-cell {
   border-inline-start: 3px solid #138375;
   padding-inline-start: 4px;
 }
-.availability-hint::before {
-  content: "";
-  display: inline-block;
-  width: .55em;
-  height: .55em;
-  border-radius: 50%;
-  background: #bc7917;
-  margin-right: .3em;
-  vertical-align: .08em;
-  cursor: help;
+#tableBody td.availability-hint { border-inline-start: 2px solid #bc7917; }
+.equipment-unspecified::before {
+  content: "◇";
+  margin-inline-end: .28em;
+  color: #577488;
+  font-weight: 500;
+  user-select: none;
 }
 #tableBody td.cell-selected {
   background-color: #d6f3ef;
