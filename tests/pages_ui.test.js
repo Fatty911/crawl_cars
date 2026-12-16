@@ -6493,6 +6493,22 @@ test("HIMA documents require the official URL, energy, price, geometry and a uni
   for(const patch of [{url:doc.url+"extra"},{id:"hima:shangjie:h6"},{year:"2026"},{trims:doc.trims.concat(doc.trims)}])assert.ok(!read({...doc,...patch},r));
 });
 
+test("ungraded equipment has space for a CSS badge without adding text to values or filters",()=>{
+  const {hooks:h}=catalogueApp(),field="无钥匙进入范围";
+  h.initializeRows([{...row("仅懂车帝",2026,"甲"),无钥匙进入:"主驾驶位"}]);
+  const r=h.state.rows[0],td={className:"",title:"",textContent:""};
+  const text=h.formatTableCellDisplayText(field,r[field],r);
+  h.renderFactCell(td,text,h.fieldNotes(r).get(field),r,field,128);
+  assert.equal(td.textContent,"主驾驶位");
+  assert.match(td.className,/equipment-unspecified/);
+  assert.match(td.title,/未标明是标配还是选配/);
+  assert.deepEqual(Array.from(h.enumChoices(field)),["主驾驶位"]);
+  const css=fs.readFileSync(path.join(__dirname,"../docs/styles.css"),"utf8");
+  assert.match(css,/\.equipment-unspecified::before\s*\{[^}]*content:\s*"未标明"/);
+  const widths=h.computeTableColumnWidthMap(["巡航系统"],[{"巡航系统":"全速自适应巡航"}]);
+  assert.ok(widths["巡航系统"]>=7*13+44);
+});
+
 test("bare door availability is not a mechanism, a filter match, a display dot or an export value",()=>{
   const {hooks:h}=catalogueApp(),k="前排车内开门方式";
   const sample=(name,v)=>({...row("仅易车",2026,name),[k]:v});

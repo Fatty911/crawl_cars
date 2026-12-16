@@ -7158,11 +7158,11 @@ const CarsCore = (() => {
       ? regular.concat(optional).join("\n") : text;
   }
 
-  // The neutral diamond is generated in CSS, never a data value, filter
-  // term, clipboard character or assertion of standard equipment.
+  // The CSS-only badge stays out of filter terms, exports and copied values.
+  var GRADE_BADGE_PX=44; // 40px label + 4px gap
   function unnamedGrade(column,line) {
     return column && categorical(column) && column!==ENTRY && !PLAIN_ENUMS.has(column) &&
-      Boolean(line) && !/^(?:(?:汽车之家|易车|懂车帝|来源未细分)[:：])?[●○◯◇？×—-]/.test(line);
+      Boolean(line) && !/^(?:(?:汽车之家|易车|懂车帝|来源未细分)[:：])?[●○◯？×—-]/.test(line);
   }
 
   function renderEquipmentText(element, text, column) {
@@ -7397,7 +7397,7 @@ const CarsCore = (() => {
     for (var line of String(text).split(/[|\n]/)) {
       line=line.trim();
       if (!line) { continue; }
-      var marker=/^([●○◯◇？×])\s*/.exec(line);
+      var marker=/^([●○◯？×])\s*/.exec(line);
       var value=marker ? line.slice(marker[0].length) : line;
       var source=/^(?:汽车之家|懂车帝|易车|来源未细分)[:：]\s*/.exec(value);
       var body=(source ? value.slice(source[0].length) : value).replace(/[（(]暂无价格[）)]$/,"");
@@ -7528,7 +7528,7 @@ const CarsCore = (() => {
         if (layout) { contentPx=Math.max(contentPx,layout.width); maxPx=Math.max(maxPx,layout.width); }
         var cellLines = String(formatted).split("\n");
         for (var j = 0; j < cellLines.length; j += 1) {
-          var cellPx = visualTextWidthPx(cellLines[j]) + 14 + (unnamedGrade(column,cellLines[j]) ? 16 : 0);
+          var cellPx = visualTextWidthPx(cellLines[j]) + 14 + (unnamedGrade(column,cellLines[j]) ? GRADE_BADGE_PX : 0);
           if (cellPx > contentPx) { contentPx = cellPx; }
         }
       }
@@ -7621,7 +7621,7 @@ const CarsCore = (() => {
       button.title = [columnPath(column).major,columnPath(column).minor].concat(trail).join(" / ") + " · 点击排序，拖选复制表头";
       if (column===HIDDEN_HANDLE) { button.title+="\n隐藏式包括各驱动方式，只有来源明确说明时才标电动或手动。"; }
       if (columnType(column)==="equipment" || column===ENTRY) { button.title+="\n● 配有或支持　○ 选配　- 未配备或暂无记录"; }
-      else if (categorical(column) && !PLAIN_ENUMS.has(column)) { button.title+="\n● 标配　○ 选配　◇ 来源列有该项，未注明标选配"; }
+      else if (categorical(column) && !PLAIN_ENUMS.has(column)) { button.title+="\n● 标配　○ 选配　未标明（来源未区分标配或选配）"; }
       if (column===BODY_STYLE) { button.title+="\n车身形式，如 SUV、三厢车、掀背车。门数和座位数单独列出。"; }
       if (column===BODY_FRAME) { button.title+="\n车体的承载与构造方式，如承载式、非承载式。"; }
       var name = document.createElement("span");
@@ -8312,13 +8312,13 @@ const CarsCore = (() => {
     if (items.length<3 && column!=="导航辅助驾驶") { return null; }
     var lines=[], width=0;
     function short(value) {
-      return value && visualTextWidthPx(value.replace(/^[○●？×◇]\s*/,"").replace(/[／/]/g,""))<=78 && !/[（）()]/.test(value);
+      return value && visualTextWidthPx(value.replace(/^[○●？×]\s*/,"").replace(/[／/]/g,""))<=78 && !/[（）()]/.test(value);
     }
     for (var i=0; i<items.length; i++) {
       var first=items[i], second=items[i+1];
       var pair=short(first) && short(second);
-      var size=pair ? Math.ceil(2*Math.max(visualTextWidthPx(first)+(unnamedGrade(column,first)?16:0),
-        visualTextWidthPx(second)+(unnamedGrade(column,second)?16:0))+32) : 0;
+      var size=pair ? Math.ceil(2*Math.max(visualTextWidthPx(first)+(unnamedGrade(column,first)?GRADE_BADGE_PX:0),
+        visualTextWidthPx(second)+(unnamedGrade(column,second)?GRADE_BADGE_PX:0))+32) : 0;
       if (pair && size<=232) {
         width=Math.max(width,size);
         lines.push([first,second]); i++;
@@ -8344,7 +8344,7 @@ const CarsCore = (() => {
   }
 
   function renderFactCell(td, text, note, row, column, width) {
-    if (text.split("\n").some(line=>unnamedGrade(column,line))) { td.title="◇ 来源列有该项，未注明标配或选配"; }
+    if (text.split("\n").some(line=>unnamedGrade(column,line))) { td.title="来源列有该项，未标明是标配还是选配"; }
     if (columnType(column)==="equipment" || column===ENTRY) {
       var observation=String(row[column] || "");
       if (/支持|未配备|不支持|[\d.]+元|标配|选[装配]/.test(observation)) { td.title="来源记录 "+observation; }
