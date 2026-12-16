@@ -2386,7 +2386,7 @@ HEADER_MAP = {
 
 
 
-    "隐藏电动门把手": "隐藏式门把手",
+    "隐藏电动门把手": "隐藏电动门把手",
 
 
 
@@ -10928,6 +10928,20 @@ def norm_rows(rows, source):
 
 
         _partition_body_fields(normalized)
+        # A parent status in historical Yiche rows cannot identify the mechanism.
+        # Keep named children (and their marks), never copy across seating rows.
+        for door in ("前排车内开门方式", "后排车内开门方式"):
+            if door not in normalized:
+                continue
+            parts = []
+            for value in str(normalized[door] or "").split("|"):
+                label = re.sub(r"^(汽车之家|易车|懂车帝)[:：]", "", value.strip())
+                if not re.fullmatch(r"(?:[●○◯]|标配|选装|选配|支持|有|是|具备|配备|未配备|不支持|无|否|-|待查|未知)?(?:\s*暂无价格)?", label):
+                    parts.append(value.strip())
+            if parts:
+                normalized[door] = "|".join(dict.fromkeys(parts))
+            else:
+                del normalized[door]
         for column in PROVIDER_SKU_COLUMNS:
             normalized.pop(column, None)
         if fields := PROVIDER_SKU_ID_FIELDS.get(source):

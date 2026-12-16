@@ -407,7 +407,7 @@ function loadAppForTest(Clock = Date) {
   const source = fs.readFileSync(appPath, "utf8").replace(
     /\}\(\)\);\s*$/,
     `window.CARS_TEST_HOOKS = {
-      pairedCatalogue, gridBounds, gridText, skuProviderConflict: skuProviderConflict,
+      pairedCatalogue, renderEquipmentText, renderFactCell, gridBounds, gridText, skuProviderConflict: skuProviderConflict,
       atomicSources: typeof atomicSources === "function" ? atomicSources : undefined,
       fieldNotes: row => row[AUDIT].notes, flagged, combineMakerFeeds, loadMakerFeed,
       getFilteredRows: getFilteredRows,
@@ -6150,7 +6150,7 @@ test("full SKU names, no-quote rendering, list line breaks and optional cost mar
     "手机蓝牙钥匙\nNFC/RFID钥匙\n智能手表/手环钥匙");
   for(const field of ["道路交通标识识别","自动泊车","遥控移动车辆","车辆召唤功能"]) {
     assert.equal(display(field,"○ 暂无价格"),"○");
-    assert.equal(display(field,"○ 2500元"),"○ 2500元");
+    assert.equal(display(field,"○ 2500元"),"○");
   }
 });
 
@@ -6491,6 +6491,66 @@ test("HIMA documents require the official URL, energy, price, geometry and a uni
   assert.ok(!read(doc,{...r,"整备质量(kg)":"1965"}));
   for(const patch of [{品牌:"别家"},{能源类型:"增程式"},{"轴距(mm)":"2850"},{官方指导价:"17.88万"},{车型名称:r.车型名称+"四驱"}])assert.ok(!read(doc,{...r,...patch}));
   for(const patch of [{url:doc.url+"extra"},{id:"hima:shangjie:h6"},{year:"2026"},{trims:doc.trims.concat(doc.trims)}])assert.ok(!read({...doc,...patch},r));
+});
+
+test("bare door availability is not a mechanism, a filter match, a display dot or an export value",()=>{
+  const {hooks:h}=catalogueApp(),k="前排车内开门方式";
+  const sample=(name,v)=>({...row("仅易车",2026,name),[k]:v});
+  const inputs=[sample("甲","●"),sample("乙","●|电子按钮"),sample("丙","○ 机械把手"),sample("丁","支持")];
+  h.initializeRows(inputs);
+  const [a,b,c,z]=h.state.rows;
+  assert.equal(a[k],undefined);assert.equal(z[k],undefined);
+  assert.equal(inputs[0][k],"●");
+  const relations=require("../scripts/attribute_relations.js");
+  assert.ok(relations.inspect(inputs).losses.length>0);
+  assert.equal(relations.inspect(h.state.rows).losses.length,0);
+  assert.equal(b[k],"电子按钮");assert.equal(c[k],"○ 机械把手");
+  h.clearAllFilters();h.state.columnFilters={[k]:{operator:"present"}};
+  assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称).sort(),["乙","丙"].sort());
+  const td={className:"",textContent:"",title:""};
+  h.renderFactCell(td,h.formatTableCellDisplayText(k,a[k],a),null,a,k,100);
+  assert.equal(td.textContent,"-");assert.doesNotMatch(td.className,/availability-hint|equipment-unspecified/);
+  assert.deepEqual(Array.from(h.enumChoices(k)).sort(),["电子按钮","机械把手"].sort());
+});
+
+test("hidden handle actuation is a subtype and cannot be inferred from inside release or lock control",()=>{
+  const {hooks:h}=catalogueApp(), k="隐藏式门把手",electric="隐藏电动门把手";
+  const car=(name,extra)=>({...row("仅汽车之家",2026,name),...extra});
+  h.initializeRows([car("甲",{[k]:"●",前排车内开门方式:"电子按钮"}),
+    car("乙",{[electric]:"●"}),car("丙",{[k]:"支持",[electric]:"●"}),
+    car("丁",{[k]:"●",[electric]:"○"}),car("戊",{[k]:"手动隐藏式",无钥匙进入:"全车"})]);
+  const [a,b,c,x,e]=h.state.rows;
+  assert.equal(a[k],"● 隐藏式");assert.equal(b[k],"● 电动隐藏式");assert.equal(c[k],b[k]);
+  assert.equal(x[k],"● 隐藏式|○ 电动隐藏式");assert.equal(e[k],"手动隐藏式");
+  assert.ok(!h.state.columns.includes(electric));
+  h.clearAllFilters();
+  const select=term=>{h.state.columnFilters={[k]:{operator:"oneOf",values:[term]}};return Array.from(h.getFilteredRows(),r=>r.车型名称).sort();};
+  assert.deepEqual(select("电动隐藏式"),["乙","丙","丁"].sort());
+  assert.equal(select("隐藏式").length,5);
+  h.applySnapshot({...h.snapshotFilters(),visibleColumns:[electric],columnFilters:{[electric]:{operator:"present"}}});
+  assert.ok(h.state.visibleColumns.has(k));
+  assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称).sort(),["乙","丙","丁"].sort());
+});
+
+test("binary flags are symbols, named equipment keeps explicit or unknown grade and intrinsic fields stay plain",()=>{
+  const {hooks:h}=catalogueApp();
+  for(const k of h.state.config.columnTypes.equipment){
+    for(const [raw,mark] of [["支持","●"],["是","●"],["标配","●"],["选装","○"],["○ 暂无价格","○"],["不支持","-"],["-","-"]]){
+      assert.equal(h.formatTableCellDisplayText(k,raw,{}),mark,k+" "+raw);
+    }
+  }
+  const td={className:"",children:[],appendChild(x){this.children.push(x);}};
+  h.renderEquipmentText(td,"● 加热\n通风\n○ 按摩","前排座椅功能");
+  assert.ok(!td.children[0].className.includes("unspecified"));
+  assert.ok(td.children[1].className.includes("equipment-unspecified"));
+  assert.equal(td.children[1].textContent,"通风");
+  assert.ok(td.children[2].className.includes("equipment-optional"));
+  const plain={className:""};
+  h.renderEquipmentText(plain,"纯电动","能源类型");
+  assert.equal(plain.className,"");
+  const fee={className:"",appendChild(){}};
+  h.renderFactCell(fee,"○",null,{自动泊车:"○ 2500元"},"自动泊车",80);
+  assert.match(fee.title,/2500元/);
 });
 
 test("enumerations require names, keep observed subitems and never invent a door mechanism",()=>{
