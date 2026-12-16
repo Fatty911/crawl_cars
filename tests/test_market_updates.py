@@ -7,6 +7,30 @@ from scripts.aws_raw_bundle import pack
 from scripts.market_updates import ASSET, PRICE, equipment_groups, previous, update
 
 
+def test_option_marks_survive_wide_row_fold_and_sparse_observation_update(tmp_path):
+    from scripts.merge_data import normalize_attribute_keys, norm_rows
+
+    sample = {"品牌": "示例", "车系": "一号", "懂车帝车型ID": "77660", "车型名称": "科技版", "年款": "2026",
+              "辅助驾驶级别": "L1|L2", "辅助驾驶级别 - L1级": "●", "辅助驾驶级别 - L2级": "○",
+              "电池温度管理": "●", "电池温度管理 - 液态冷却": "●", "电池温度管理 - 低温加热": "选装"}
+    raw = tmp_path / "sample.json"
+    raw.write_text(json.dumps([sample]), encoding="utf8")
+    root = tmp_path / "source"
+    tag = "aws-raw-20261214T010101Z"
+    pack(root, tag, "a"*40, {"dongchedi": raw})
+    history = {}
+    update(history, root, tag)
+    evidence = history["懂车帝|77660|示例|一号|2026"]["equipment"]
+    assert evidence["辅助驾驶级别"] == [tag, ["L1级"], ["L2级"]]
+    assert evidence["电池温度管理"] == [tag, ["液态冷却"], ["低温加热"]]
+    folded = norm_rows(normalize_attribute_keys([dict(sample)]), "懂车帝")[0]
+    assert folded["辅助驾驶级别"] == "● L1|○ L2"
+    assert folded["电池温度管理"] == "● 液态冷却|○ 低温加热"
+    assert equipment_groups(folded)["电池温度管理"] == [["液态冷却"], ["低温加热"]]
+    assert equipment_groups({"电池温度管理": "液冷 / ○ 低温加热"}) == {"电池温度管理": [[], ["低温加热"]]}
+    assert not equipment_groups({"辅助驾驶级别": "L1/L2", "电池温度管理": "●"})
+
+
 def test_one_field_option_lists_require_named_explicit_status_for_every_value():
     assert equipment_groups({"前轮胎规格": "● 225/50 R18|○ 245/45 R19",
                              "后轮胎规格": "225/50 R18 / 245/45 R19",

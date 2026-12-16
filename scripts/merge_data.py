@@ -6828,6 +6828,24 @@ def normalize_attribute_keys(rows):
                 status = str(raw_value).strip()
                 if status in {"—", "－", "×", "暂无", "待查", "未知", "未公布", "未提供"}:
                     continue
+                if (prefix in {"电池温度管理", "电池温度管理系统", "辅助驾驶等级", "辅助驾驶级别", "驾驶辅助级别"}
+                        and not re.search(r"[|/／]|^(?:●|○|支持|标配|选装|选配|暂无价格)$", suffix)
+                        and re.fullmatch(r"(?:●|标配|标准配置|○|◯|选配|选装)(?:\s*(?:暂无价格|\d+元))?", status)):
+                    # Keep the mark on its child across the wide-row fold.
+                    # Never propagate a sibling's option mark or a parent flag.
+                    optional = re.match(r"^(?:[○◯]|选配|选装)", status)
+                    name = re.sub(r"^(L[0-5])级$", r"\1", suffix.strip())
+                    mark = "○" if optional else "●"
+                    parts = []
+                    for part in str(existing or "").split("|"):
+                        part = part.strip()
+                        if not part or part in {"-", "●", "○", "支持", "标配", "选装", "选配"}:
+                            continue
+                        bare = re.sub(r"^(L[0-5])级$", r"\1", part.removeprefix(mark).strip())
+                        if bare != name:
+                            parts.append(part)
+                    row[prefix] = "|".join(dict.fromkeys([*parts, mark + " " + name]))
+                    continue
                 if re.match(r"^(?:[○◯]|选配|选装)", status):
                     # 易车 may also emit the option on the parent. Never append
                     # a bare (apparently standard) duplicate of that option.

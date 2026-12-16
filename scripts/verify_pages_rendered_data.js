@@ -94,6 +94,8 @@ function loadAppHooks() {
       getFilteredRows: getFilteredRows,
       normEnumValue: normEnumValue,
       mergeYicheSkuSlugs,
+      renderValue: formatTableCellDisplayText,
+      evidenceFor: (row,key)=>row[EQUIPMENT_FACTS]?.get(key),
       sources: row=>row[SKU_SOURCE_LINKS] || skuSourceLinks(row),
       navigation: row=>row[ROAD_FACTS]?.lines.join("|") || row["导航辅助驾驶"],
       state: state
@@ -138,6 +140,7 @@ hooks.initializeRows(rows);
 const relations=require("./attribute_relations.js");
 const audit=relations.inspect(hooks.state.rows,hooks.navigation);
 relations.checkPreservation(audit,rows,hooks.state.rows,hooks.sources,hooks.state.config.columnAliases || {},hooks.navigation);
+relations.checkGrades(audit,hooks.state.rows,hooks.renderValue,hooks.evidenceFor);
 relations.report(audit);
 const filteredRows = hooks.getFilteredRows();
 const groups = hooks.groupRowsBySeries(filteredRows);
