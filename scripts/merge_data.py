@@ -3030,7 +3030,7 @@ HEADER_MAP = {
 
 
 
-    "车身结构": "车体结构",
+    "车身结构": "车身结构",
 
 
 
@@ -5243,7 +5243,23 @@ def model_variant_signature(row, include_fields=True):
 
 
 
-    return {"tier": tiers, "seat": seats, "lidar": lidar, "drive": drives}
+    signature = {"tier": tiers, "seat": seats, "lidar": lidar, "drive": drives}
+    if include_fields:
+        # Do not score the body as a positive match. Incompatible, explicit
+        # roof types or construction can disqualify an otherwise similar trim.
+        roof, frame = set(), set()
+        for field in ("车身结构", "车体结构"):
+            for _, target, token in _body_parts(row.get(field)):
+                if not target:
+                    continue
+                if token.endswith("敞篷车"):
+                    roof.add("convertible")
+                elif token.endswith("硬顶跑车"):
+                    roof.add("fixed")
+                if token in {"承载式", "非承载式", "半承载式"}:
+                    frame.add(token)
+        signature.update(roof=roof, frame=frame)
+    return signature
 
 
 
@@ -5572,21 +5588,21 @@ def _variant_conflict_from_signatures(left_signature, right_signature):
 
 
 
-    for field in ("tier", "seat", "lidar", "drive"):
+    for field in ("tier", "seat", "lidar", "drive", "roof", "frame"):
 
 
 
 
 
 
-        left_values = left_signature[field]
+        left_values = left_signature.get(field)
 
 
 
 
 
 
-        right_values = right_signature[field]
+        right_values = right_signature.get(field)
 
 
 
@@ -10651,6 +10667,50 @@ def normalize_option_package_fields(rows):
 
 
 
+_BODY_CONSTRUCTION = re.compile(r"((?:非|半)?承载式|空间框架式|车架式)(?:车身|结构)?")
+_BODY_STYLE = re.compile(
+    r"(?:\d{1,2}门)?(?:\d{1,2}(?:/\d{1,2})*座)?"
+    r"(?:SUV(?:跨界车)?|MPV|皮卡|轿车|(?:两厢|三厢|旅行)(?:跨界)?车|掀背车|"
+    r"(?:硬顶|软顶)?(?:跑车|敞篷车)|越野车|面包车)", re.I
+)
+
+
+def _body_parts(raw):
+    if not raw:
+        return
+    # A prefix covers the subsequent members of the same source report.
+    text = re.sub(r"(?<=\d)\s*[/／]\s*(?=\d)", "/", str(raw))
+    text = re.sub(r"\bN/A\b", "-", text, flags=re.I)
+    prefix = ""
+    for part in re.split(r"[|｜、;；]|(?<!\d)[/／]", text):
+        token = part.strip()
+        source = re.match(r"^(汽车之家|懂车帝|易车)\s*[:：]\s*", token)
+        if source:
+            prefix, token = source[1] + ":", token[source.end():].strip()
+        if token in {"", "-", "—", "待查", "未知", "暂无", "未提供", "未公布"}:
+            continue
+        compact = re.sub(r"\s+", "", token)
+        load = _BODY_CONSTRUCTION.fullmatch(compact)
+        if load:
+            yield prefix, "车体结构", load[1]
+        elif _BODY_STYLE.fullmatch(compact):
+            # Retain the door/seat evidence until after SKU matching.
+            yield prefix, "车身结构", compact
+        else:
+            yield prefix, None, token
+
+
+def _partition_body_fields(row):
+    """Route each observation by meaning and keep unknown terms in their original column."""
+    split = {"车身结构": [], "车体结构": []}
+    for key in split:
+        for prefix, target, token in _body_parts(row.pop(key, None)):
+            split[target or key].append(prefix + token)
+    for key, values in split.items():
+        if values:
+            row[key] = "|".join(dict.fromkeys(values))
+
+
 def norm_rows(rows, source):
 
 
@@ -10867,6 +10927,7 @@ def norm_rows(rows, source):
 
 
 
+        _partition_body_fields(normalized)
         for column in PROVIDER_SKU_COLUMNS:
             normalized.pop(column, None)
         if fields := PROVIDER_SKU_ID_FIELDS.get(source):

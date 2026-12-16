@@ -6,7 +6,33 @@ from scripts.merge_data import (
     _load_header_aliases,
     header_alias_lookup,
     normalize_audited_publish_header,
+    model_variant_conflict_reason,
+    norm,
+    norm_rows,
 )
+
+
+def test_body_shape_and_construction_are_partitioned_per_source_without_mutation():
+    assert norm("车身结构") == "车身结构" and norm("车体结构") == "车体结构"
+    source = {"车体结构": "汽车之家:三厢车|承载式|懂车帝:4门5座三厢车|承载式"}
+    sample = norm_rows([source], "汽车之家")[0]
+    assert sample["车身结构"] == "汽车之家:三厢车|懂车帝:4门5座三厢车"
+    assert sample["车体结构"] == "汽车之家:承载式|懂车帝:承载式"
+    assert set(source) == {"车体结构"}
+    assert norm_rows([sample], "汽车之家")[0] == sample
+    mixed = norm_rows([{"车身结构": "非承载式车身", "车体结构": "5门5 / 7座SUV|非承载式"}], "易车")[0]
+    assert mixed["车身结构"] == "5门5/7座SUV"
+    assert mixed["车体结构"] == "非承载式"
+    assert "座位数(个)" not in mixed
+    assert norm_rows([{"车体结构": "空间框架式", "车身结构": "特殊车身"}], "懂车帝")[0]["车身结构"] == "特殊车身"
+
+
+def test_incompatible_roof_or_frame_prevents_fuzzy_pair_but_generic_shape_does_not():
+    fixed = {"车体结构": "2门2座硬顶跑车|承载式"}
+    assert model_variant_conflict_reason(fixed, {"车身结构": "硬顶敞篷车"}) == "roof_mismatch"
+    assert model_variant_conflict_reason(fixed, {"车体结构": "非承载式"}) == "frame_mismatch"
+    assert not model_variant_conflict_reason(fixed, {"车身结构": "跑车"})
+    assert not model_variant_conflict_reason({"车体结构": "承载式"}, {"车身结构": "SUV"})
 
 
 def test_alias_lookup_returns_none_when_config_is_empty() -> None:
