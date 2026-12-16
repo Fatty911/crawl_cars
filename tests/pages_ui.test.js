@@ -6070,8 +6070,8 @@ test("verified subitem statuses vary by exact SKU and newer batches supersede ea
   const [a,b,c]=h.state.rows;
   assert.equal(display(a),"○ 全速自适应巡航");
   assert.equal(display(b),"● 全速自适应巡航");
-  assert.equal(display(c),"全速自适应巡航","no transfer by model name or position");
-  assert.equal(display(a,"驾驶辅助影像"),"倒车影像\n○ 360°全景影像");
+  assert.equal(display(c),"● 全速自适应巡航","no transfer by model name or position");
+  assert.equal(display(a,"驾驶辅助影像"),"● 倒车影像\n○ 360°全景影像");
   assert.equal(display(a,"前排座椅功能"),"● 加热\n○ 通风");
   assert.equal(inputs[0][field],raw);
   h.state.visibleColumns=new Set(["车型名称",field]);
@@ -6119,7 +6119,7 @@ test("battery charging is an expandable heading, never a placeholder column or a
   assert.equal(r["快充电量(%)"],"10-80");
   assert.equal(h.fieldNotes(r).get("快充电量(%)").facts.length,2);
   assert.equal(h.flagged(h.fieldNotes(r).get("快充电量(%)")),false);
-  assert.equal(h.formatTableCellDisplayText("电池温度管理",r.电池温度管理,r),"液态冷却\n● 电池预加热");
+  assert.equal(h.formatTableCellDisplayText("电池温度管理",r.电池温度管理,r),"● 液态冷却\n● 电池预加热");
   assert.equal(h.formatTableCellDisplayText("电池温度管理","●"),"-");
   h.state.columnSearch="电池充电"; h.renderColumnList();
   const section=descendants(elements.get("columnList")).find(n=>n.className==="charging-group");
@@ -6145,9 +6145,9 @@ test("full SKU names, no-quote rendering, list line breaks and optional cost mar
   assert.equal(display("电芯品牌","宁德时代 / 宁德时代(江苏时代) / 中创新航 / 卫蓝科技"),
     "宁德时代\n宁德时代(江苏时代)\n中创新航\n卫蓝科技");
   assert.equal(display("电池特有技术","底部「防弹涂层」、CTB一体化电池技术"),"底部「防弹涂层」\nCTB一体化电池技术");
-  assert.equal(display("驾驶辅助影像","360度全景影像 / 车侧盲区影像"),"360°全景影像\n车侧盲区影像");
+  assert.equal(display("驾驶辅助影像","360度全景影像 / 车侧盲区影像"),"● 360°全景影像\n● 车侧盲区影像");
   assert.equal(display("蓝牙/数字钥匙","手机蓝牙钥匙 / NFC/RFID钥匙 / 智能手表/手环钥匙"),
-    "手机蓝牙钥匙\nNFC/RFID钥匙\n智能手表/手环钥匙");
+    "● 手机蓝牙钥匙\n● NFC/RFID钥匙\n● 智能手表/手环钥匙");
   for(const field of ["道路交通标识识别","自动泊车","遥控移动车辆","车辆召唤功能"]) {
     assert.equal(display(field,"○ 暂无价格"),"○");
     assert.equal(display(field,"○ 2500元"),"○");
@@ -6160,7 +6160,7 @@ test("source keys coalesce without granting NFC-only cars a Bluetooth capability
     {...row("易车",2026,"乙"),"遥控钥匙类型":"NFC/RFID钥匙"}]);
   assert.ok(!h.state.columns.includes("遥控钥匙类型"));
   const merged=h.state.rows[0]["蓝牙/数字钥匙"];
-  assert.equal(h.formatTableCellDisplayText("蓝牙/数字钥匙",merged),"遥控钥匙\n蓝牙钥匙\nUWB数字钥匙");
+  assert.equal(h.formatTableCellDisplayText("蓝牙/数字钥匙",merged),"● 遥控钥匙\n● 蓝牙钥匙\n● UWB数字钥匙");
   const cond=h.state.config.conditions.find(c=>c.id==="bluetooth_key");
   assert.equal(h.conditionMatches(h.state.rows[0],cond),true);
   assert.equal(h.conditionMatches(h.state.rows[1],cond),false);
@@ -6317,16 +6317,16 @@ test("motor children return to their family regardless of selection order and pa
   assert.ok(found.includes(group[0]) && found.includes(group[2]));
 });
 
-test("line breaks are semantic and do not manufacture equipment markers",()=>{
+test("only equipment members use grades; intrinsic separators survive wrapping",()=>{
   const {hooks:h}=catalogueApp(), display=h.formatTableCellDisplayText;
-  assert.equal(display("安全带未系提醒","前排 / 第二排"),"前排\n第二排");
+  assert.equal(display("安全带未系提醒","前排 / 第二排"),"● 前排\n● 第二排");
   assert.equal(display("电动机型号","TZ100A/YS200B"),"TZ100A\nYS200B");
-  assert.equal(display("电池温度管理","低温加热 / 液态冷却"),"低温加热\n液态冷却");
-  assert.equal(display("手机App远程控制","车况查询/诊断 / 车辆定位/寻车"),"车况查询/诊断\n车辆定位/寻车");
+  assert.equal(display("电池温度管理","低温加热 / 液态冷却"),"● 低温加热\n● 液态冷却");
+  assert.equal(display("手机App远程控制","车况查询/诊断 / 车辆定位/寻车"),"● 车况查询/诊断\n● 车辆定位/寻车");
   assert.equal(display("电机类型","前感应/异步 / 后永磁/同步"),"前感应/异步\n后永磁/同步");
   for(const [k,v] of [["驾驶模式选择","经济/标准"],["座椅布局","2/2/3"],["前轮胎规格","245/45 R19"],
     ["备注","https://example.test/models/a/b/"],["智能座舱","设备（单屏/双屏）"],["后电机型号","M1（A/B）"]]) {
-    assert.equal(display(k,v),v);
+    assert.equal(display(k,v),k==="驾驶模式选择"?"● "+v:v);
   }
 });
 
@@ -6436,23 +6436,24 @@ test("display projections preserve manufacturer distinctions and autonomous swit
 
 test("enum display keeps upgrades, distinct scopes and misleading substrings apart",()=>{
   const {hooks:h}=catalogueApp(),display=h.formatTableCellDisplayText;
-  assert.equal(display("巡航系统","自适应巡航|全速自适应巡航"),"全速自适应巡航");
+  assert.equal(display("巡航系统","自适应巡航|全速自适应巡航"),"● 全速自适应巡航");
   assert.equal(display("巡航系统","● 自适应巡航|○ 全速自适应巡航"),"● 自适应巡航\n○ 全速自适应巡航");
   assert.equal(display("电动车窗","● 前排|● 后排|● 第二排",{"座位数(个)":"5"}),"● 前排\n● 后排");
-  assert.equal(display("电动车窗","前排|后排|第二排",{"座位数(个)":"7",座椅布局:"2+3+2"}),"前排\n第二排");
-  assert.equal(display("电动车窗","后排|第二排|第三排",{"座位数(个)":"7"}),"第二排\n第三排");
-  assert.equal(display("电动车窗","后排|○ 第二排",{"座位数(个)":"7"}),"后排\n○ 第二排");
-  assert.equal(display("车窗一键升降","主驾驶位|驾驶位|前排|全车"),"全车");
-  assert.equal(display("无钥匙进入范围","驾驶位|前排"),"前排");
+  assert.equal(display("电动车窗","前排|后排|第二排",{"座位数(个)":"7",座椅布局:"2+3+2"}),"● 前排\n● 第二排");
+  assert.equal(display("电动车窗","后排|第二排|第三排",{"座位数(个)":"7"}),"● 第二排\n● 第三排");
+  assert.equal(display("电动车窗","后排|○ 第二排",{"座位数(个)":"7"}),"● 后排\n○ 第二排");
+  assert.equal(display("车窗一键升降","主驾驶位|驾驶位|前排|全车"),"● 全车");
+  assert.equal(display("无钥匙进入范围","驾驶位|前排"),"● 前排");
   assert.equal(display("无钥匙进入范围","● 前排|○ 全车"),"● 前排\n○ 全车");
-  assert.equal(display("安全带未系提醒","前排|第二排"),"前排\n第二排");
+  assert.equal(display("安全带未系提醒","前排|第二排"),"● 前排\n● 第二排");
   assert.equal(display("手机无线充电功率","50|50W"),"50W");
   assert.equal(display("进气形式","涡轮增压|双涡轮增压"),"双涡轮增压");
   assert.equal(display("后制动器类型","陶瓷通风盘式 / 通风盘式"),"陶瓷通风盘式");
-  assert.equal(display("驾驶辅助影像","360度全景影像|540°全景影像|倒车影像"),"540°全景影像\n倒车影像");
+  assert.equal(display("驾驶辅助影像","360度全景影像|540°全景影像|倒车影像"),"● 540°全景影像\n● 倒车影像");
   for(const [column,val] of [["备胎","全尺寸|非全尺寸"],["中控屏幕材质","LED|OLED"],["4G/5G网络","4G|5G"]]){
     const t=display(column,val);
-    for(const v of val.split("|"))assert.ok(t.split(/[|\n]/).includes(v),column+" "+t);
+    const prefix=column==="4G/5G网络" ? "" : "● ";
+    for(const v of val.split("|"))assert.ok(t.split(/[|\n]/).includes(prefix+v),column+" "+t);
   }
 });
 
@@ -6493,20 +6494,98 @@ test("HIMA documents require the official URL, energy, price, geometry and a uni
   for(const patch of [{url:doc.url+"extra"},{id:"hima:shangjie:h6"},{year:"2026"},{trims:doc.trims.concat(doc.trims)}])assert.ok(!read({...doc,...patch},r));
 });
 
-test("ungraded equipment has space for a CSS badge without adding text to values or filters",()=>{
-  const {hooks:h}=catalogueApp(),field="无钥匙进入范围";
-  h.initializeRows([{...row("仅懂车帝",2026,"甲"),无钥匙进入:"主驾驶位"}]);
-  const r=h.state.rows[0],td={className:"",title:"",textContent:""};
-  const text=h.formatTableCellDisplayText(field,r[field],r);
-  h.renderFactCell(td,text,h.fieldNotes(r).get(field),r,field,128);
-  assert.equal(td.textContent,"主驾驶位");
-  assert.match(td.className,/equipment-unspecified/);
-  assert.match(td.title,/未标明是标配还是选配/);
-  assert.deepEqual(Array.from(h.enumChoices(field)),["主驾驶位"]);
-  const css=fs.readFileSync(path.join(__dirname,"../docs/styles.css"),"utf8");
-  assert.match(css,/\.equipment-unspecified::before\s*\{[^}]*content:\s*"未标明"/);
-  const widths=h.computeTableColumnWidthMap(["巡航系统"],[{"巡航系统":"全速自适应巡航"}]);
-  assert.ok(widths["巡航系统"]>=7*13+44);
+test("widget type is independent of cardinality and equipment eligibility",()=>{
+  const {hooks:h}=catalogueApp(),cfg=h.state.config;
+  const keys=Object.values(cfg.valueSemantics).flat();
+  assert.deepEqual(keys.sort(),[...cfg.columnTypes.enum,...cfg.columnTypes.multiEnum].sort());
+  assert.equal(new Set(keys).size,keys.length);
+  const render=h.formatTableCellDisplayText;
+  for (const [column,value] of [["快充接口位置","车右后侧"],["慢充接口位置","车左后侧"],
+    ["辅助驾驶级别","L2"],["高压快充平台","800V"],["车身结构","SUV"],["能源类型","纯电动"]]){
+    assert.equal(render(column,value,{}),value,column);
+    assert.equal(render(column,"● "+value,{}),value,column);
+  }
+  assert.equal(render("无钥匙进入范围","主驾驶位",{}),"● 主驾驶位");
+  assert.equal(render("前排座椅功能","加热|○ 通风",{}),"● 加热\n○ 通风");
+  assert.equal(render("电池温度管理","液态冷却|○ 低温加热",{}),"● 液态冷却\n○ 低温加热");
+  assert.equal(render("电池温度管理","●",{}),"-");
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname,"../docs/styles.css"),"utf8"),/equipment-unspecified/);
+});
+
+test("trim evidence is compared after normalizing grade and voltage spellings, with no transfer",()=>{
+  const {hooks:h}=catalogueApp(),k="辅助驾驶级别",volts="高压快充平台";
+  const tag="aws-raw-20261215T000000Z";
+  h.state.marketFeed={"懂车帝|81536|测试品牌|测试车系|2026":{equipment:{
+    [k]:[tag,["L1级"],["L2级"]],电池温度管理系统:[tag,["液态冷却"],["低温加热"]]
+  }}};
+  const raw={...row("仅懂车帝",2026,"甲"),车款ID_懂车帝:"81536",辅助驾驶级别:"L1|L2级|L2",电池温度管理:"液冷 / 低温加热",
+    高压快充平台:"800|800V平台",快充口位置:"右侧油箱位",快充接口位置:"车右后侧"};
+  h.initializeRows([raw,{...raw,车型名称:"乙",车款ID_懂车帝:"81537",快充口位置:"车左前侧"}]);
+  const [a,b]=h.state.rows;
+  const show=(r,k)=>h.formatTableCellDisplayText(k,r[k],r);
+  assert.equal(show(a,k),"L1\n○ L2");
+  assert.equal(show(a,volts),"800V");
+  assert.equal(show(a,"电池温度管理"),"● 液态冷却\n○ 低温加热");
+  assert.equal(show(a,"快充接口位置"),"车右后侧");
+  assert.ok(h.flagged(h.fieldNotes(b).get("快充接口位置")));
+  assert.ok(h.flagged(h.fieldNotes(b).get(k)));
+  assert.doesNotMatch(show(b,k),/[●○]/);
+  assert.deepEqual(Array.from(h.enumChoices(k)).sort(),["L1","L2"]);
+  h.clearAllFilters();h.state.columnFilters={[k]:{operator:"oneOf",values:["L2（选配）"]}};
+  assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称),["甲"]);
+  assert.equal(raw[k],"L1|L2级|L2");
+});
+
+test("named trim options survive abbreviated labels, slash lists and missing members, without changing another SKU",()=>{
+  const {hooks:h}=catalogueApp(),tag="aws-raw-20261215T100000Z";
+  h.state.marketFeed={"懂车帝|71234|测试品牌|测试车系|2026":{equipment:{
+    温度分区控制:[tag,["双区空调"],["四区空调"]],
+    座椅材质:[tag,["仿皮"],["真皮"]],
+    后排座椅放倒:[tag,["40:60"],["50:50"]],
+    备胎放置方式:[tag,["背负式"],["底挂式"]],
+    驾驶辅助影像:[tag,["倒车影像"],["360度全景影像"]],
+    限滑差速器:[tag,[],["后桥"]]
+  }}};
+  const raw={...row("仅懂车帝",2026,"甲"),懂车帝车型ID:"71234",温度分区控制:"双区|四区",
+    座椅材质:"真皮 / 仿皮",驾驶辅助影像:"倒车影像",后排座椅放倒:"40:60|50:50",备胎放置方式:"背负式|底挂式"};
+  h.initializeRows([raw,{...raw,车型名称:"乙",懂车帝车型ID:"71235"}]);
+  const [a,b]=h.state.rows,show=(r,field)=>h.formatTableCellDisplayText(field,r[field],r);
+  assert.equal(show(a,"温度分区控制"),"● 双区\n○ 四区");
+  assert.equal(show(a,"座椅材质"),"● 仿皮\n○ 真皮");
+  assert.equal(show(a,"驾驶辅助影像"),"● 倒车影像\n○ 360°全景影像");
+  assert.equal(show(b,"驾驶辅助影像"),"● 倒车影像");
+  assert.equal(show(a,"后排座椅放倒"),"40:60\n○ 50:50");
+  assert.equal(show(a,"备胎放置方式"),"背负式\n○ 底挂式");
+  assert.equal(a.限滑差速器,undefined);
+  h.clearAllFilters();
+  h.state.columnFilters={温度分区控制:{operator:"oneOf",values:["四区（选配）"]}};
+  assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称),["甲"]);
+  assert.equal(raw.温度分区控制,"双区|四区");
+});
+
+test("publication detects a lost optional mark independently of the display formatter",()=>{
+  const rel=require("../scripts/attribute_relations.js"),k="辅助驾驶级别";
+  const r={辅助驾驶级别:"L1|L2",电池温度管理:"液态冷却|低温加热",快充接口位置:"车左后侧"};
+  const proof=(_row,key)=>key===k ? [{optional:["L2级"]}] : [];
+  const bad={losses:[]};
+  rel.checkGrades(bad,[r],(_,value)=>value,proof);
+  assert.equal(bad.losses.length,2);
+  const ok={losses:[]};
+  rel.checkGrades(ok,[r],(key,value)=>key===k ? "L1\n○ L2" :
+    key==="电池温度管理" ? "● 液态冷却\n● 低温加热" : value,proof);
+  assert.equal(ok.losses.length,0);
+  assert.equal(ok.grades.options,1);
+});
+
+test("a scalar cannot silently collect conflicting specifications; independent options can coexist",()=>{
+  const {hooks:h}=catalogueApp();
+  h.initializeRows([{...row("仅易车",2026,"甲"),变速箱类型:"8挡手自一体|手自一体变速箱(AT)",电池冷却方式:"液冷",电池预加热:"○"},
+    {...row("仅易车",2026,"乙"),变速箱类型:"8挡手自一体|9挡手自一体",高压快充平台:"400V|800V平台"}]);
+  const [a,b]=h.state.rows;
+  assert.equal(a.变速箱类型,"8挡手自一体(AT)");
+  assert.ok(h.flagged(h.fieldNotes(b).get("变速箱类型")));
+  assert.ok(h.flagged(h.fieldNotes(b).get("高压快充平台")));
+  assert.equal(h.formatTableCellDisplayText("电池温度管理",a.电池温度管理,a),"● 液态冷却\n○ 电池预加热");
 });
 
 test("bare door availability is not a mechanism, a filter match, a display dot or an export value",()=>{
@@ -6548,7 +6627,7 @@ test("hidden handle actuation is a subtype and cannot be inferred from inside re
   assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称).sort(),["乙","丙","丁"].sort());
 });
 
-test("binary flags are symbols, named equipment keeps explicit or unknown grade and intrinsic fields stay plain",()=>{
+test("binary flags are symbols, unmarked equipment defaults to standard and intrinsic fields stay plain",()=>{
   const {hooks:h}=catalogueApp();
   for(const k of h.state.config.columnTypes.equipment){
     for(const [raw,mark] of [["支持","●"],["是","●"],["标配","●"],["选装","○"],["○ 暂无价格","○"],["不支持","-"],["-","-"]]){
@@ -6556,10 +6635,9 @@ test("binary flags are symbols, named equipment keeps explicit or unknown grade 
     }
   }
   const td={className:"",children:[],appendChild(x){this.children.push(x);}};
-  h.renderEquipmentText(td,"● 加热\n通风\n○ 按摩","前排座椅功能");
+  h.renderEquipmentText(td,h.formatTableCellDisplayText("前排座椅功能","● 加热|通风|○ 按摩",{}));
   assert.ok(!td.children[0].className.includes("unspecified"));
-  assert.ok(td.children[1].className.includes("equipment-unspecified"));
-  assert.equal(td.children[1].textContent,"通风");
+  assert.equal(td.children[1].textContent,"● 通风");
   assert.ok(td.children[2].className.includes("equipment-optional"));
   const plain={className:""};
   h.renderEquipmentText(plain,"纯电动","能源类型");
@@ -6617,7 +6695,7 @@ test("phone projection and a single enum choice cover either status without merg
   h.initializeRows([sample("甲","CarPlay|HUAWEI HiCar|支持CarPlay / 支持Hicar / Flyme link|Flyme Link"),
     sample("乙","○ HiCar|原厂互联/映射"),sample("丙","CarLife|Carlink")]);
   const a=h.state.rows[0];
-  assert.equal(h.formatTableCellDisplayText(k,a[k],a),"CarPlay\nHUAWEI HiCar\nFlyme Link");
+  assert.equal(h.formatTableCellDisplayText(k,a[k],a),"● CarPlay\n● HUAWEI HiCar\n● Flyme Link");
   assert.deepEqual(Array.from(h.enumChoices(k)).sort(),["CarPlay","Carlink","CarLife","Flyme Link","原厂互联/映射","HUAWEI HiCar"].sort());
   h.clearAllFilters();
   h.state.columnFilters={[k]:{operator:"oneOf",values:["HUAWEI HiCar"]}};
@@ -6645,7 +6723,7 @@ test("phone links use the same aliases for audit and filters; large system lists
   h.initializeRows(models);
   assert.equal(h.enumChoices("车载智能系统").length,217);
   assert.ok(!h.flagged(h.fieldNotes(h.state.rows[0]).get(k)));
-  assert.equal(h.formatTableCellDisplayText(k,h.state.rows[0][k],h.state.rows[0]),"HUAWEI HiCar");
+  assert.equal(h.formatTableCellDisplayText(k,h.state.rows[0][k],h.state.rows[0]),"● HUAWEI HiCar");
   assert.equal(h.state.rows[1][k],"原厂原机|亿连");
 });
 
@@ -6895,7 +6973,7 @@ test("short features pair in a grid while long items span both columns; filter v
   h.clearAllFilters();h.state.mode="table";h.state.visibleColumns=new Set(["车型名称",col]);h.renderEverything();
   const grid=descendants(elements.get("tableBody")).find(n=>n.className==="enum-cell-grid");
   assert.ok(grid);
-  assert.deepEqual(grid.children.map(n=>n.textContent),values);
+  assert.deepEqual(grid.children.map(n=>n.textContent),values.map(v=>v.startsWith("○")?v:"● "+v));
   assert.ok(grid.children[4].className.includes("enum-cell-wide"));
   assert.ok(grid.children[5].className.includes("equipment-optional"));
   assert.equal(h.state.rows[0][col],values.join("|"));
@@ -6930,7 +7008,7 @@ test("position and status determine front, side and curtain airbags independentl
     assert.equal(display("前排安全气囊"),"● 主驾驶位\n● 副驾驶位");
     assert.equal(display("侧安全气囊"),"● 前排\n○ 后排");
     assert.equal(display("侧安全气帘"),"● 前排\n● 后排");
-    assert.equal(display("膝部气囊"),"主驾驶位\n副驾驶位");
+    assert.equal(display("膝部气囊"),"● 主驾驶位\n● 副驾驶位");
   }
   for(const key of ["第一排侧气囊","第二排侧气囊","主驾驶安全气囊","副驾驶安全气囊"])assert.ok(!h.state.columns.includes(key));
   for(const key of ["侧安全气帘","中央安全气囊","副驾驶座垫式气囊"])assert.ok(h.state.columns.includes(key),key);
@@ -7048,7 +7126,7 @@ test("sound brands canonicalize per alias without splitting protected names, suf
     ["Naim|选配 Naim（60000元）","○ Naim（60000元）"],
     ["HUAWEI SOUND|HUAWEI SOUND ULTIMATE","HUAWEI SOUND\nHUAWEI SOUND ULTIMATE"],
     ["Dynaudio丹拿|易车:○","丹拿"],["○ 暂无价格","-"],["○ 3000元","-"]
-  ])assert.equal(display(val),expected,val);
+  ])assert.equal(display(val),expected.split("\n").map(t=>/^[●○-]/.test(t)?t:"● "+t).join("\n"),val);
   assert.deepEqual(Array.from(h.enumTerms(key,"选配 Naim（60000元）|Naim")),["Naim（选配）"]);
 });
 
@@ -7117,7 +7195,7 @@ test("stock audio snapshots keep brand and speaker-count options independent for
   assert.equal(sound(h.state.rows[0],"音响品牌"),"● HUAWEI SOUND");
   assert.equal(sound(h.state.rows[0],"扬声器数量"),"● 15\n○ 21");
   h.initializeRows([{...gt,车款ID:"99999"}]);
-  assert.equal(sound(h.state.rows[0],"音响品牌"),"HUAWEI SOUND");
+  assert.equal(sound(h.state.rows[0],"音响品牌"),"● HUAWEI SOUND");
   h.initializeRows([{...row("仅汽车之家",2026,"红旗天工06 2026款 610 超充版"),品牌:"红旗",车系:"红旗天工06",车款ID:"77367",
     官方指导价:"19.18万",音响品牌:"丹拿|Dynaudio丹拿|○"}]);
   assert.equal(sound(h.state.rows[0],"音响品牌"),"○ 丹拿");

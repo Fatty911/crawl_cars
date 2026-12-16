@@ -43,6 +43,18 @@ def equipment_groups(row):
     """Use the status on each named subitem, never infer it from adjacent values."""
     groups = {}
     for key, value in row.items():
+        # Keep inline grades before the wide-row merge. Use the mark on
+        # each item only. Unmarked names are not evidence of an explicit mark.
+        if isinstance(value, str) and key in {
+            "电池温度管理", "电池温度管理系统", "辅助驾驶级别", "辅助驾驶等级", "驾驶辅助级别",
+        }:
+            pattern = (r"液态冷却|液冷|低温加热|电池预加热|风冷|直冷|冷媒直冷|冷媒冷却"
+                       if "温度管理" in key else r"L[0-5]级?")
+            for part in re.split(r"[|/／、]", value):
+                marked = re.fullmatch(r"(●|标配|标准配置|○|◯|选装|选配)\s*(" + pattern + ")", part.strip())
+                if marked:
+                    slot = int(marked[1] in {"○", "◯", "选装", "选配"})
+                    groups.setdefault(key, [set(), set()])[slot].add(marked[2])
         # Autohome can return an entire option list in one field. Require
         # explicit marks, complete typed values and no unparsed remainder.
         if isinstance(value, str) and key in {

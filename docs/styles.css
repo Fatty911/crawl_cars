@@ -470,22 +470,6 @@ td.col-multiline-cell {
   padding-inline-start: 4px;
 }
 #tableBody td.availability-hint { border-inline-start: 2px solid #bc7917; }
-.equipment-unspecified::before {
-  content: "未标明";
-  display: inline-block;
-  width: 40px;
-  margin-inline-end: 4px;
-  border-radius: 4px;
-  background: #e5f1ff;
-  color: #245581;
-  font-size: 11px;
-  line-height: 16px;
-  font-weight: 500;
-  text-align: center;
-  vertical-align: 1px;
-  white-space: nowrap;
-  user-select: none;
-}
 #tableBody td.cell-selected {
   background-color: #d6f3ef;
   box-shadow: inset 0 0 0 1px #36998d;

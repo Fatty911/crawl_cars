@@ -145,6 +145,41 @@ function checkPreservation(audit, originals, rows, links, aliases, navigation) {
   }
 }
 
+// Check the actual rendered value as well as the raw-to-projection link.
+// A missing grade on a named, verified option is a processing regression.
+function checkGrades(audit,rows,render,observationsFor) {
+  const level="辅助驾驶级别", thermal="电池温度管理";
+  const stats={checked:0,options:0};
+  for (const row of rows) {
+    for (const key of ["快充接口位置","慢充接口位置","高压快充平台",level,thermal]) {
+      const grades=observationsFor(row,key) || [];
+      if (!row[key] && !grades.length) continue;
+      const text=render(key,row[key],row);
+      const lines=text.split("\n");
+      stats.checked++;
+      if (key===thermal) {
+        if (lines.some(line=>line!=="-" && !/^(?:●|○|×|？)\s*\S/.test(line))) {
+          audit.losses.push([row["车系"],row["车型名称"],"温控功能缺少标选配"]);
+        }
+      } else if (lines.some(line=>/^●|未标明/.test(line))) {
+        audit.losses.push([row["车系"],row["车型名称"],key+" 错用配置标记"]);
+      }
+      if (key!==level && key!==thermal) continue;
+      for (const grade of grades) {
+        for (const member of grade.optional) {
+          const term=String(member).replace(/^(L[0-5])级$/i,"$1").replace(/^液冷$/,"液态冷却");
+          if (key===level ? !/^L[0-5]$/i.test(term) : !/^(?:低温加热|电池预加热|液态冷却|冷媒冷却|风冷|冷媒直冷|直冷)$/.test(term)) continue;
+          stats.options++;
+          if (!lines.some(line=>line.replace(/（[^）]*）$/,"").toLowerCase()===("○ "+term).toLowerCase())) {
+            audit.losses.push([row["车系"],row["车型名称"],key+" 选配标记丢失 "+term]);
+          }
+        }
+      }
+    }
+  }
+  audit.grades=stats;
+}
+
 function report(audit) {
   const lines=["### 配置关系检查","","|类别|前项 → 后项|相符|后项未确认|否定或冲突|标配仅对应选配|",
     "|---|---|---:|---:|---:|---:|"];
@@ -153,6 +188,8 @@ function report(audit) {
     if (r.examples.length) process.stdout.write(r.from+" → "+r.to+" 抽样 "+JSON.stringify(r.examples)+"\n");
   }
   lines.push("", "关联项用于提醒核查。未确认不等同于不支持，未从强项自动填写弱项。");
+  if (audit.grades) lines.push("", "已检查 "+audit.grades.checked+" 个规格和温控单元格，其中核对了 "+
+    audit.grades.options+" 条具名选配证据。");
   process.stdout.write(lines.join("\n")+"\n");
   if (process.env.GITHUB_STEP_SUMMARY) {
     require("node:fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY,lines.join("\n")+"\n");
@@ -160,4 +197,4 @@ function report(audit) {
   if (audit.losses.length) throw Error("配置字段处理错误 "+audit.losses.length+" 条 "+JSON.stringify(audit.losses.slice(0,5)));
 }
 
-module.exports={inspect, report, observations, classify, checkPreservation, rules};
+module.exports={inspect, report, observations, classify, checkPreservation, checkGrades, rules};
