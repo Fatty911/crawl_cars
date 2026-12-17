@@ -19,6 +19,47 @@ TARGET_FIELDS = {
 }
 CADENCE = {"hot": 3, "new_gap": 2, "oldest": 1}
 
+BRAND_PEER_ALIASES = {
+    "一汽-大众": "大众", "一汽大众": "大众", "上汽大众": "大众", "大众安徽": "大众",
+    "一汽丰田": "丰田", "广汽丰田": "丰田", "丰田gr": "丰田",
+    "华晨宝马": "宝马",
+    "北京奔驰": "奔驰", "北京奔驰-eq": "奔驰", "梅赛德斯-迈巴赫": "奔驰", "梅赛德斯-迈巴赫eq": "奔驰",
+    "一汽奥迪": "奥迪", "上汽奥迪": "奥迪",
+    "东风本田": "本田", "广汽本田": "本田",
+    "东风日产": "日产", "郑州日产": "日产",
+    "长安福特": "福特", "江铃福特": "福特",
+    "长安马自达": "马自达",
+    "上汽通用别克": "别克", "上汽通用雪佛兰": "雪佛兰", "上汽通用凯迪拉克": "凯迪拉克", "上汽通用五菱": "五菱汽车",
+    "上汽大通": "大通", "上汽大通maxus": "大通",
+    "东风标致": "标致", "东风雪铁龙": "雪铁龙", "东风英菲尼迪": "英菲尼迪",
+    "北京现代": "现代", "现代n": "现代", "悦达起亚": "起亚",
+    "广汽三菱": "三菱", "广汽讴歌": "讴歌", "奇瑞捷豹路虎": "路虎", "长安林肯": "林肯",
+    "特斯拉中国": "特斯拉",
+    "一汽奔腾": "奔腾", "一汽红旗": "红旗", "一汽吉林": "一汽", "一汽海马": "海马", "海马汽车": "海马",
+    "奇瑞汽车": "奇瑞", "长安汽车": "长安", "长城汽车": "长城",
+    "小鹏汽车": "小鹏", "腾势汽车": "腾势", "岚图汽车": "岚图",
+    "aito问界": "问界", "aito 问界": "问界", "ds汽车": "ds", "阿维塔科技": "阿维塔",
+    "北汽新能源": "极狐", "arcfox极狐": "极狐", "埃尚汽车": "埃尚", "云度新能源": "云度", "kgm": "双龙",
+    "华晨中华": "中华", "众泰汽车": "众泰", "凯翼汽车": "凯翼", "东南汽车": "东南",
+    "观致汽车": "观致", "知豆汽车": "知豆", "陆风汽车": "陆风", "爱驰汽车": "爱驰",
+    "恒驰汽车": "恒驰", "恒天汽车": "恒天", "比速汽车": "比速", "领途汽车": "领途",
+    "九龙汽车": "九龙", "宝腾汽车": "宝腾", "巴菲特汽车": "巴菲特", "钧天机械": "钧天汽车", "mg": "名爵",
+}
+
+
+def canonical_brand(brand):
+    text = (brand or "").strip().casefold()
+    text = re.sub(r"^进口", "", text)
+    text = re.sub(r"(?:\(进口\)|（进口）)$", "", text)
+    text = re.sub(r"·新能源$", "", text)
+    text = text.strip()
+    return BRAND_PEER_ALIASES.get(text, text)
+
+
+def peer_key(source, target):
+    series_name = target["name"] if source == "dongchedi" else target["series"]
+    return (canonical_brand(target["brand"]), series_name.strip().casefold())
+
 
 def target_identity(source, target):
     if source not in TARGET_FIELDS or not isinstance(target, dict):
@@ -83,7 +124,7 @@ def gap_catalogs(catalogs, today, history, *, coverage=None):
         for item in catalog["targets"]:
             t = item["target"]
             sid = target_identity(source, t)
-            key = (t["brand"].strip().casefold(), (t["name"] if source == "dongchedi" else t["series"]).strip().casefold())
+            key = peer_key(source, t)
             ranks = [values[sid] for values in signals.values() if sid in values]
             groups.setdefault(key, []).append((source, sid, item, min(ranks, default=10**9)))
     priorities = {source: {} for source in catalogs}
@@ -110,7 +151,31 @@ def gap_catalogs(catalogs, today, history, *, coverage=None):
     return priorities, hot, covered
 
 
-def plan(document, today, trim_budget, *, max_budget=30, max_series=30, gap_order=None):
+def share_peer_ranks(catalogs, today):
+    """Propagate fresh sales/heat ranks across unambiguous normalized brand/series peers."""
+    groups = {}
+    for source, catalog in catalogs.items():
+        signals = eligible_ranks(catalog.get("rankings", {}), today, source)
+        for item in catalog["targets"]:
+            t = item["target"]
+            sid = target_identity(source, t)
+            groups.setdefault(peer_key(source, t), []).append((source, sid, signals))
+    propagated = {source: {} for source in catalogs}
+    for group in groups.values():
+        if len(group) < 2 or len({entry[0] for entry in group}) != len(group):
+            continue
+        for kind in ("sales", "heat"):
+            ranks = [signals[kind][sid] for _, sid, signals in group if kind in signals and sid in signals[kind]]
+            if not ranks:
+                continue
+            best = min(ranks)
+            for source, sid, signals in group:
+                if kind not in signals or sid not in signals[kind]:
+                    propagated[source].setdefault(kind, {})[sid] = best
+    return propagated
+
+
+def plan(document, today, trim_budget, *, max_budget=30, max_series=30, gap_order=None, peer_ranks=None):
     if type(max_budget) is not int or not 1 <= max_budget <= 120:
         raise ValueError("max_budget must be 1 to 120")
     if type(max_series) is not int or not 1 <= max_series <= 30:
@@ -123,6 +188,18 @@ def plan(document, today, trim_budget, *, max_budget=30, max_series=30, gap_orde
     if source not in TARGET_FIELDS:
         raise ValueError("unknown source")
     ranked = eligible_ranks(document.get("rankings", {}), today, source)
+    effective_ranks = {kind: dict(values) for kind, values in ranked.items()}
+    if peer_ranks:
+        for kind in ("sales", "heat"):
+            peer_map = peer_ranks.get(kind) or {}
+            if not peer_map:
+                continue
+            merged = effective_ranks.setdefault(kind, {})
+            for sid, rank in peer_map.items():
+                if sid not in merged:
+                    merged[sid] = rank
+            if not merged:
+                effective_ranks.pop(kind, None)
     candidates = []
     seen = set()
     urls = set()
@@ -141,7 +218,7 @@ def plan(document, today, trim_budget, *, max_budget=30, max_series=30, gap_orde
         missing = item.get("missing_source", False)
         if type(missing) is not bool:
             raise ValueError("missing_source must be boolean")
-        ranks = {kind: values[key] for kind, values in ranked.items() if key in values}
+        ranks = {kind: values[key] for kind, values in effective_ranks.items() if key in values}
         candidates.append({
             "target": target, "id": key, "cost": cost, "days_since_success": since,
             "new": new_age is not None and new_age <= 14, "missing_source": missing, "ranks": ranks,
@@ -191,7 +268,8 @@ def plan(document, today, trim_budget, *, max_budget=30, max_series=30, gap_orde
     for lane in ("new_gap", "hot", "oldest"):
         allocate(lane, budgets[lane])
     remaining = trim_budget - sum(used.values())
-    for lane in ("oldest", "new_gap", "hot"):
+    overflow_lanes = ("hot", "new_gap", "oldest") if gap_order is not None else ("oldest", "new_gap", "hot")
+    for lane in overflow_lanes:
         remaining = allocate(lane, remaining)
     selected = []
     while any(picked.values()):
@@ -202,7 +280,7 @@ def plan(document, today, trim_budget, *, max_budget=30, max_series=30, gap_orde
     if source == "yiche":
         targets = {target["url"]: {key: value for key, value in target.items() if key != "url"} for target in targets}
     return targets, {
-        "source": source, "as_of": today.isoformat(), "rankings_used": list(ranked),
+        "source": source, "as_of": today.isoformat(), "rankings_used": list(effective_ranks),
         "budget": trim_budget, "reserved_estimated_trims": budgets,
         "selected_estimated_trims": used, "estimated_trims_unused": remaining, "selected": selected,
     }

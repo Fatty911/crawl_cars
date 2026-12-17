@@ -105,7 +105,7 @@ def collect(args, output: Path) -> None:
             last_error = None
             for idx, url in enumerate(series_urls):
                 remaining_time = int(deadline - time.monotonic())
-                if collected_rows and remaining_time < 20:
+                if remaining_time < 20:
                     break
                 targets_arg = []
                 if isinstance(manifest_entries, dict) and url in manifest_entries:
@@ -121,6 +121,7 @@ def collect(args, output: Path) -> None:
                     "--output", str(item_pending),
                     "--checkpoint", str(item_checkpoint),
                     "--time-limit", str(max(20, remaining_time)),
+                    "--item-timeout", str(min(45, max(15, remaining_time - 5))),
                     "--no-discovery", "--max-series", "1", "--url", url,
                     *targets_arg,
                 ]
