@@ -83,3 +83,74 @@ def test_production_budget_allows_up_to_120_trims_and_caps_series_at_30():
     t2, r2 = plan(big_doc, TODAY, 50, max_budget=120)
     assert len(t2) == 3
     assert sum(r2["selected_estimated_trims"].values()) == 45
+
+
+def test_canonical_brand_shares_gap_and_increment_ranks_across_sources():
+    from scripts.plan_aws_crawl_priority import canonical_brand, gap_catalogs, share_peer_ranks
+
+    assert canonical_brand("比亚迪·新能源") == "比亚迪"
+    assert canonical_brand("一汽丰田") == "丰田"
+    assert canonical_brand("华晨宝马") == "宝马"
+    assert canonical_brand("北京奔驰") == "奔驰"
+    assert canonical_brand("上汽通用五菱·新能源") == "五菱汽车"
+    assert canonical_brand("特斯拉中国") == "特斯拉"
+    assert canonical_brand("岚图汽车") == "岚图"
+    assert canonical_brand("进口大众(进口)") == "大众"
+
+    ah = {
+        "source": "autohome",
+        "targets": [
+            {"target": {"car_id": "6298", "brand": "比亚迪", "series": "元PLUS"}, "trim_cost": 5},
+            {"target": {"car_id": "770", "brand": "丰田", "series": "RAV4荣放"}, "trim_cost": 5},
+        ],
+        "rankings": {"heat": {"observed_on": TODAY.isoformat(), "ranks": {"6298": 1, "770": 2}}},
+    }
+    yc = {
+        "source": "yiche",
+        "targets": [
+            {"target": {"serial_id": "10", "brand": "进口ABT", "series": "ABT R8", "url": "https://car.yiche.com/abtr8/peizhi/"}, "trim_cost": 5},
+            {"target": {"serial_id": "7596", "brand": "比亚迪·新能源", "series": "元PLUS", "url": "https://car.yiche.com/yuanplus/peizhi/"}, "trim_cost": 5},
+            {"target": {"serial_id": "2701", "brand": "一汽丰田", "series": "RAV4荣放", "url": "https://car.yiche.com/rav4/peizhi/"}, "trim_cost": 5},
+        ],
+    }
+    dcd = {
+        "source": "dongchedi",
+        "targets": [
+            {"target": {"id": "1", "brand": "冷门", "name": "冷门车"}, "trim_cost": 5},
+            {"target": {"id": "5248", "brand": "比亚迪", "name": "元PLUS"}, "trim_cost": 5},
+        ],
+    }
+    catalogs = {"autohome": ah, "yiche": yc, "dongchedi": dcd}
+    history = {"autohome": {"6298": TODAY.isoformat(), "770": TODAY.isoformat()}, "yiche": {}, "dongchedi": {}}
+
+    orders, hot, covered = gap_catalogs(catalogs, TODAY, history)
+    assert (hot, covered) == (2, 0)
+    assert "7596" in orders["yiche"] and "2701" in orders["yiche"]
+    shared = share_peer_ranks(catalogs, TODAY)
+    assert shared["yiche"]["heat"] == {"7596": 1, "2701": 2}
+    assert shared["dongchedi"]["heat"] == {"5248": 1}
+
+    # In gap mode, ranked peers are selected before low-ID obscure models.
+    yc_gap, _ = plan(yc, TODAY, 10, max_budget=120, gap_order=orders["yiche"], peer_ranks=shared["yiche"])
+    assert list(yc_gap) == [
+        "https://car.yiche.com/yuanplus/peizhi/",
+        "https://car.yiche.com/rav4/peizhi/",
+    ]
+
+    # Even in increment mode (gap_order=None), propagated peer ranks drive Yiche's hot lane & rankings_used.
+    yc_inc, report_inc = plan(yc, TODAY, 10, max_budget=120, peer_ranks=shared["yiche"])
+    assert report_inc["rankings_used"] == ["heat"]
+    assert list(yc_inc)[:1] == ["https://car.yiche.com/yuanplus/peizhi/"]
+
+    # When gap_order has no unvisited gap left for a hot series, overflow prefers hot over oldest.
+    ah_overflow_order = {"6298": (True, 1, 0), "770": (True, 2, 0)}
+    ah_with_cold = {
+        "source": "autohome",
+        "targets": [
+            {"target": {"car_id": "10", "brand": "冷门", "series": "冷门"}, "trim_cost": 5},
+            {"target": {"car_id": "6298", "brand": "比亚迪", "series": "元PLUS"}, "trim_cost": 5},
+        ],
+        "rankings": {"heat": {"observed_on": TODAY.isoformat(), "ranks": {"6298": 1}}},
+    }
+    picked_overflow, _ = plan(ah_with_cold, TODAY, 5, gap_order=ah_overflow_order)
+    assert [t["car_id"] for t in picked_overflow] == ["6298"]

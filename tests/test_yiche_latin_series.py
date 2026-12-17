@@ -75,3 +75,22 @@ def test_live_model_y_row_shape_is_publishable() -> None:
         "CLTC纯电续航(km)": "593",
     }
     assert CRAWLER.is_real_config_row(live_row)
+
+
+def test_latin_brand_names_are_accepted_while_junk_rejected() -> None:
+    """合法外文品牌（MG/DS/Jeep/MINI/smart/AC Schnitzer 等）可通过质量门，占位符与 URL slug 均被拒。"""
+    for brand in ("MG", "DS", "Jeep", "MINI", "smart", "iCAR", "AC Schnitzer", "GMC", "Polestar"):
+        row = _model_y_row(品牌=brand, 车系="MG7")
+        assert CRAWLER.is_real_config_row(row), brand
+        counts = CRAWLER.identity_quality_counts([row])
+        assert counts["invalid_brand"] == 0, brand
+        assert counts["invalid_series"] == 0, brand
+
+    for junk in (
+        "", "-", "brand_9", "modely-6224", "https://car.yiche.com/", "peizhi", "a",
+        "unknown", "UNKNOWN", "null", "N/A", "na", "none", "undefined", "未知", "暂无",
+        "teslamodelx", "idera5s", "hanl", "guanzhigq3",
+    ):
+        row = _model_y_row(品牌=junk, 车系="MG7")
+        assert not CRAWLER.is_real_config_row(row), junk
+        assert CRAWLER.identity_quality_counts([row])["invalid_brand"] == 1, junk

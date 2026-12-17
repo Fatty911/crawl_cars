@@ -577,7 +577,7 @@ def daily_task(directory, schedule, ctx, prior):
         ledger = {"period": ctx["period"], "rows": 0, "increment": ledger.get("increment")}
     if prior.get("complete") and prior.get("tag") != ledger.get("last_tag"):
         if str(prior.get("cycle", "")).startswith("BF-"):
-            if prior["period"] == ctx["period"]:
+            if not prior.get("quarantined") and prior["period"] == ctx["period"]:
                 ledger["rows"] += sum(asset["rows"] for asset in prior["sources"].values())
         elif not prior.get("quarantined"):
             ledger["increment"] = prior["cycle"]
@@ -1156,11 +1156,13 @@ def plan_run_targets(plan, period, history, *, gap_stats=None):
     if gap_stats is not None:
         orders, hot, covered = priority.gap_catalogs(catalogs, observed_on, history, coverage=gap_stats)
         gap_stats.update(hot=hot, covered=covered)
+    shared_ranks = priority.share_peer_ranks(catalogs, observed_on) if len(catalogs) >= 2 else {}
     for source, catalog in catalogs.items():
         entry = plan["targets"][source]
         max_budget = 30 if plan.get("mode", "debug") == "debug" else 120
         targets, decision = priority.plan(catalog, observed_on, entry.get("row_limit", 30),
-                                          max_budget=max_budget, gap_order=orders.get(source))
+                                          max_budget=max_budget, gap_order=orders.get(source),
+                                          peer_ranks=shared_ranks.get(source))
         if not targets:
             continue
         # The payload string preserves Yiche's queue order when the journal sorts its keys.
@@ -1307,6 +1309,42 @@ def _reset_consecutive_quarantines(directory):
         atomic_json(schedule_path, record)
 
 
+def _is_unpublished_gap_batch(state):
+    return (
+        bool(state.get("tag"))
+        and not state.get("complete")
+        and str(state.get("cycle", "")).startswith("BF-")
+        and not state.get("raw_manifest_sha256")
+        and not state.get("mirrors")
+        and not state.get("dispatch")
+    )
+
+
+def _abandon_unpublished_gap_batch(state, directory, schedule, ctx, reason):
+    if not _is_unpublished_gap_batch(state):
+        raise PipelineError("only an unpublished gap collection batch may be abandoned")
+    state["quarantined"] = True
+    state["abandoned_at"] = datetime.now(timezone.utc).isoformat()
+    state["quarantine_reason"] = reason
+    state["complete"] = True
+    atomic_json(directory / "state.json", state)
+    atomic_json(directory / (state["tag"] + ".abandoned.json"), state)
+    schedule_path = directory / "schedule.json"
+    record = private_json(schedule_path) if schedule_path.exists() else {}
+    if not isinstance(record, dict):
+        raise PipelineError("schedule state file is invalid")
+    cooldown_mins = schedule.get("backfill_cooldown_minutes", 45)
+    next_at = ctx["now_local"] + timedelta(minutes=cooldown_mins)
+    record["backfill_after_tag"] = state["tag"]
+    record["backfill_next_at"] = next_at.isoformat()
+    atomic_json(schedule_path, record)
+    return {
+        "status": "ABANDONED_GAP_COLLECTION",
+        "tag": state["tag"],
+        "reason": reason,
+    }
+
+
 def finalize_priority_history(state, directory, history_path, history):
     if state.get("priority_history_committed") or not any("payload" in item for item in state.get("targets", {}).values()):
         return history
@@ -1381,6 +1419,10 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
         daily = bool(schedule and schedule.get("daily_gap"))
         gap_stats = None
         if daily:
+            if _is_unpublished_gap_batch(state) and state.get("period") != today:
+                _abandon_unpublished_gap_batch(
+                    state, directory, schedule, ctx, "stale_prior_day_unpublished_gap_collection"
+                )
             if "tag" not in state or state.get("complete"):
                 task, count = daily_task(directory, schedule, ctx, state)
                 if task == "idle":
@@ -1466,8 +1508,21 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
                 else:
                     write_target_snapshot(target, target_bytes)
                 environment = dict(os.environ, AWS_CRAWL_UNIT_NAME="crawl-cars-aws-collector")
-                subprocess.run(collector_command(source, entry, target, output, plan["network"]), cwd=repo,
-                               env=environment, check=True, timeout=entry.get("runtime_seconds", 240) + 90)
+                try:
+                    subprocess.run(collector_command(source, entry, target, output, plan["network"]), cwd=repo,
+                                   env=environment, check=True, timeout=entry.get("runtime_seconds", 240) + 90)
+                except subprocess.SubprocessError:
+                    if daily and _is_unpublished_gap_batch(state):
+                        failures = state.setdefault("collector_failures", {})
+                        failures[source] = int(failures.get(source, 0)) + 1
+                        save()
+                        if failures[source] >= 3:
+                            result_payload = _abandon_unpublished_gap_batch(
+                                state, directory, schedule, ctx, f"collector_failed_repeatedly:{source}"
+                            )
+                            result_payload.update(source=source, failures=failures[source])
+                            return result_payload
+                    raise
                 info = raw.inspect_asset(result, source)
                 if entry.get("row_limit", 30) and info["rows"] > entry.get("row_limit", 30):
                     raise PipelineError("collector output exceeds approved row cap")

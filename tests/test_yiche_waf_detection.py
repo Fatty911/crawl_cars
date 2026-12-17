@@ -58,3 +58,118 @@ def test_captcha_marker_inside_a_real_page_body_does_not_trigger() -> None:
 
 def test_none_input_is_safe() -> None:
     assert not CRAWLER.is_captcha_challenge(None)
+
+
+def test_approve_rows_from_sale_page_extracts_html_and_rotates_on_captcha(monkeypatch) -> None:
+    import requests
+
+    sale_html = '<html><body><a href="/m185727/">2026款 405km Air</a></body></html>'
+    monkeypatch.setattr(CRAWLER, "fetch", lambda session, url: sale_html)
+    rows = [
+        {"品牌": "长安启源", "车系": "长安启源Q05", "车型名称": "2026款 405km Air", "年款": "2026", "车款ID": "185727", "价格": "9.99万", "易车上市状态": "unknown"},
+        {"品牌": "长安启源", "车系": "长安启源Q05", "车型名称": "2026款 未上市版", "年款": "2026", "车款ID": "999999", "价格": "暂无", "易车上市状态": "unknown"},
+    ]
+    approved = CRAWLER.approve_rows_from_sale_page(
+        requests.Session(),
+        "https://car.yiche.com/changanqiyuanq05-11958/peizhi/",
+        rows,
+        {},
+    )
+    assert approved == [rows[0]]
+
+    rotated = []
+    monkeypatch.setattr(CRAWLER, "fetch", lambda session, url: CAPTCHA_PAGE)
+    monkeypatch.setattr(CRAWLER, "rotate_session", lambda session: rotated.append(session) or requests.Session())
+    rows_captcha = [dict(rows[0], 易车上市状态="unknown")]
+    assert CRAWLER.approve_rows_from_sale_page(
+        requests.Session(),
+        "https://car.yiche.com/changanqiyuanq05-11958/peizhi/",
+        rows_captcha,
+        {},
+    ) == []
+    assert len(rotated) == 2
+
+
+def test_known_serial_id_skips_duplicate_api_on_http_403_and_skips_sleep_at_caps(monkeypatch) -> None:
+    import requests
+
+    api_calls = []
+
+    def empty_api(session, serial_id):
+        api_calls.append(serial_id)
+        return {"data": []}
+
+    def forbidden_fetch(session, url):
+        resp = requests.Response()
+        resp.status_code = 403
+        raise requests.HTTPError("403 Forbidden", response=resp)
+
+    sleeps = []
+    monkeypatch.setattr(CRAWLER, "fetch_config_api", empty_api)
+    monkeypatch.setattr(CRAWLER, "fetch", forbidden_fetch)
+    monkeypatch.setattr(CRAWLER.time, "sleep", lambda s: sleeps.append(s))
+
+    targets = {
+        "https://car.yiche.com/s1/peizhi/": CRAWLER.make_target("1001", "比亚迪", "车系甲"),
+        "https://car.yiche.com/s2/peizhi/": CRAWLER.make_target("1002", "比亚迪", "车系乙"),
+    }
+    CRAWLER.crawl(targets, delay=5, max_targets=1)
+    assert api_calls == ["1001"]
+    assert sleeps == []
+
+    api_calls.clear()
+    sleeps.clear()
+    CRAWLER.crawl(
+        targets,
+        delay=5,
+        resume_state={
+            "stats": {"attempted": 1},
+            "known_targets": {u: dict(m) for u, m in targets.items()},
+            "pending": ["https://car.yiche.com/s1/peizhi/", "https://car.yiche.com/s2/peizhi/"],
+            "completed": [],
+            "attempts": {},
+        },
+        resume_smoke_targets=1,
+    )
+    assert api_calls == ["1001"]
+    assert sleeps == []
+
+
+def test_config_api_retry_bounded_across_fallback_and_403_clears_stale_error(monkeypatch, capsys) -> None:
+    import requests
+
+    def make_403():
+        resp = requests.Response()
+        resp.status_code = 403
+        return requests.HTTPError("403 Forbidden", response=resp)
+
+    calls_seq1 = []
+
+    def api_req_then_403(session, serial_id):
+        calls_seq1.append(serial_id)
+        if len(calls_seq1) == 1:
+            raise requests.RequestException("initial error")
+        raise make_403()
+
+    monkeypatch.setattr(CRAWLER, "fetch_config_api", api_req_then_403)
+    monkeypatch.setattr(CRAWLER, "fetch", lambda session, url: "<html><title>无配置</title></html>")
+    target = {"https://car.yiche.com/s1/peizhi/": CRAWLER.make_target("2001", "比亚迪", "车系甲")}
+    assert CRAWLER.crawl(target, delay=0) == []
+    assert calls_seq1 == ["2001", "2001"]
+    capsys.readouterr()
+
+    calls_seq2 = []
+
+    def api_req_then_empty(session, serial_id):
+        calls_seq2.append(serial_id)
+        if len(calls_seq2) == 1:
+            raise requests.RequestException("initial error")
+        return {"data": []}
+
+    monkeypatch.setattr(CRAWLER, "fetch_config_api", api_req_then_empty)
+    monkeypatch.setattr(CRAWLER, "fetch", lambda session, url: (_ for _ in ()).throw(make_403()))
+    assert CRAWLER.crawl(target, delay=0) == []
+    assert calls_seq2 == ["2001", "2001"]
+    out = capsys.readouterr().out
+    assert "degrade_cause.after_403_api_empty=1" in out
+    assert "degrade_cause.after_403_config_api_error=0" in out
