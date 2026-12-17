@@ -47,6 +47,10 @@ NON_SERIES_SLUGS = {
     "api", "article", "assets", "authenservice", "citybase", "current",
     "issue", "message", "videos",
 }
+INVALID_BRAND_PLACEHOLDERS = {
+    "", "-", "n/a", "na", "null", "none", "unknown", "undefined", "placeholder", "暂无", "未知",
+}
+LOWERCASE_LATIN_BRANDS = {"smart"}
 YICHE_APPROVED_STATUS_TEXT = ("在售", "已上市")
 YICHE_UNAPPROVED_STATUS_TEXT = ("未上市", "即将上市", "即将", "预售", "预测", "概念", "未定名")
 LEGACY_INCIDENT = {
@@ -541,6 +545,27 @@ def is_chinese_text(value):
 def is_slug_series(value):
     text = clean_text(value)
     return bool(text and re.fullmatch(r"[a-z][a-z0-9-]*-?\d*", text) and not is_chinese_text(text))
+
+
+def is_valid_brand(value):
+    """接受包含汉字的规范品牌与合法外文品牌，同时拒绝占位符及带/不带连字符的 URL slug。"""
+    text = clean_text(value)
+    lowered = text.lower()
+    if lowered in INVALID_BRAND_PLACEHOLDERS:
+        return False
+    if contains_chinese(text):
+        return True
+    if (
+        re.fullmatch(r"brand_\d+", lowered)
+        or re.fullmatch(r"https?://.*", lowered)
+        or lowered in (NON_SERIES_SLUGS | {"peizhi"})
+        or re.fullmatch(r"[a-z0-9]+-[a-z0-9-]+", text)
+        or re.fullmatch(r"[a-z]+\d+", text)
+    ):
+        return False
+    if lowered in LOWERCASE_LATIN_BRANDS:
+        return True
+    return len(text) >= 2 and bool(re.search(r"[A-Z]", text))
 
 
 def extract_sale_model_ids(html):
@@ -1174,7 +1199,7 @@ def is_real_config_row(row):
         and series not in {"", "-"}
         and model not in {"", "-"}
         and bool(re.fullmatch(r"(?:19|20)\d{2}", year))
-        and contains_chinese(brand)
+        and is_valid_brand(brand)
         # 车系名允许拉丁字母（Model Y / Cayenne / ID.4 X）：URL 片段式垃圾车系另有
         # is_slug_series 拦截，早先的 contains_chinese(车系) 会把整个外资车系删掉
         and not is_slug_series(series)
@@ -1421,9 +1446,9 @@ def load_resume_checkpoint(
 def identity_quality_counts(rows):
     dict_rows = [row for row in rows if isinstance(row, dict)]
     return {
-        "invalid_brand": sum(clean_text(row.get("品牌")) in {"", "-"} or not contains_chinese(row.get("品牌")) for row in dict_rows),
+        "invalid_brand": sum(not is_valid_brand(row.get("品牌")) for row in dict_rows),
         "invalid_model_name": sum(clean_text(row.get("车型名称")) in {"", "-"} for row in dict_rows),
-        "invalid_series": sum(clean_text(row.get("车系")) in {"", "-"} or not contains_chinese(row.get("车系")) for row in dict_rows),
+        "invalid_series": sum(clean_text(row.get("车系")) in {"", "-"} or is_slug_series(row.get("车系")) for row in dict_rows),
         "invalid_year": sum(not re.fullmatch(r"(?:19|20)\d{2}", clean_text(row.get("年款"))) for row in dict_rows),
         "unapproved_status": sum(clean_text(row.get("易车上市状态")) != "approved" for row in dict_rows),
     }
@@ -1485,6 +1510,7 @@ def approve_rows_from_sale_page(session, page_url, rows, target=None):
                 errors.append(f"{candidate_url} captcha_challenge")
                 session = rotate_session(session)
                 continue
+            ids, names = extract_sale_model_refs(page_html)
             sale_ids.update(ids)
             sale_names.update(names)
             if sale_ids or sale_names:
@@ -1888,15 +1914,20 @@ def crawl(
         print(f"抓取易车: {page_url}")
         item_timeout_context = item_wall_timeout(item_timeout, f"item {page_url}")
         item_timeout_context.__enter__()
+        api_request_error = False
+        api_rows_found = False
+        api_calls_for_serial = {}
+        api_succeeded_serials = set()
         try:
             html = ""
             rows = []
-            api_request_error = False
-            api_rows_found = False
             page_validate_rejected = False
             if serial_id:
                 try:
-                    api_rows = enrich_identity(extract_from_config_api(fetch_config_api(session, serial_id), meta), page_url, meta)
+                    api_calls_for_serial[serial_id] = api_calls_for_serial.get(serial_id, 0) + 1
+                    api_payload = fetch_config_api(session, serial_id)
+                    api_succeeded_serials.add(serial_id)
+                    api_rows = enrich_identity(extract_from_config_api(api_payload, meta), page_url, meta)
                     api_rows_found = api_rows_found or bool(api_rows)
                     real_rows = approve_rows_from_sale_page(session, page_url, api_rows, meta)
                     add_quality_counts(stats, api_rows)
@@ -1918,8 +1949,11 @@ def crawl(
                 add_quality_counts(stats, rows)
                 real_rows = validate_real_rows(rows)
                 page_validate_rejected = bool(rows) and not real_rows
-                if not real_rows and serial_id:
-                    api_rows = enrich_identity(extract_from_config_api(fetch_config_api(session, serial_id), meta), page_url, meta)
+                if not real_rows and serial_id and serial_id not in api_succeeded_serials and api_calls_for_serial.get(serial_id, 0) < 2:
+                    api_calls_for_serial[serial_id] = api_calls_for_serial.get(serial_id, 0) + 1
+                    api_payload = fetch_config_api(session, serial_id)
+                    api_succeeded_serials.add(serial_id)
+                    api_rows = enrich_identity(extract_from_config_api(api_payload, meta), page_url, meta)
                     api_rows_found = api_rows_found or bool(api_rows)
                     real_rows = approve_rows_from_sale_page(session, page_url, api_rows, meta)
                     add_quality_counts(stats, api_rows)
@@ -1951,17 +1985,23 @@ def crawl(
                 stats[str(status_code)] += 1
                 session = rotate_session(session)
                 print(f"  易车出口受限({status_code})，已重建连接以切换出口 IP")
-            api_403_error = False
-            api_403_rows_found = False
-            try:
-                api_rows = enrich_identity(extract_from_config_api(fetch_config_api(session, serial_id), meta), page_url, meta) if serial_id else []
-                api_403_rows_found = bool(api_rows)
-                real_rows = approve_rows_from_sale_page(session, page_url, api_rows, meta)
-                add_quality_counts(stats, api_rows)
-            except requests.RequestException as api_exc:
-                real_rows = []
-                api_403_error = True
-                print(f"  易车配置 API 抓取失败: {api_exc}")
+            api_403_error = api_request_error
+            api_403_rows_found = api_rows_found
+            real_rows = []
+            if serial_id and serial_id not in api_succeeded_serials and api_calls_for_serial.get(serial_id, 0) < 2:
+                try:
+                    api_calls_for_serial[serial_id] = api_calls_for_serial.get(serial_id, 0) + 1
+                    api_payload = fetch_config_api(session, serial_id)
+                    api_succeeded_serials.add(serial_id)
+                    api_403_error = False
+                    api_rows = enrich_identity(extract_from_config_api(api_payload, meta), page_url, meta)
+                    api_403_rows_found = bool(api_rows)
+                    real_rows = approve_rows_from_sale_page(session, page_url, api_rows, meta)
+                    add_quality_counts(stats, api_rows)
+                except requests.RequestException as api_exc:
+                    real_rows = []
+                    api_403_error = True
+                    print(f"  易车配置 API 抓取失败: {api_exc}")
             if real_rows:
                 target_succeeded = True
                 stats["success"] += 1
@@ -1981,12 +2021,25 @@ def crawl(
             print(f"  易车页面抓取失败，跳过: {exc}")
         finally:
             item_timeout_context.__exit__(None, None, None)
-        if delay:
-            time.sleep(delay)
         if target_succeeded:
             completed.add(url)
         elif not target_timed_out and attempts[url] < max_attempts and serial_id:
             pending.append(url)
+        will_exit_smoke = bool(resume_smoke_targets > 0 and stats["attempted"] - baseline_attempted >= resume_smoke_targets)
+        will_exit_deadline = bool(deadline and time.monotonic() >= deadline - finish_buffer)
+        will_exit_max_targets = bool(not pending and max_targets > 0 and len(known_targets) >= max_targets)
+        has_more_work = (not will_exit_smoke and not will_exit_deadline and not will_exit_max_targets) and (
+            bool(pending)
+            or bool(
+                discovery_callback
+                and (
+                    (hasattr(discovery_callback, "discover") and not discovery_callback.exhausted)
+                    or (not hasattr(discovery_callback, "discover") and idle_discovery_rounds < 2)
+                )
+            )
+        )
+        if delay and has_more_work:
+            time.sleep(delay)
         observer.checkpoint(
             progress=True,
             rows=all_rows,
