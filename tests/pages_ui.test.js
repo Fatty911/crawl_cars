@@ -7330,6 +7330,80 @@ test("a recovered Autohome pair retains only a unique compatible Dongchedi sibli
   assert.equal(base.车款ID_汽车之家,undefined);
 });
 
+test("separate a verified sensor option package from an unselected series list while keeping every raw observation",()=>{
+  const {hooks:h}=catalogueApp(), field="摄像头数量", tag="aws-raw-20261213T020000Z";
+  const id="75527",key="汽车之家|75527|测试品牌|测试车系|2026";
+  const car={...row("仅汽车之家",2026,"测试车系 2026款 Max"),车款ID:id,车款ID_汽车之家:id,[field]:"● 5个|○ 7个"};
+  const old={...car,数据来源:"汽车之家+懂车帝",懂车帝车型ID:"253835",[field]:"待查|4|5|11|7"};
+  h.state.marketFeed={[key]:{trimReadings:{[field]:[tag,"5",["7"]]}}};
+  for(const inputs of [[old,car],[car,old]]) {
+    h.initializeRows(inputs);
+    assert.equal(h.state.rows.length,1);
+    const r=h.state.rows[0],n=h.fieldNotes(r).get(field);
+    assert.equal(h.formatTableCellDisplayText(field,r[field],r),"● 5\n○ 7");
+    assert.equal(n.resolution.kind,"sensor");
+    assert.equal(n.resolution.tag,tag);
+    assert.equal(n.facts.length,6);
+    assert.ok(n.facts.some(f=>f.text==="11"));
+    assert.ok(!h.flagged(n));
+    h.clearAllFilters();
+    for (const num of ["4","5","7","11"]) {
+      h.state.columnFilters={[field]:{operator:"range",min:num,max:num}};
+      assert.equal(h.getFilteredRows().length,Number(["5","7"].includes(num)));
+    }
+  }
+  assert.equal(old[field],"待查|4|5|11|7");
+  for (const value of ["4|5|11|7","待查|4|5","待查|4|5|7|○ 11","待查|4|5|7|易车:11","待查|4|5|7|7"]) {
+    h.initializeRows([{...old,[field]:value},car]);
+    assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(field)),value);
+  }
+  h.initializeRows([old,car,{...old,[field]:"11"}]);
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(field)));
+  h.state.marketFeed={};h.initializeRows([old,car]);
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(field)));
+});
+
+test("archived AutoHome counts require a separate matching observation, unique identity and no competing singletons",()=>{
+  const {hooks:h}=catalogueApp(), f="毫米波雷达数量", k=f+"(个)", id="75527";
+  const base={...row("汽车之家+懂车帝",2026,"测试车系 2026款 Max"),车款ID:id,车款ID_汽车之家:id,
+    懂车帝车型ID:"253835",[f]:"待查|1|3|5"};
+  const exact={...base,[f]:"3个"};
+  const source={brand:"测试品牌",series:"测试车系",year:"2026",name:base.车型名称,price:base.官方指导价,
+    sha256:"a".repeat(64),seriesId:"6789",counts:{[f]:"3"}};
+  const show=(inputs,patch={})=>{
+    h.state.equipmentSnapshot={autohomeCounts:{[id]:{...source,...patch}}};
+    h.initializeRows(inputs);const r=h.state.rows[0];
+    return [r,h.fieldNotes(r).get(k)];
+  };
+  const [r,n]=show([base,exact]);
+  assert.equal(r[k],"3");
+  assert.equal(n.resolution.archive,source.sha256);
+  for (const patch of [{sha256:"bad"},{name:"另一版本"},{brand:"乙"},{price:"19万"},
+    {year:"2025"},{series:"另一车系"},{counts:{[f]:"5"}}]) {
+    assert.ok(h.flagged(show([base,exact],patch)[1]),JSON.stringify(patch));
+  }
+  for (const inputs of [[base],[base,exact,{...base,[f]:"1"}],[{...base,[f]:"1|3|5"},exact],
+    [{...base,[f]:"汽车之家:待查|1|3|5"},exact],[base,exact,{...base,车型名称:"另一版本",官方指导价:"25万"}]]) {
+    assert.ok(h.flagged(show(inputs)[1]));
+  }
+  h.state.marketFeed={"汽车之家|75527|测试品牌|测试车系|2026":{trimReadings:{[f]:["aws-raw-20261213T020000Z","1",[]]}}};
+  assert.ok(h.flagged(show([base,exact])[1]));
+});
+
+test("an assigned count from another provider stays disputed even when the AutoHome reading matches twice",()=>{
+  const {hooks:h}=catalogueApp(), k="摄像头数量", tag="aws-raw-20261213T060339Z";
+  const exact={...row("仅汽车之家",2026,"测试车系 2026款 标准版"),车款ID:"78215",车款ID_汽车之家:"78215",[k]:"5个"};
+  const combined={...exact,数据来源:"汽车之家+懂车帝",懂车帝车型ID:"254070"};
+  h.state.marketFeed={"汽车之家|78215|测试品牌|测试车系|2026":{trimReadings:{[k]:[tag,"5",[]]}}};
+  for (const data of ["汽车之家:5个|懂车帝:11|6","懂车帝:待查|5|11|6|易车:11","待查|5|11|6|○ 7个"]) {
+    h.initializeRows([exact,{...combined,[k]:data}]);
+    const r=h.state.rows[0],n=h.fieldNotes(r).get(k);
+    assert.ok(h.flagged(n),data);
+    assert.ok(!n.resolution);
+    assert.ok(n.facts.some(f=>f.text==="11"));
+  }
+});
+
 test("graded sensor counts survive a legacy multi-value merge in either input order",()=>{
   const {hooks:h}=catalogueApp(), key="毫米波雷达数量(个)";
   const common={...row("仅汽车之家",2026,"测试车系 2026款 Max"),车款ID:"75527",

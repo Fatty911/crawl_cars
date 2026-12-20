@@ -2690,6 +2690,7 @@ const CarsCore = (() => {
     auditSensorOptions(row,notes,items);
     projectBody(row,items.length ? items : [row],notes);
     row[ENTRY_REPORTS]=collectEntry(items.length ? items : [row]);
+    rememberSensorInputs(row,items);
     delete row[SKU_INPUTS];
     row[AUDIT] = {notes:notes, agrees:witnesses};
     reconcileHybridOutputs(row,items);
@@ -7869,8 +7870,10 @@ const CarsCore = (() => {
       var column=field==="摄像头数量" ? field : field+"(个)";
       var aliases=column===field ? [field] : [column,field];
       var facts=aliases.flatMap(k=>notes.get(k)?.facts || []);
-      if (!facts.some(f=>/^(?:●|标配)\s*\d/.test(f.text)) ||
-          !facts.some(f=>/^(?:○|◯|选[装配])\s*\d/.test(f.text))) { continue; }
+      if (!facts.some(f=>/^(?:○|◯|选[装配])\s*\d/.test(f.text))) { continue; }
+      // An isolated option mark must not silence several competing ungraded counts.
+      if (!facts.some(f=>/^(?:●|标配)\s*\d/.test(f.text)) &&
+          new Set(facts.filter(f=>/^\d/.test(f.text)).map(f=>trimTerm(field,f.text))).size<2) { continue; }
       var all=new Set(facts.map(f=>trimTerm(field,f.text)));
       if (all.has("")) { continue; }
       var values=aliases.flatMap(k=>splitDisplaySegments(row[k]))
@@ -7972,6 +7975,111 @@ const CarsCore = (() => {
     note.namedOptions=field!=="备胎" && optional.size>0;
     note.presentation=optional.size ? ["● "+standard,...Array.from(optional,v=>"○ "+v)] : [standard];
     row[column]=values.join("|");
+  }
+
+  var SENSOR_INPUTS=Symbol("sensorInputs");
+  var LEGACY_TOTALS=["摄像头数量","超声波雷达数量","毫米波雷达数量"];
+
+  // Keep packet boundaries until the final trim and its independent readings
+  // are known. An unassigned single reading must never join a list of choices.
+  function rememberSensorInputs(row, items) {
+    for (var field of LEGACY_TOTALS) {
+      var keys=[field,field+"(个)"];
+      if (items.some(item=>keys.some(k=>/待查\s*\|/.test(item[k])))) {
+        row[SENSOR_INPUTS]=items;
+        return;
+      }
+    }
+  }
+
+  function sensorPackets(items,field,owner,reading) {
+    var choices=[], direct=false, allowed=[reading.standard,...reading.optional];
+    for (var item of items) {
+      var origins=atomicSources(item["数据来源"]);
+      for (var key of [field,field+"(个)"]) {
+        var packets=[], packet=null;
+        for (var part of splitDisplaySegments(item[key])) {
+          var prefix=/^(汽车之家|懂车帝|易车)\s*[:：]/.exec(part);
+          if (!packet || prefix) {
+            packet={source:prefix?.[1],parts:[]};
+            packets.push(packet);
+          }
+          packet.parts.push(stripSourceSegmentPrefix(part));
+        }
+        for (var {source,parts} of packets) {
+          if (parts.length===1 && /^(?:待查|未知|-|—)$/.test(parts[0])) { continue; }
+          if (parts[0]==="待查") {
+            var group=parts.slice(1);
+            if ((source ? source!=="懂车帝" : !origins.includes("懂车帝")) ||
+                group.length<2 || group.length>32 || new Set(group).size!==group.length ||
+                !group.every(v=>/^(?:[1-9]|[1-7]\d)$/.test(v)) || !allowed.every(v=>group.includes(v))) { return; }
+            choices.push(group);
+            continue;
+          }
+          var seen=new Set(), standard=false;
+          for (var v of parts) {
+            var n=trimTerm(field,v), optional=/^(?:○|◯|选[装配])/.test(v);
+            if (!n || (optional ? !reading.optional.includes(n) : n!==reading.standard)) { return; }
+            if (!optional) { standard=true; }
+            seen.add(n);
+          }
+          if (standard && allowed.every(n=>seen.has(n)) && (!source || source==="汽车之家") &&
+              origins.includes("汽车之家") && !seriesOnlySources(item["数据来源"]).has("汽车之家") &&
+              skuSourceLinks(item).some(l=>l.source==="汽车之家" && l.id===owner.id)) { direct=true; }
+        }
+      }
+    }
+    // A bare list without 待查, a second single count or an unverified
+    // optional value above is a live disagreement, not a series header.
+    if (direct && choices.length) { return choices; }
+  }
+
+  function resolveSensorPackets(row, owner, field) {
+    var column=field==="摄像头数量" ? field : field+"(个)", audit=row[AUDIT].notes;
+    var note=audit.get(column);
+    if (!flagged(note) || note.official || note.alternatives || note.resolution ||
+        flagged(audit.get("官方指导价")) || flagged(audit.get("能源类型"))) { return; }
+    var key=marketKey(row,owner.source,owner.id), snapshot=state.equipmentSnapshot || {};
+    var reports=note.trimReadings || [];
+    var reading=reports.find(r=>r.source==="汽车之家"), archived;
+    if (!reading) {
+      // A malformed, newer or ambiguous current observation cannot be replaced
+      // by a historical table. Bind the table to the exact trim and MSRP.
+      if (state.marketFeed?.[key]?.trimReadings?.[field] || snapshot.trimReadings?.records?.[key]?.[field]
+          || row[EQUIPMENT_FACTS]?.get(field)?.length) { return; }
+      archived=snapshot.autohomeCounts?.[owner.id];
+      if (!archived || !/^[a-f0-9]{64}$/.test(archived.sha256) || !/^[1-9]\d*$/.test(archived.seriesId) ||
+          archived.brand!==row["品牌"] || archived.series!==row["车系"] || archived.year!==modelYear(row) ||
+          !archived.name || cleanText(archived.name)!==cleanText(row["车型名称"]) ||
+          !priceSegment(archived.price) || priceSegment(archived.price)!==priceSegment(row["官方指导价"])) { return; }
+      var amount=archived.counts?.[field];
+      if (typeof amount!=="string" || !/^(?:[1-9]|[1-7]\d)$/.test(amount)) { return; }
+      reading={standard:amount,optional:[]};
+    }
+    if (reports.some(r=>r.standard!==reading.standard ||
+        r.optional.some(n=>!reading.optional.includes(n)))) { return; }
+    var lists=sensorPackets(row[SENSOR_INPUTS],field,owner,reading);
+    if (!lists) { return; }
+    var values=[reading.standard,...reading.optional];
+    var covered=new Set(values.concat(...lists));
+    if (!note.facts.every(f=>covered.has(trimTerm(field,f.text))) ||
+        !splitDisplaySegments(row[column]).every(v=>covered.has(trimTerm(field,stripSourceSegmentPrefix(v))))) { return; }
+    note.resolution={kind:"sensor",priorStatus:note.status,previous:row[column],value:values.join("|"),
+      lists,sourceId:owner.id,archive:archived?.sha256,tag:reading.tag};
+    note.status="车款数量与历史候选已核对";
+    note.namedOptions=values.length>1;
+    note.presentation=note.namedOptions ? values.map((v,i)=>(i ? "○ " : "● ")+v) : values;
+    row[column]=note.resolution.value;
+  }
+
+  function reconcileSensorPackets(rows) {
+    var owners=CarsCore.uniqueIndex(rows.flatMap(row=>(row[SKU_SOURCE_LINKS] || [])
+      .filter(link=>link.source==="汽车之家").map(link=>({link,row}))),item=>item.link.id);
+    owners.forEach(function (entry) {
+      if (!entry?.row[SENSOR_INPUTS]) { return; }
+      for (var field of LEGACY_TOTALS) { resolveSensorPackets(entry.row,entry.link,field); }
+    });
+    rows.forEach(row=>{ delete row[SENSOR_INPUTS]; });
   }
 
   function applyTrimReadings(rows) {
@@ -12155,6 +12263,7 @@ const CarsCore = (() => {
     navigationEvidence(state.rows);
     state.rows.forEach(reconcileDifferences);
     applyTrimReadings(state.rows);
+    reconcileSensorPackets(state.rows);
     var cityCondition = (state.config.conditions || []).find(function (condition) {
       return condition.id === "city_navigation";
     });
