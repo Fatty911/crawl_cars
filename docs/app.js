@@ -2687,6 +2687,7 @@ const CarsCore = (() => {
       notes.set(column, {column:column, facts:originalFacts,
         status:pending ? (certain ? "冲突" : "差异待核") : "原始记录"});
     });
+    auditSensorOptions(row,notes,items);
     projectBody(row,items.length ? items : [row],notes);
     row[ENTRY_REPORTS]=collectEntry(items.length ? items : [row]);
     delete row[SKU_INPUTS];
@@ -7860,6 +7861,51 @@ const CarsCore = (() => {
   // Resolve only against a separately captured reading for this exact, unique SKU.
   var DIRECT_COUNTS=new Set(["摄像头数量","车内摄像头数量","车外摄像头数量","超声波雷达数量",
     "毫米波雷达数量","激光雷达数量","扬声器数量"]);
+  // A raw choice list can lose its grades in the numeric projection. Only one
+  // original field on one SKU can establish a standard/option pair. Keep both
+  // sets of facts when a different provider reports a conflicting count.
+  function auditSensorOptions(row, notes, items) {
+    for (var field of ["摄像头数量",...SENSOR_COUNT_FIELDS]) {
+      var column=field==="摄像头数量" ? field : field+"(个)";
+      var aliases=column===field ? [field] : [column,field];
+      var facts=aliases.flatMap(k=>notes.get(k)?.facts || []);
+      if (!facts.some(f=>/^(?:●|标配)\s*\d/.test(f.text)) ||
+          !facts.some(f=>/^(?:○|◯|选[装配])\s*\d/.test(f.text))) { continue; }
+      var all=new Set(facts.map(f=>trimTerm(field,f.text)));
+      if (all.has("")) { continue; }
+      var values=aliases.flatMap(k=>splitDisplaySegments(row[k]))
+        .map(v=>trimTerm(field,stripSourceSegmentPrefix(v)));
+      if (values.some(v=>!all.has(v))) { continue; }
+      var standard=new Set(), optional=new Set(), unmarked=new Map();
+      for (var fact of facts) {
+        var number=trimTerm(field,fact.text);
+        if (/^(?:●|标配)/.test(fact.text)) { standard.add(number); }
+        else if (/^(?:○|◯|选[装配])/.test(fact.text)) { optional.add(number); }
+        else {
+          if (!unmarked.has(fact.source)) { unmarked.set(fact.source,new Set()); }
+          unmarked.get(fact.source).add(number);
+        }
+      }
+      var first=standard.values().next().value;
+      var confirmed=standard.size===1 && !optional.has(first) && all.size===1+optional.size &&
+        Array.from(unmarked.values()).every(v=>v.has(first)) &&
+        items.some(item=>aliases.some(k=>{
+          var parts=splitDisplaySegments(item[k]);
+          if (!parts.length || !parts.every(v=>/^(?:●|○|◯|标配|选[配装])\s*\d/.test(v))) { return false; }
+          var set=new Set(parts.map(v=>trimTerm(field,v)));
+          return set.size===all.size && Array.from(all).every(v=>set.has(v));
+        }));
+      var note={column,facts,status:"差异待核"};
+      var ordered=[first,...optional];
+      if (confirmed) {
+        note.sensorGrades=ordered;
+      }
+      if (column!==field) { delete row[field]; notes.delete(field); }
+      row[column]=(confirmed ? ordered : Array.from(all)).join("|");
+      notes.set(column,note);
+    }
+  }
+
   function trimTerm(field, value) {
     var text=String(value || "").trim().replace(/^(?:●|○|◯|标配|选配|选装)\s*/,"");
     if (field==="备胎") {
@@ -7940,7 +7986,7 @@ const CarsCore = (() => {
         if (!DIRECT_COUNTS.has(field) && field!=="备胎") { continue; }
         var column=SENSOR_COUNT_FIELDS.includes(field) ? field+"(个)" : field;
         var note=row[AUDIT].notes.get(column);
-        if (!flagged(note)) { continue; }
+        if (!flagged(note) && !note?.sensorGrades) { continue; }
         var prior=trimReading(field,saved[field],owner.source);
         if (prior && !/^[a-f0-9]{64}$/.test(archive.manifests?.[prior.tag] || "")) { prior=null; }
         var latest=trimReading(field,live[field],owner.source);
@@ -7955,7 +8001,19 @@ const CarsCore = (() => {
         candidates.get(note).readings.push(current);
       }
     });
-    candidates.forEach(({row,column,readings},note)=>reconcileTrimReading(row,column,note,readings));
+    candidates.forEach(function ({row,column,readings},note) {
+      if (note.sensorGrades && note.namedOptions) {
+        var [primary,...extras]=note.sensorGrades;
+        if (readings.some(r=>r.standard!==primary || r.optional.some(v=>!extras.includes(v)))) {
+          note.status="差异待核";
+          note.trimReadings=readings;
+          delete note.presentation;
+          delete note.namedOptions;
+        }
+        return;
+      }
+      reconcileTrimReading(row,column,note,readings);
+    });
   }
 
   function reconcileCount(row,field,fresh,snapshot) {
@@ -7975,6 +8033,13 @@ const CarsCore = (() => {
       }
     }
     if (!note || (!flagged(note) && !flagged(legacy) && !fresh.length)) { return; }
+    if (note.sensorGrades && fresh.length) {
+      var expected=note.sensorGrades.map((v,i)=>(i ? "○" : "●")+v);
+      if (fresh.length!==expected.length || !expected.every(s=>fresh.includes(s))) {
+        delete note.sensorGrades;
+        note.comparison="另有车款分项："+fresh.join(" / ");
+      }
+    }
     var facts=Array.from(new Set([...(current?.facts || []),...(legacy?.facts || [])]));
     var reports=new Map(), proof=row[TRIM_PROOF];
     for (var f of facts) {
@@ -8769,6 +8834,13 @@ const CarsCore = (() => {
     row[AUDIT].notes.forEach(function(note,column) {
       if (!flagged(note)) { return; }
       var group=records?.get(column.replace(/数量\(个\)$/,"数量")) || [];
+      if (note.sensorGrades && !note.official && !note.alternatives &&
+          group.every(item=>item.value===note.sensorGrades[0])) {
+        note.status="按配置分项";
+        note.namedOptions=true;
+        note.presentation=note.sensorGrades.map((v,i)=>(i ? "○ " : "● ")+v);
+        return;
+      }
       if (group.length && !note.official) {
         var {value,reference,exact}=group[0];
         if (group.every(item=>item.reference.value===reference.value)) {

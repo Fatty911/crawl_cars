@@ -7159,6 +7159,12 @@ test("a unique manufacturer sensor total wins after unit aliases and also drives
   assert.ok(h.flagged(h.fieldNotes(load({[k]:"4"})).get(k)));
   assert.ok(h.flagged(h.fieldNotes(load({},{"轴距(mm)":"2970"})).get(k)));
   assert.ok(!h.fieldNotes(load({}, {毫米波雷达数量:"3"})).get(k)?.resolution);
+  const graded={毫米波雷达数量:"● 3个|○ 5个"};
+  const disputed=h.fieldNotes(load({},graded)).get(k);
+  assert.ok(h.flagged(disputed));
+  assert.equal(disputed.official.value,"5");
+  assert.ok(!disputed.namedOptions);
+  assert.ok(!h.flagged(h.fieldNotes(load({毫米波雷达数量:"3"},graded)).get(k)));
 });
 
 test("equivalent enum readings respect brands, axles, option grades and distinct versions",()=>{
@@ -7257,6 +7263,53 @@ test("a recovered Autohome pair retains only a unique compatible Dongchedi sibli
   h.initializeRows([{...base,"电池能量(kWh)":"70.1"},{...source,"电池能量(kWh)":"70.1"},peer]);
   assert.equal(h.state.rows.length,2);
   assert.equal(base.车款ID_汽车之家,undefined);
+});
+
+test("graded sensor counts survive a legacy multi-value merge in either input order",()=>{
+  const {hooks:h}=catalogueApp(), key="毫米波雷达数量(个)";
+  const common={...row("仅汽车之家",2026,"测试车系 2026款 Max"),车款ID:"75527",
+    能源类型:"增程式","电动机总功率(kW)":"180"};
+  const old={...common,数据来源:"汽车之家+懂车帝",懂车帝车型ID:"253835",
+    毫米波雷达数量:"待查|3|1",超声波雷达数量:"待查|8|4",摄像头数量:"待查|5|7|11"};
+  const rated={...common,车款ID_汽车之家:"75527",
+    毫米波雷达数量:"● 1个|○ 3个",超声波雷达数量:"○ 8个|● 4个",摄像头数量:"● 5个|○ 7个"};
+  for (const rows of [[old,rated],[rated,old]]) {
+    h.initializeRows(rows);
+    assert.equal(h.state.rows.length,1);
+    const r=h.state.rows[0], notes=h.fieldNotes(r);
+    for (const [k,text] of [[key,"● 1\n○ 3"],["超声波雷达数量(个)","● 4\n○ 8"]]) {
+      assert.equal(h.formatTableCellDisplayText(k,r[k],r),text);
+      assert.equal(r[k.replace("(个)","")],undefined);
+      assert.ok(!h.flagged(notes.get(k)));
+      assert.equal(notes.get(k).facts.length,4);
+    }
+    const disputed=notes.get("摄像头数量");
+    assert.ok(h.flagged(disputed));
+    assert.ok(disputed.facts.some(f=>f.text==="○ 7个"));
+    assert.ok(disputed.facts.some(f=>f.text==="11"));
+    h.clearAllFilters();h.state.columnFilters={[key]:{operator:"range",min:"3",max:"3"}};
+    assert.equal(h.getFilteredRows().length,1);
+  }
+  assert.equal(old.毫米波雷达数量,"待查|3|1");
+  h.state.marketFeed={"汽车之家|75527|测试品牌|测试车系|2026":{trimReadings:{毫米波雷达数量:["aws-raw-20261215T010000Z","3",[]]}}};
+  h.initializeRows([old,rated]);
+  const clash=h.fieldNotes(h.state.rows[0]).get(key);
+  assert.ok(h.flagged(clash));
+  assert.equal(clash.trimReadings[0].standard,"3");
+  assert.ok(!clash.namedOptions);
+});
+
+test("graded sensor counts never promote an option or pool grades across sources",()=>{
+  const {hooks:h}=catalogueApp(), key="超声波雷达数量(个)";
+  const base=row("仅汽车之家",2026,"甲");
+  for (const value of ["汽车之家:● 4个|易车:○ 8个","● 4个|○ 8个|易车:8个",
+    "● 4个|○ 8个|易车:● 8个","● 4个|○ 8个|易车:○ 4个"]) {
+    h.initializeRows([{...base,超声波雷达数量:value}]);
+    const r=h.state.rows[0], n=h.fieldNotes(r).get(key);
+    assert.ok(h.flagged(n),value);
+    assert.ok(!n.namedOptions);
+    assert.ok(n.facts.some(f=>f.text==="○ 8个"));
+  }
 });
 
 test("the same verified Autohome trim can restore a legacy mixed-source ID without crossing variants",()=>{
