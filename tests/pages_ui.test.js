@@ -6292,10 +6292,11 @@ test("exact-year official resolution keeps all source observations and refuses w
     "轴距(mm)":"汽车之家:2900|易车:2870"};
   h.initializeRows([base]);
   const car=h.state.rows[0],note=h.fieldNotes(car).get("轴距(mm)");
-  assert.equal(String(car["轴距(mm)"]),"2900|2870");
+  assert.equal(String(car["轴距(mm)"]),"2900");
   assert.equal(note.official.exact,true);
   assert.equal(note.facts.length,2);
-  assert.equal(h.flagged(note),true);
+  assert.equal(h.flagged(note),false);
+  assert.equal(note.resolution.previous,"2900|2870");
   assert.match(note.official.comparison,/汽车之家/);
   h.initializeRows([{...base,年款:"2026",车型名称:"深蓝L06 2026款 560Max"}]);
   assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get("轴距(mm)")));
@@ -6352,7 +6353,7 @@ test("consumption compares only like cycles and separates road measurements", ()
   assert.ok(!f[k]);
 });
 
-test("manufacturer readings corroborate one supplier without silently replacing others", () => {
+test("declared consumption uses the matching manufacturer cycle and retains all original readings",()=>{
   const {hooks:h}=catalogueApp(), k="百公里耗电量(kWh/100km)";
   const fixture=JSON.parse(fs.readFileSync(path.join(__dirname,"../docs/oem-trims.json"),"utf8"));
   const doc=fixture.documents.find(doc=>doc.id==="xp:g7_2026");
@@ -6365,10 +6366,17 @@ test("manufacturer readings corroborate one supplier without silently replacing 
   const r=h.state.rows[0], note=h.fieldNotes(r).get(k);
   assert.equal(note.official.value,"CLTC:14");
   assert.match(note.official.comparison,/易车/);
-  assert.equal(note.status,"差异待核");
+  assert.equal(note.status,"采用官网值");
   assert.equal(note.facts.length,3);
-  assert.equal(r[k],"18.5|14");
-  assert.equal(h.formatTableCellDisplayText(k,r[k],r),"18.5 · 懂车帝、汽车之家\n14 · 易车");
+  assert.equal(note.resolution.previous,"18.5|14");
+  assert.equal(r[k],"CLTC:14");
+  assert.equal(h.formatTableCellDisplayText(k,r[k],r),"CLTC:14");
+  h.initializeRows([{...base,[k]:"CLTC:18.5|CLTC:14|WLTC:16.5", "实测平均电耗(kWh/100km)":"20"}]);
+  assert.equal(h.state.rows[0][k],"CLTC:14|WLTC:16.5");
+  assert.equal(h.state.rows[0]["实测平均电耗(kWh/100km)"],"20");
+  h.initializeRows([{...base,[k]:"WLTC:18.5|WLTC:17.5"}]);
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(k)));
+  assert.doesNotMatch(h.state.rows[0][k],/CLTC/);
   for (const delta of [{官方指导价:"20.68万"},{品牌:"测试品牌"},{能源类型:"纯电动"},{车型名称:base.车型名称+" 特别版"}]) {
     h.initializeRows([{...base,...delta}]);
     assert.equal(h.fieldNotes(h.state.rows[0]).get(k).official,undefined);
@@ -6568,7 +6576,8 @@ test("HIMA documents require the official URL, energy, price, geometry and a uni
     return h.fieldNotes(h.state.rows[0]).get("整备质量(kg)")?.official;
   }
   assert.equal(read(doc,r).value,"1960");
-  assert.equal(h.state.rows[0]["整备质量(kg)"],"1965|1960");
+  assert.equal(h.state.rows[0]["整备质量(kg)"],"1960");
+  assert.equal(h.fieldNotes(h.state.rows[0]).get("整备质量(kg)").facts.length,2);
   assert.ok(!read(doc,{...r,"整备质量(kg)":"1965"}));
   for(const patch of [{品牌:"别家"},{能源类型:"增程式"},{"轴距(mm)":"2850"},{官方指导价:"17.88万"},{车型名称:r.车型名称+"四驱"}])assert.ok(!read(doc,{...r,...patch}));
   for(const patch of [{url:doc.url+"extra"},{id:"hima:shangjie:h6"},{year:"2026"},{trims:doc.trims.concat(doc.trims)}])assert.ok(!read({...doc,...patch},r));
@@ -7118,8 +7127,101 @@ test("warning members are selectable without conflating automatic braking or inv
   assert.equal(car.主动安全预警系统,"前方碰撞预警|DOW开门预警|前方交通穿行制动");
 });
 
-test("Kia catalogue attaches only to a flagged field and never adds a manufacturer badge or silently replaces data",()=>{
-  const {hooks:h,elements}=catalogueApp();
+test("a unique manufacturer sensor total wins after unit aliases and also drives numeric filtering",()=>{
+  const {hooks:h}=catalogueApp(), k="毫米波雷达数量(个)";
+  const spec={...row("仅汽车之家",2026,"2026款 纯电版 600km Max版"),品牌:"马自达",车系:"马自达EZ-60",
+    能源类型:"纯电动",官方指导价:"16.09万","长(mm)":"4850","轴距(mm)":"2902",
+    毫米波雷达数量:"懂车帝:3|汽车之家:4",摄像头数量:"懂车帝:6|汽车之家:7"};
+  const values={"长(mm)":"4850","轴距(mm)":"2902",毫米波雷达数量:"5",车外摄像头数量:"6"};
+  function load(patch={},rowPatch={}) {
+    const doc={id:"mazda:ez-60",url:"https://www.changan-mazda.com.cn/compare/?name=MAZDA+EZ-60",
+      title:"MAZDA EZ-60",series:"马自达EZ-60",checked:Math.floor(Date.now()/1000),sha256:"c".repeat(64),
+      trims:[{price:"16.09",name:"纯电600Max",fuel:"纯电",values:{...values,...patch}}]};
+    h.state.trimFeeds=[{version:1,documents:[doc]}];
+    h.initializeRows([{...spec,...rowPatch}]);
+    return h.state.rows[0];
+  }
+  const r=load(), n=h.fieldNotes(r).get(k);
+  assert.equal(r[k],"5");
+  assert.equal(h.formatTableCellDisplayText(k,r[k],r),"5");
+  assert.equal(n.official.value,"5");
+  assert.equal(n.facts.length,2);
+  assert.ok(!h.flagged(n));
+  assert.ok(h.flagged(h.fieldNotes(r).get("摄像头数量")),"exterior is not a total");
+  h.clearAllFilters();
+  for (const value of ["3","4","5"]) {
+    h.state.columnFilters={[k]:{operator:"range",min:value,max:value}};
+    assert.equal(h.getFilteredRows().length,value==="5"?1:0);
+  }
+  for (const raw of ["○5","5|3","3.5","5万元","5+2","500"]) {
+    assert.ok(h.flagged(h.fieldNotes(load({毫米波雷达数量:raw})).get(k)),raw);
+  }
+  assert.ok(h.flagged(h.fieldNotes(load({[k]:"4"})).get(k)));
+  assert.ok(h.flagged(h.fieldNotes(load({},{"轴距(mm)":"2970"})).get(k)));
+  assert.ok(!h.fieldNotes(load({}, {毫米波雷达数量:"3"})).get(k)?.resolution);
+});
+
+test("equivalent enum readings respect brands, axles, option grades and distinct versions",()=>{
+  const {hooks:h}=catalogueApp();
+  function compare(brand,key,left,right) {
+    const rowData={...row("懂车帝+汽车之家",2026,"两源"),品牌:brand,[key]:"懂车帝:"+left+"|汽车之家:"+right};
+    h.initializeRows([rowData]);
+    const r=h.state.rows[0];
+    return [r[key],h.fieldNotes(r).get(key)];
+  }
+  for (const [brand,key,a,b,expected] of [
+    ["乐道","辅助驾驶系统","OSD","ONVO Smart Driving","ONVO Smart Driving"],
+    ["奇瑞","车载智能系统","Lion","雄狮智云","Lion 雄狮智云"],
+    ["甲","电机类型","前交流/异步 后永磁/同步","前感应/异步 后永磁/同步","前交流异步 后永磁同步"],
+    ["甲","电池类型","磷酸铁锂+三元锂","三元锂电池+磷酸铁锂电池","三元锂电池+磷酸铁锂电池"],
+    ["甲","变速箱类型","手动变速箱(MT)","5挡手动","5挡手动变速箱(MT)"]
+  ]) {
+    const [value,note]=compare(brand,key,a,b);
+    assert.equal(value,expected);assert.ok(!h.flagged(note));
+    assert.equal(note.facts.length,2);
+  }
+  for (const [key,a,b] of [
+    ["车载智能系统","Lion","雄狮智云"],["辅助驾驶系统","DiPilot 100","DiPilot 300"],
+    ["车载智能芯片","高通骁龙8295","高通骁龙8295P"],["电池类型","三元锂电池","磷酸铁锂电池"],
+    ["电机类型","前交流/异步 后永磁/同步","前永磁/同步 后交流/异步"],
+    ["变速箱类型","5挡手动","6挡手动"]
+  ]) {
+    const [,note]=compare("其他品牌",key,a,b);
+    assert.ok(h.flagged(note),key+" "+a+" "+b);
+  }
+  const [,optional]=compare("乐道","辅助驾驶系统","OSD","○ ONVO Smart Driving");
+  assert.ok(!optional?.resolution);
+});
+
+test("canonical sensor columns retain the provider before deciding if a discrepancy needs review",()=>{
+  const {hooks:h}=catalogueApp();
+  h.initializeRows([{...row("仅懂车帝",2026,"甲"),超声波雷达数量:"12|8"}]);
+  const n=h.fieldNotes(h.state.rows[0]).get("超声波雷达数量(个)");
+  assert.ok(h.flagged(n));
+  assert.deepEqual(Array.from(n.facts,f=>f.source),["懂车帝","懂车帝"]);
+  assert.equal(n.official,undefined);
+});
+
+test("the order of unit-bearing sensor alternatives does not erase the unresolved grades",()=>{
+  const {hooks:h}=catalogueApp(), k="超声波雷达数量(个)";
+  h.initializeRows([{...row("仅懂车帝",2026,"甲"),超声波雷达数量:"8个 / 12个"}]);
+  const n=h.fieldNotes(h.state.rows[0]).get(k);
+  assert.ok(h.flagged(n));
+  assert.deepEqual(Array.from(n.facts,f=>f.text),["8","12"]);
+});
+
+test("screen size and panel type are complementary while different panel types remain disputed",()=>{
+  const {hooks:h}=catalogueApp(), field="中控彩色屏幕";
+  h.initializeRows([{...row("懂车帝+汽车之家",2026,"甲"),[field]:"懂车帝:大屏|汽车之家:触控式液晶屏|触控液晶屏"}]);
+  const car=h.state.rows[0];
+  assert.ok(!h.flagged(h.fieldNotes(car).get(field)));
+  assert.match(car[field],/大屏/);assert.match(car[field],/触控液晶屏/);
+  h.initializeRows([{...row("懂车帝+汽车之家",2026,"甲"),[field]:"懂车帝:触控OLED屏|汽车之家:触控液晶屏"}]);
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(field)));
+});
+
+test("Kia catalogue resolves a disputed number and exposes the source comparison without adding fields",async()=>{
+  const {hooks:h,elements,downloads}=catalogueApp();
   const field="最大扭矩(N·m)";
   const car={...row("仅易车",2027,"起亚K3 2027款 1.5L CVT舒适版"),品牌:"起亚",车系:"起亚K3",
     官方指导价:"9.73万","轴距(mm)":"2700","宽(mm)":"1780",能源类型:"汽油",[field]:"懂车帝:144|汽车之家:143.9"};
@@ -7133,7 +7235,21 @@ test("Kia catalogue attaches only to a flagged field and never adds a manufactur
   const sku=h.state.rows[0],n=h.fieldNotes(sku).get(field);
   assert.equal(n.official.url,doc.url);
   assert.match(n.official.comparison,/汽车之家/);
-  assert.equal(sku[field],"144|143.9");
+  assert.equal(sku[field],"143.9");
+  assert.equal(n.resolution.previous,"144|143.9");
+  assert.ok(!h.flagged(n));
+  assert.equal(h.formatTableCellDisplayText(field,sku[field],sku),"143.9");
+  assert.deepEqual(Array.from(h.numericObservations(field,sku[field])),[143.9]);
+  const details=h.skuDetails(sku,"K3");details.open=true;details.dispatch("toggle");
+  const summary=descendants(details).map(node=>node.textContent).join(" ");
+  assert.match(summary,/官网：143\.9/);
+  assert.match(summary,/懂车帝：144/);
+  assert.match(summary,/汽车之家：143\.9/);
+  assert.doesNotMatch(summary,/待核/);
+  h.exportCurrentJson(); h.exportCurrentCsv();
+  assert.equal(JSON.parse(await downloads[0].text())[0][field],"143.9");
+  assert.doesNotMatch(await downloads[1].text(),/144\|143\.9/);
+  assert.equal(car[field],"懂车帝:144|汽车之家:143.9");
   assert.equal(sku["长(mm)"],undefined);
   assert.doesNotMatch(h.state.auditStats,/厂家依据|厂家配置匹配/);
   assert.ok(!descendants(elements.get("tableBody")).some(e=>e.className==="fact-confirmed"));

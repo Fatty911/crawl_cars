@@ -7,6 +7,28 @@ import pytest
 from deploy.oem import trim_tables as tables
 
 
+def test_declared_counts_and_text_are_typed_without_combining_scopes():
+    for label, text, field, value in [
+        ("车内摄像头总数（颗）", "2颗", "车内摄像头数量", "2"),
+        ("毫米波雷达数量", "●3个毫米波雷达", "毫米波雷达数量", "3"),
+        ("扬声器数量", "12只", "扬声器数量", "12"),
+        ("激光雷达数量", "0个", "激光雷达数量", "0"),
+        ("电机类型", "永磁同步电机", "电机类型", "永磁同步"),
+        ("动力电池类型", "磷酸铁锂", "电池类型", "磷酸铁锂电池"),
+        ("车机芯片", "高通骁龙 8295P", "车载智能芯片", "高通骁龙8295P"),
+        ("电动机总功率 (kW)", "138.5", "电动机总功率(kW)", "138.5"),
+        ("最大扭矩(N*m/rpm)", "143.9/4500", "最大扭矩(N·m)", "143.9"),
+    ]:
+        assert tables.extract(label, text) == {field: value}
+    for label, text in [("车内摄像头", "●"), ("车外摄像头", "○5个"),
+                        ("摄像头", "前视1个+环视4个"), ("摄像头", "800万像素"),
+                        ("激光雷达", "192线"), ("电机类型", "○永磁同步"),
+                        ("车机芯片", "8295/8295P"), ("扬声器", "8/12"),
+                        ("电动机总功率(kW)", "150+120"), ("发动机最大功率(Ps/rpm)", "200")]:
+        assert not tables.extract(label, text)
+    assert "车内摄像头数量" not in tables.catalogue_fields([("车内摄像头", "2"), ("车内摄像头", "3")])
+
+
 def test_mazda_decodes_only_static_tables_and_binds_versions_to_their_column():
     sheet = ('let m={纯电:{carVersions:[{name:"纯电600 Pro",price:"¥145,900起"},'
              '{name:"纯电600 Max",price:"160,900起"}],sections:[{items:['

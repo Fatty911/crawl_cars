@@ -72,18 +72,39 @@ def extract(label, value):
         if 0 < float(value) < 200:
             cycle = consumption[1]
             return {"百公里耗电量(kWh/100km)": (cycle.upper() + ":" if cycle else "") + value}
-    count = re.fullmatch(r"(毫米波雷达|超声波雷达|激光雷达|扬声器|车外摄像头|车内摄像头|摄像头)(?:数量)?(?:\(个\))?", name)
+    # Explicit labels only: a trim price, chip suffix or the number of lines
+    # in a lidar is not a count of installed devices.
+    simple = text.removeprefix("●")
+    if name in {"电池类型", "动力电池类型"} and re.fullmatch(
+            r"(?:三元锂|磷酸铁锂|磷酸锰铁锂|钠离子|钴酸锂)(?:电池)?", simple):
+        return {"电池类型": simple.removesuffix("电池") + "电池"}
+    if name in {"电机类型", "驱动电机类型"} and re.fullmatch(
+            r"(?:交流异步|感应异步|永磁同步)(?:电机|电动机)?", simple):
+        return {"电机类型": re.sub(r"电动?机$", "", simple)}
+    if name == "供油方式" and simple in {"直喷", "缸内直喷", "多点电喷", "混合喷射"}:
+        return {name: simple}
+    if name in {"车载智能芯片", "座舱芯片", "智能座舱芯片", "车机芯片"}:
+        if re.fullmatch(r"(?:高通骁龙|MTK?|NVIDIA)[A-Za-z0-9-]{3,20}", simple):
+            return {"车载智能芯片": simple}
+    if name in {"前悬架类型", "后悬架类型", "前悬挂形式", "后悬挂形式"}:
+        if re.fullmatch(r"[\u4e00-\u9fffA-Za-z-]{2,20}悬[挂架]", simple):
+            return {name[0] + "悬挂形式": simple}
+    count = re.fullmatch(r"(毫米波雷达|超声波雷达|激光雷达|扬声器|车外摄像头|车内摄像头|摄像头)(?:数量|总数)?(?:\([个颗只]\))?", name)
     if name == "毫米波雷达":
         # The distributed set is included in, not in addition to, the stated total.
         radar = re.fullmatch(r"●?([1-9]\d?)个(?:(?:4D)?毫米波雷达(?:\(含\d套分布式毫米波雷达\))?|\(4D毫米波雷达\))", text)
         if radar:
             return {"毫米波雷达数量": radar[1]}
-    if count and re.fullmatch(r"●?\d{1,2}(?:个|颗|只|扬声器)?", text):
-        amount = re.search(r"\d+", text)[0]
-        if 0 < int(amount) < 80:
+    if count and re.fullmatch(r"\d{1,2}(?:个|颗|只|个?" + count[1] + r")?", simple):
+        amount = re.search(r"\d+", simple)[0]
+        if int(amount) < 80:
             return {count[1] + "数量": amount}
     for pattern, field, limit in (
-        (r"发动机最大扭矩\(N[·.・]m(?:/rpm)?\)", "最大扭矩(N·m)", 2000),
+        (r"(?:发动机)?最大扭矩\(N[·.*・]m(?:/rpm|/r/min)?\)", "最大扭矩(N·m)", 2000),
+        (r"最大功率\(kW/(?:rpm|r/min)\)", "最大功率(kW)", 1500),
+        (r"最大功率\(Ps/(?:rpm|r/min)\)", "最大马力(Ps)", 2000),
+        (r"电动机总功率\(kW\)", "电动机总功率(kW)", 2000),
+        (r"电动机总扭矩\(N[·.*・]m\)", "电动机总扭矩(N·m)", 4000),
         (r"发动机最大功率\(kW(?:/rpm)?\)", "最大功率(kW)", 1500),
         (r"发动机最大马力\(Ps(?:/rpm)?\)", "最大马力(Ps)", 2000),
     ):
