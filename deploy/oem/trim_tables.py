@@ -5,6 +5,7 @@ from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
+from urllib.parse import quote_plus
 import re
 import time
 import unicodedata
@@ -684,6 +685,165 @@ def kia_table(slug, page, versions, catalogue):
                            hashlib.sha256(page + versions + catalogue).hexdigest(), trims)
 
 
+# Public comparison sheet. Only follow the two same-origin module filenames;
+# the web bundle is untrusted data and is never evaluated.
+MAZDA = "https://www.changan-mazda.com.cn"
+MAZDA_COMPARE = MAZDA + "/compare/?name="
+CHANGAN = "https://www.changan.com.cn/cars/"
+CHANGAN_MODELS = {
+    "cs85": ("长安CS85 COUPE", "CS85COUPE", "index.html"),
+    "cs55plusblue": ("长安CS55PLUS", "CS55PLUS蓝鲸版", "index.html"),
+    "cs55plus_2021": ("长安CS55PLUS", "第二代CS55PLUS", "index.html"),
+    "raeton_ccblue": ("锐程CC", "新锐程CC蓝鲸版", ""),
+}
+
+
+def mazda_sheet(fetch):
+    html = BeautifulSoup(fetch(MAZDA_COMPARE + "MAZDA+EZ-6").decode("utf8"), "html.parser")
+    scripts = [s["src"] for s in html.select('script[type="module"][src]')
+               if re.fullmatch(r"/_nuxt/[A-Za-z0-9_-]{4,48}\.js", s["src"])]
+    require(len(scripts) == 1)
+    entry = fetch(MAZDA + scripts[0]).decode("utf8")
+    chunks = re.findall(r'path:"/compare",component:[^;{}]{0,120}?import\("\./([A-Za-z0-9_-]{4,48}\.js)"\)', entry)
+    require(len(chunks) == 1)
+    return fetch(MAZDA + "/_nuxt/" + chunks[0])
+
+
+def mazda_literal(code, offset):
+    """Decode just the comparison object, with a finite key vocabulary and no expressions."""
+    tokens = []
+    depth = 0
+    decoder = json.JSONDecoder()
+    while offset < len(code):
+        char = code[offset]
+        if char == '"':
+            value, offset = decoder.raw_decode(code, offset)
+            tokens.append(json.dumps(value, ensure_ascii=False))
+            continue
+        if char == chr(96):
+            stop = code.index(chr(96), offset + 1)
+            value = code[offset + 1:stop]
+            require("$" not in value and "\\" not in value)
+            tokens.append(json.dumps(value, ensure_ascii=False))
+            offset = stop + 1
+            continue
+        if char in "{[":
+            depth += 1
+            require(depth <= 16)
+        elif char in "]}":
+            depth -= 1
+        elif char not in ":, \r\n\t":
+            key = re.match(r"(?:纯电|增程|燃油|carVersions|sections|items|id|title|subTitle|name|price|label|key|values):",
+                           code[offset:offset + 20])
+            require(key)
+            tokens.append('"' + key[0][:-1] + '":')
+            offset += len(key[0])
+            continue
+        tokens.append(char)
+        offset += 1
+        if depth == 0:
+            def unique(pairs):
+                obj = dict(pairs)
+                require(len(obj) == len(pairs))
+                return obj
+            return json.loads("".join(tokens), object_pairs_hook=unique)
+    raise ValueError("incomplete comparison table")
+
+
+def mazda_models(raw):
+    code = raw.decode("utf8")
+    found = re.findall(r'"(MAZDA (?:[A-Z]{2}-\d{1,3}|3 昂克赛拉))":([A-Za-z_$][\w$]{0,30})(?=[,}])', code)
+    require(0 < len(found) <= 18 and len(dict(found)) == len(found) == len({v for _, v in found}))
+    return dict(found)
+
+
+def trim_specs(trim, entries):
+    trim["values"] = catalogue_fields(entries)
+    require(all(trim["values"].get(k) for k in ("长(mm)", "宽(mm)", "轴距(mm)")))
+    for field, cell in entries:
+        option = re.fullmatch(r"\d{2}英寸[^+]{1,20}轮毂\+" + TYRE + r"[^,、/]{0,20}轮胎", field)
+        if option and plain(cell) in {"●", "○"}:
+            for axle in ("前轮胎规格", "后轮胎规格"):
+                by_size = trim.setdefault("tyres", {}).setdefault(axle, {})
+                size = option[1] + option[2]
+                if cell == "●" or size not in by_size:
+                    by_size[size] = plain(cell)
+        if field not in {"轮胎规格", "轮圈及轮胎"}:
+            continue
+        size = re.fullmatch(TYRE, plain(cell).upper())
+        if size:
+            both = {name: {size[1] + size[2]: "●"} for name in ("前轮胎规格", "后轮胎规格")}
+            require(trim.get("tyres", both) == both)
+            trim["tyres"] = both
+    return trim
+
+
+def mazda_table(title, variable, raw):
+    code = raw.decode("utf8")
+    matches = list(re.finditer(r"(?<![\w$])" + re.escape(variable) + r"=(?=\{(?:纯电|增程|燃油):\{carVersions:)", code))
+    require(len(matches) == 1)
+    sheets = mazda_literal(code, matches[0].end())
+    trims = []
+    for fuel, sheet in sheets.items():
+        columns = sheet["carVersions"]
+        require(fuel in ("燃油", "纯电", "增程") and 0 < len(columns) <= 36)
+        items = [item for section in sheet["sections"] for item in section["items"]]
+        for item in items:
+            require(isinstance(item["values"], list) and len(item["values"]) == len(columns))
+        for idx, version in enumerate(columns):
+            name = compact(version["name"])
+            amount = compact(version["price"]).removeprefix("¥").removesuffix("起")
+            if "/" in amount or "MT/AT" in name:
+                continue  # a combined MT/AT price is not one trim
+            require(name and len(name) <= 96 and (fuel == "燃油" or name.startswith(fuel)))
+            entries = [(plain(item["label"]), item["values"][idx]) for item in items]
+            trims.append(trim_specs(dict(name=name, price=price(amount), fuel=fuel), entries))
+    series = title.replace("MAZDA ", "马自达")
+    if title == "MAZDA CX-50":
+        series += "行也"
+    url = MAZDA_COMPARE + quote_plus(title)
+    return catalogue_table(series, title, url, hashlib.sha256(raw).hexdigest(), trims)
+
+
+def changan_table(slug, raw):
+    series, marker, suffix = CHANGAN_MODELS[slug]
+    doc = BeautifulSoup(raw.decode("utf8"), "html.parser")
+    require(doc.title and compact(doc.title.get_text()).split("-")[0].upper() == marker)
+    headers = doc.select("table.pzb_title")
+    require(len(headers) == 1)
+    lines = headers[0].select("tr")
+    require(len(lines) in (2, 3))
+
+    def expand(line):
+        cells = line.select("td,th")
+        require(cells)
+        values = []
+        for cell in cells:
+            n = int(cell.get("colspan", 1))
+            require(1 <= n <= 36)
+            values.extend([compact(cell.get_text())] * n)
+        return values
+
+    prices = expand(lines[-1])
+    names = expand(lines[0])
+    require(prices[:2] == ["官方指导价"] * 2 and names[0] in ("车型", "车型名称"))
+    names = names[2:]
+    require(0 < len(names) == len(prices) - 2 <= 36)
+    if len(lines) == 3:
+        variants = expand(lines[1])
+        require(len(names) == len(variants))
+        names = [power + trim for power, trim in zip(names, variants)]
+    entries = [[] for _ in names]
+    for tr in doc.select("table.pzb-top:not(.pzb_title) tr"):
+        cells = expand(tr)
+        if len(cells) != len(names) + 2 or cells[0] != cells[1]:
+            continue  # grouped rows are not unambiguously aligned
+        for idx, item in enumerate(cells[2:]):
+            entries[idx].append((cells[0], item))
+    trims = [trim_specs(dict(name=name, price=price(prices[i+2])), entries[i]) for i, name in enumerate(names)]
+    return catalogue_table(series, marker, CHANGAN + slug + "/" + suffix, hashlib.sha256(raw).hexdigest(), trims)
+
+
 def refresh(previous=None, fetch=download, render=None, versions=None):
     now = int(time.time())
     previous = previous or {}
@@ -781,6 +941,19 @@ def refresh(previous=None, fetch=download, render=None, versions=None):
                 add(key, read_kia)
             elif slug.startswith(("arrizo", "tiggo")):
                 add(key, lambda: chery_table(slug, fetch(CHERY + slug + "/carconfig/")))
+
+    sheet = collect("mazda:compare", lambda: mazda_sheet(fetch))
+    if sheet:
+        models = collect("mazda:models", lambda: mazda_models(sheet))
+        for title, binding in (models or {}).items():
+            slug = title.split()[1].lower()
+            add("mazda:" + slug, lambda: mazda_table(title, binding, sheet))
+
+    deadline = time.monotonic() + 32
+    for slug, (_, _, suffix) in CHANGAN_MODELS.items():
+        if time.monotonic() >= deadline or "changan" in paused:
+            break
+        add("changan:" + slug, lambda: changan_table(slug, fetch(CHANGAN + slug + "/" + suffix)))
 
     # Retain a known good parse only for a temporary failure. Never renew its date.
     for doc in previous.get("documents", []):

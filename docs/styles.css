@@ -265,7 +265,7 @@ button {
 .summary-strip {
   display: grid;
   grid-column: 1 / -1;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   margin-bottom: 6px;
   overflow: hidden;
   border: 1px solid var(--border);
@@ -469,7 +469,8 @@ td.col-multiline-cell {
   border-inline-start: 3px solid #138375;
   padding-inline-start: 4px;
 }
-#tableBody td.availability-hint { border-inline-start: 2px solid #bc7917; }
+#tableBody .equipment-status { display: inline-block; font-size: 11px; line-height: 1.4; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+#tableBody .equipment-status.optional { color: #737b87; }
 #tableBody td.cell-selected {
   background-color: #d6f3ef;
   box-shadow: inset 0 0 0 1px #36998d;
@@ -932,11 +933,12 @@ td.col-multiline-cell {
   }
 
   .topbar {
-    padding: 14px;
+    padding: 8px 10px;
+    gap: 6px;
   }
 
   .brand-block h1 {
-    font-size: 26px;
+    font-size: 24px;
   }
 
   .brand-block p {
@@ -945,9 +947,15 @@ td.col-multiline-cell {
   }
 
   .toolbar {
-    align-items: stretch;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0,1fr));
+    gap: 5px;
   }
+  .toolbar .segmented { grid-column: 1 / -1; }
+  .toolbar .search-control { grid-column: span 3; min-width: 0; white-space: nowrap; }
+  .toolbar .search-control input { min-width: 0; }
+  .toolbar .text-button { grid-column: span 2; min-width: 0; padding: 4px 2px; }
+  .toolbar .icon-button { height: auto; }
 
   .toolbar .icon-button {
     width: 100%;
@@ -1185,7 +1193,8 @@ td.col-multiline-cell {
     padding-bottom: 0;
   }
 
-  .center-hero { order: 1; }
+  .center-hero { order: 4; }
+  .card-toolbar { order: 4; }
   .selected-tags-bar .apply-refresh-btn { flex: none; width: auto; }
   .selected-tags {
     order: 2;
@@ -1422,14 +1431,14 @@ td.col-multiline-cell {
 .condition-minor-group > h4 { color: #526875; font-size: 13px; margin: 0 0 6px; }
 /* Desktop core filters: content-height columns instead of stretched cards. */
 @media (min-width: 721px) {
-  #centerConditionList { display: block; column-width: 280px; column-gap: 12px; }
+  #centerConditionList { display: block; column-width: 265px; column-gap: 10px; font-size: 12px; }
   #centerConditionList > .condition-major-group {
     display: inline-block;
     vertical-align: top;
     break-inside: avoid;
     width: 100%;
-    margin: 0 0 8px;
-    padding: 8px 0;
+    margin: 0 0 3px;
+    padding: 4px 0;
     border: 0;
     border-bottom: 1px solid var(--border);
     border-radius: 0;
@@ -1438,15 +1447,15 @@ td.col-multiline-cell {
   }
   #centerConditionList > .condition-major-group:last-child { border-bottom: 0; padding-bottom: 0; }
   #centerConditionList > .condition-major-group > h3 {
-    margin: 0 0 6px;
-    font-size: 13px;
-    line-height: 20px;
+    margin: 0 0 3px;
+    font-size: 12px;
+    line-height: 17px;
   }
   #centerConditionList .condition-minor-group { min-width: 0; padding: 0; margin-bottom: 6px; border: 0; }
   #centerConditionList .condition-minor-group > h4 { margin: 0 0 4px; font-size: 12px; }
-  #centerConditionList .center-condition-item { max-width: 100%; flex-wrap: wrap; margin: 0 6px 4px 0; gap: 5px; }
-  #centerConditionList .center-condition-item > label { min-height: 32px; padding: 5px 8px; }
-  #centerConditionList .center-range-inputs input { width: 64px; min-height: 30px; padding: 4px 6px; }
+  #centerConditionList .center-condition-item { max-width: 100%; flex-wrap: wrap; margin: 0 4px 3px 0; gap: 3px; }
+  #centerConditionList .center-condition-item > label { min-height: 26px; padding: 3px 6px; font-size: 12px; }
+  #centerConditionList .center-range-inputs input { width: 61px; min-height: 26px; padding: 3px 4px; font-size: 12px; }
 }
 .column-list { display: block; }
 .column-major-group { border-bottom: 1px solid #e1e9ed; padding-bottom: 10px; }
@@ -1544,3 +1553,49 @@ th[data-parent] .col-header-text { border-inline-start: 2px solid #aad4d6; paddi
 .fact-evidence { text-align: left; font-size: 12px; padding: 5px 0; border-top: 1px solid var(--border); }
 .fact-evidence a { margin-inline-start: 6px; }
 .sku-details[open] { max-height: 340px; overflow: auto; }
+
+/* Results sit at the transition from conditions to cards. */
+#centerHero {
+  display: flex; align-items: center; flex-direction: row; flex-wrap: wrap;
+  padding: 7px 10px; margin: 0 0 5px; gap: 4px 14px;
+}
+#centerHero .eyebrow { font-size: 11px; }
+#centerHero h2 { display: inline; font-size: 14px; margin-left: 6px; }
+#centerHero p { font-size: 12px; line-height: 1.4; margin: 2px 0 0; }
+#centerHero .center-count {
+  display: flex; gap: 14px; font-size: 12px; align-items: baseline;
+  color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+#centerHero strong { display: inline; font-size: 18px; line-height: 1.25; }
+.mode-table .result-intro { display: none; }
+#cardToolbar { display: flex; align-items: center; gap: 6px; font-size: 12px; margin: 0 0 6px; }
+#cardToolbar[hidden] { display: none; }
+#cardSortSelect { max-width: 75%; font: inherit; min-height: 28px; }
+.center-section-header h3, #saleScopeSection h3 { font-size: 13px; }
+#saleScopeSection .scope-note { margin-top: 4px; }
+@media (min-width: 721px) {
+  .center-filters { gap: 4px; }
+  .center-filters > section { padding: 6px 9px; margin-bottom: 3px; }
+  .center-section-header, .selected-tags-bar { margin-bottom: 5px; }
+  .center-section-header button, #saleScopeSection button { padding: 4px 8px; min-height: 27px; font-size: 12px; }
+  .selected-tags { gap: 4px; }
+  .selected-tags span { padding: 3px 6px; font-size: 11px; }
+}
+@media (max-width: 720px) {
+  .summary-strip div { flex-basis: 33.33%; padding: 4px; }
+  .summary-strip .summary-label { font-size: 12px; }
+  .summary-strip strong { font-size: 16px; }
+  .selected-tags-bar { order: 3; margin-bottom: 5px; }
+  .center-section-header { padding: 7px 9px 0; }
+  .center-section-header button { width: auto; min-height: 44px; padding: 5px 8px; font-size: 12px; }
+  .center-section-actions { flex-wrap: nowrap; }
+  .major-category-button { font-size: 13px; padding: 6px 3px; min-height: 44px; }
+  #centerConditionList .mobile-category-panel h3 { font-size: 15px; }
+  #saleScopeSection { padding: 8px; }
+  #saleScopeSection h3 { padding: 0; margin-bottom: 6px; }
+  #saleScopeSection button { font-size: 12px; }
+  #centerConditionList .mobile-option-grid { gap: 6px; }
+  #centerConditionList .mobile-option-grid label { font-size: 13px; }
+  #centerConditionList .mobile-option-grid [data-condition-type="range"] { padding: 6px; }
+  #centerHero .center-count { justify-content: space-between; width: 100%; }
+}
