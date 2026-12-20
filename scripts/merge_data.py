@@ -6826,6 +6826,11 @@ def normalize_attribute_keys(rows):
             if has_positive_value(raw_value):
                 existing = row.get(prefix)
                 status = str(raw_value).strip()
+                if (re.fullmatch(r"(?:车内|车外)?摄像头数量(?:\(个\))?|(?:毫米波|超声波|激光)雷达数量(?:\(个\))?", prefix)
+                        and re.fullmatch(r"\d{1,2}(?:个|颗)?", suffix)
+                        and not re.fullmatch(r"(?:●|标配|标准配置|支持|√|✓|○|◯|选装|选配)(?:\s*(?:暂无价格|[\d,.]+元))?", status)):
+                    # Numeric subheaders are choices. Only an explicit grade selects one.
+                    continue
                 if status in {"—", "－", "×", "暂无", "待查", "未知", "未公布", "未提供"}:
                     continue
                 if (prefix in {"电池温度管理", "电池温度管理系统", "辅助驾驶等级", "辅助驾驶级别", "驾驶辅助级别"}

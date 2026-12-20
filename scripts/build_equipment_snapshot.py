@@ -93,14 +93,24 @@ def selected_readings(bundles, selected):
             raise ValueError("duplicate batch")
         update(data, bundle, tag)
         digests[tag] = hashlib.sha256((bundle / "aws-raw-manifest.json").read_bytes()).hexdigest()
-    records, used = {}, set()
+    records, used, unselected = {}, set(), {}
     for key, fields in sorted(selected.items()):
         readings = data.get(key, {}).get("trimReadings", {})
+        missing = data.get(key, {}).get("unselected")
+        if missing:
+            tag, title, price, choices = missing
+            matched = {k: v for k, v in choices.items() if k in fields and k not in readings}
+            if matched:
+                unselected[key] = [tag, title, price, matched]
+                used.add(tag)
         for field in sorted(fields):
             if field in readings:
                 records.setdefault(key, {})[field] = readings[field]
                 used.add(readings[field][0])
-    return {"manifests": {tag: digests[tag] for tag in sorted(used)}, "records": records}
+    output = {"manifests": {tag: digests[tag] for tag in sorted(used)}, "records": records}
+    if unselected:
+        output["unselected"] = unselected
+    return output
 
 
 def build(bundles, entity=None, observed=None):
@@ -142,7 +152,7 @@ if __name__ == "__main__":
     if args.reading_fields:
         selected = json.loads(args.reading_fields.read_bytes())
         readings = selected_readings(args.root.glob("aws-raw-*"), selected)
-        if not readings["records"]:
+        if not readings["records"] and not readings.get("unselected"):
             raise ValueError("no verified readings for selected fields")
         args.output.write_text(json.dumps(readings, ensure_ascii=False, sort_keys=True), encoding="utf-8")
         raise SystemExit(0)
