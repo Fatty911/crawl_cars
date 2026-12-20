@@ -87,6 +87,31 @@ def test_equal_msrp_encodings_bind_one_observation_but_distinct_prices_do_not(tm
         update(history, tmp_path / tag, tag)
 
 
+def test_range_cycle_proof_requires_explicit_units_distinct_cycles_and_one_trim(tmp_path):
+    from scripts.market_updates import declared_range_cycles, update
+
+    raw = {"CLTC纯电续航里程_km_": "302.00", "WLTC纯电续航(km)": "210km", "纯电续航(km)": "302|210",
+           "CLTC综合续航(km)": "1339", "实测纯电续航(km)": "192"}
+    assert declared_range_cycles(raw) == {"CLTC": "302", "WLTC": "210"}
+    for delta in [{"CLTC纯电续航[km]": "301"}, {"WLTC纯电续航(km)": "210|211"},
+                  {"WLTC纯电续航(km)": "302"}, {"CLTC纯电续航里程_km_": "999.0"},
+                  {"WLTC纯电续航(km)": "待查"}]:
+        assert not declared_range_cycles({**raw, **delta})
+    tag = "aws-raw-20261215T103247Z"
+    row = {**raw, "品牌": "甲", "车系": "系列乙", "年款": "2025", "车系ID": "8800", "车款ID": "71101",
+           "车型名称": "系列乙 2025款 增程 智享版", "厂商指导价_元_": "20.00万", "能源类型": "增程式"}
+    source = tmp_path / "data.json"
+    source.write_text(json.dumps([row, {**row, "车款ID": "71102", "官方指导价": "22万"}]), "utf8")
+    pack(tmp_path / tag, tag, "a"*40, {"autohome": source})
+    result = update({}, tmp_path / tag, tag)
+    entry = result["汽车之家|71101|甲|系列乙|2025"]
+    assert entry["rangeCycles"] == [entry["trimIdentity"], "增程式", {"CLTC": "302", "WLTC": "210"}]
+    assert "rangeCycles" not in result.get("汽车之家|71102|甲|系列乙|2025", {})
+    entry["rangeCycles"][2]["CLTC"] = "300"
+    with pytest.raises(ValueError, match="inconsistent range cycles"):
+        update(result, tmp_path / tag, tag)
+
+
 def test_daily_counts_preserve_the_matching_version_timestamp_and_source_digest(tmp_path):
     from scripts.market_updates import update
 

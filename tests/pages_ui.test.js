@@ -5563,6 +5563,159 @@ test("table and sidebar enum pickers support exact OR, composite names, history 
   assert.deepEqual(Array.from(hooks.getFilteredRows(), r => r[column]), ["自然吸气"]);
 });
 
+test("a uniquely anchored historical range rejoins only its complete provider version",()=>{
+  const {hooks:h}=catalogueApp(), field="纯电续航(km)";
+  const past={...row("仅汽车之家",2025,"测试车系 2025款 尊享版"),车款ID:"43210",能源类型:"增程式",
+    "轴距(mm)":"2930","电池能量(kWh)":"40.2","座位数(个)":"5",[field]:"302|210",整车质保:"5年或12万公里"};
+  const current={...past,车款ID_汽车之家:"43210",车型名称:"测试车系 2025款 增程 尊享版",
+    [field]:"CLTC:302 / WLTC:210",整车质保:"4年或10万公里"};
+  for(const rows of [[past,current],[current,past]]) {
+    h.initializeRows(rows);
+    assert.equal(h.state.rows.length,1);
+    const r=h.state.rows[0];
+    assert.match(r[field],/CLTC:302/);assert.match(r[field],/WLTC:210/);
+    assert.ok(h.flagged(h.fieldNotes(r).get("整车质保")),"unrelated differences survive linkage");
+    assert.equal(past.车款ID_汽车之家,undefined);
+  }
+  for (const patch of [{"电池能量(kWh)":"42"},{"轴距(mm)":"2980"},{车款ID:"43211"},
+      {品牌:"其他"},{官方指导价:"22万"},{年款:"2024"},{车型名称:"测试车系 2025款 尊享版+"},
+      {[field]:"301|210"},{[field]:"CLTC:210 / WLTC:302"},{[field]:"302|210|180"},
+      {数据来源:"仅易车"},{车款ID_懂车帝:"89123"},{能源类型:"插电式混合动力"}]) {
+    h.initializeRows([{...past,...patch},current]);
+    assert.equal(h.state.rows.length,2,JSON.stringify(patch));
+  }
+  h.initializeRows([past,current,{...past,车型名称:"测试车系 2025款 竞速版"}]);
+  assert.ok(h.state.rows.length>=2);
+  const phev={...past,车系:"城市 PHEV",能源类型:"插电式混合动力",车型名称:"城市新能源 2025款 125km 舒适版",
+    [field]:"125|95",数据来源:"汽车之家+懂车帝(车系级)"};
+  h.initializeRows([phev,{...phev,数据来源:"仅汽车之家",车款ID_汽车之家:"43210",
+    车型名称:"城市 PHEV 2025款 125km 舒适版",[field]:"CLTC:125 / WLTC:95"}]);
+  assert.equal(h.state.rows.length,1);
+});
+
+test("year and powertrain prefixes only restore the exact source cycle readings of a unique version",()=>{
+  const {hooks:h}=catalogueApp(),k="纯电续航(km)";
+  const tag="aws-raw-20261215T103247Z",key="汽车之家|71117|测试品牌|测试车系|2025";
+  const original={...row("仅汽车之家",2025,"测试车系 2025款 智享版"),车款ID:"71117",
+    能源类型:"增程式",[k]:"302|210"};
+  const meta=[tag,"8844","2025款 增程 智享版","20万","c".repeat(64)];
+  const rec=[meta,"增程式",{CLTC:"302",WLTC:"210"}];
+  const show=(data=rec,patch={})=>{
+    h.state.marketFeed={[key]:{rangeCycles:data}};
+    h.initializeRows([{...original,...patch}]);return h.state.rows[0];
+  };
+  const car=show(),n=h.fieldNotes(car).get(k);
+  assert.equal(n.resolution.kind,"cycle");
+  assert.ok(!h.flagged(n));
+  assert.equal(car[k],"CLTC:302 · WLTC:210");
+  assert.ok(n.facts.some(f=>f.tag===tag && f.digest==="c".repeat(64)));
+  assert.equal(original[k],"302|210");
+  for(const patch of [{车型名称:"测试车系 2025款 智享版+"},{官方指导价:"20.1万"},{车款ID:"71118"},
+      {年款:"2024"},{能源类型:"插电式混合动力"},{[k]:"CLTC:302|WLTC:210|WLTC:215"}]) {
+    const r=show(rec,patch);
+    assert.equal(h.fieldNotes(r).get(k)?.resolution,undefined,JSON.stringify(patch));
+  }
+  for(const values of [{CLTC:"210",WLTC:"305"},{WLTC:"302"},{CLTC:"302",WLTC:"999"}]){
+    assert.ok(h.flagged(h.fieldNotes(show([meta,"增程式",values])).get(k)));
+  }
+  h.state.config.reviewedEvidence.rangeCycles=[{key,record:rec}];
+  h.state.marketFeed={};
+  h.initializeRows([original]);
+  assert.equal(h.state.rows[0][k],"CLTC:302 · WLTC:210");
+  assert.ok(h.flagged(h.fieldNotes(show([meta,"增程式",{CLTC:"210",WLTC:"302"}])).get(k)));
+  h.state.marketFeed={[key]:{trimIdentity:["aws-raw-20261216T120000Z","8844","2025款 智享版+","20万","c".repeat(64)]}};
+  h.initializeRows([original]);
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(k)));
+});
+
+test("component limits are separate from whole-car warranties; owner restrictions survive spelling differences",()=>{
+  const {hooks:h}=catalogueApp(), owner="首任车主电池组质保", core="核心零部件质保";
+  const policy="责任免除条款以官方为准";
+  const first={...row("仅易车",2026,"示例"),整车质保:"至高8年或16万公里(核心零部件)("+policy+")",
+    [owner]:"不限年限/不限里程("+policy+")"};
+  const other={...row("仅汽车之家",2026,"示例"),整车质保:"八年或16万公里",电池组质保:"首任车主终身质保/非营运（"+policy+"）"};
+  const input={...first,整车质保:"汽车之家:"+other.整车质保+"|易车:"+first.整车质保,
+    电池组质保:other.电池组质保};
+  h.initializeRows([input]);
+  const r=h.state.rows[0];
+  assert.equal(r.整车质保,"8年或16万公里");
+  assert.equal(r[core],"至高8年或16万公里（"+policy+"）");
+  assert.match(r[owner],/终身质保\/非营运/);
+  assert.ok(!h.flagged(h.fieldNotes(r).get(owner)));
+  assert.equal(h.fieldNotes(r).get(owner).facts.length,2);
+  assert.equal(h.columnPath(core).id,"basic/ownership");
+  h.initializeRows([first]);
+  assert.ok(!h.state.rows[0].整车质保,"a component cap never becomes a vehicle claim");
+  assert.ok(h.state.rows[0][core]);
+  for(const value of ["10年或20万公里|4年或10万公里","首任车主终身质保/非营运|首任车主终身质保/营运",
+      "终身质保/非营运|不限年限/年行驶里程不超过3万公里","10年不限里程|终身质保",
+      "终身质保(非营运车年行驶里程≤3万公里)|终身质保(非营运车年行驶里程≤5万公里)"]) {
+    h.initializeRows([{...row("仅易车",2026,"乙"),[owner]:value}]);
+    assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(owner)),value);
+  }
+});
+
+test("warranty option sets compare complete terms and never turn one plan into a set",()=>{
+  const {hooks:h}=catalogueApp(), k="整车质保";
+  const opt="可选：3年或15万公里/5年或10万公里/7年或7万公里";
+  const sorted="5年或10万公里 / 3年或15万公里 / 7年或7万公里";
+  for(const v of [opt+"|"+sorted,sorted+"|"+opt]){
+    h.initializeRows([{...row("仅汽车之家",2026,"甲"),[k]:v}]);
+    const r=h.state.rows[0],n=h.fieldNotes(r).get(k);
+    assert.ok(!h.flagged(n));assert.equal(n.resolution.kind,"warranty");
+    assert.match(r[k],/^可选：/);assert.equal(r[k].split("/").length,3);
+  }
+  for (const v of ["3年或10万公里",sorted.replace("15万","12万"),sorted.replace(" / 7年或7万公里","")]){
+    h.initializeRows([{...row("仅汽车之家",2026,"乙"),[k]:opt+"|"+v}]);
+    assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(k)));
+  }
+});
+
+test("charge times require compatible reported precision and a complete common percentage window",()=>{
+  const {hooks:h}=catalogueApp(), hr="快充时间[h]",min="快充时间[min]",pct="快充电量(%)";
+  function check(hours,minutes,scope="10-80"){
+    const data={...row("仅汽车之家",2026,"甲"),[hr]:hours[0],电池快充时间_小时_:hours[1],
+      [min]:minutes[0],电池快充时间_分钟_:minutes[1],[pct]:scope};
+    h.initializeRows([data]);return h.state.rows[0];
+  }
+  let r=check(["0.28","0.275"],["17"]);
+  assert.equal(r[hr],"0.275");assert.equal(h.fieldNotes(r).get(hr).resolution.kind,"charge");
+  r=check(["0.2"],["12","11.7"]);assert.equal(r[min],"11.7");
+  assert.ok(!h.flagged(h.fieldNotes(r).get(min)));
+  h.clearAllFilters();h.state.columnFilters={[min]:{operator:"range",min:"11.7",max:"11.7"}};
+  assert.equal(h.getFilteredRows().length,1);
+  for(const v of [["0.46","0.47"],["0.275","0.29"],["0.28","0.27"]]){
+    assert.ok(h.flagged(h.fieldNotes(check(v,["17"])).get(hr)));
+  }
+  for(const p of ["80","90-80","30-80|10-80","-"]){
+    assert.ok(h.flagged(h.fieldNotes(check(["0.28","0.275"],["17"],p)).get(hr)),p);
+  }
+  assert.ok(h.flagged(h.fieldNotes(check(["0.28","0.275"],["16"])).get(hr)));
+});
+
+test("charge durations remain paired with the source test interval in display and combined filtering",()=>{
+  const {hooks:h}=catalogueApp(), hr="快充时间[h]",min="快充时间[min]",pct="快充电量(%)";
+  const spec={...row("仅汽车之家",2026,"甲"),车款ID:"75527",车款ID_汽车之家:"75527"};
+  const one={...spec,"电池快充时间_小时_":"0.17","电池快充时间_分钟_":"10","电池快充电量范围(%)":"30-80"};
+  const two={...spec,[hr]:"0.33",[min]:"20",[pct]:"0-80"};
+  for(const pair of [[one,two],[two,one]]) {
+    h.initializeRows(pair);assert.equal(h.state.rows.length,1);
+    const r=h.state.rows[0], n=h.fieldNotes(r).get(min);
+    assert.ok(!h.flagged(n));
+    const display=h.formatTableCellDisplayText(min,r[min],r);
+    assert.match(display,/30%–80%：10/);assert.match(display,/0%–80%：20/);
+    h.clearAllFilters();
+    for(const [time,expected] of [["10",1],["20",0]]) {
+      h.state.columnFilters={[min]:{operator:"range",min:time,max:time},[pct]:{operator:"range",min:"30",max:"80"}};
+      assert.equal(h.getFilteredRows().length,expected);
+    }
+  }
+  h.initializeRows([one,{...two,[pct]:"30-80"}]);
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(min)));
+  h.initializeRows([{...spec,[pct]:"0-80|30-80",[min]:"10|20"}]);
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(pct)));
+});
+
 test("component, first owner and operating conditions stay distinct with auditable proof", () => {
   const {hooks:h,elements}=loadAppForTest();
   h.state.config=JSON.parse(fs.readFileSync(path.join(__dirname,"../config/filter_conditions.json"),"utf8"));

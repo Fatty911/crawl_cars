@@ -1912,6 +1912,54 @@ const CarsCore = (() => {
     "电控系统质保": "首任车主电控系统质保"
   };
 
+  var CORE_WARRANTY="核心零部件质保";
+
+  // Compare plan membership, not duration alone. A fixed warranty cannot
+  // replace a set of terms from which the purchaser must choose.
+  function reconcileWarrantyTerms(column, row, facts, notes) {
+    if (facts.length<2) { return false; }
+    var policies=facts.map(f=>warrantyText(f.text).normalize("NFKC").replace(/\s+/g,"")
+      .replace(/,责任免除条款以官方为准$/,"(责任免除条款以官方为准)"));
+    var hasNotice=policies.map(v=>v.endsWith("(责任免除条款以官方为准)"));
+    var terms=policies.map(v=>v.replace(/\(责任免除条款以官方为准\)$/,""));
+    var result="", basis="";
+    if (terms.some(v=>/^可选:/.test(v))) {
+      var plans=terms.map(v=>v.replace(/^可选:/,"").split("/"));
+      if (plans.some(p=>p.length<2 || new Set(p).size!==p.length ||
+          !p.every(t=>/^\d+年或\d+(?:\.\d+)?万公里$/.test(t)))) { return false; }
+      var signature=plans[0].slice().sort().join("|");
+      if (!plans.every(p=>p.slice().sort().join("|")===signature)) { return false; }
+      result="可选："+plans[0].join(" / ");
+      basis="全部可选期限和里程逐项一致";
+    } else if (Object.values(OWNER_TERMS).includes(column)) {
+      var labels=terms.map(v=>v.replace(/^首任车主/,"")
+        .replace(/^不限年限\/(?:不限)?里程$/,"终身质保")
+        .replace(/^(\d+年不限(?:里程|公里))质保$/,"$1").replace(/不限公里$/,"不限里程"));
+      var precise=new Set(labels.filter(v=>v!=="终身质保"));
+      if (!precise.size) {
+        result="首任车主终身质保";
+      } else if (precise.size===1) {
+        var detail=precise.values().next().value;
+        if (/^\d+年不限里程$/.test(detail) && labels.every(v=>v===detail)) {
+          result="首任车主"+detail;
+        } else if (labels.includes("终身质保") &&
+            /^终身质保(?:\/非营运|\(非营运车年行驶里程≤\d+(?:\.\d+)?万公里\))$/.test(detail) &&
+            !(detail.includes("年行驶") && terms.some(v=>/不限里程/.test(v)))) {
+          result="首任车主"+detail;
+          basis="在首任车主范围内保留来源明确写出的适用限制";
+        }
+      }
+      if (!basis && result) { basis="相同首任车主期限和里程，保留免责说明"; }
+    }
+    if (!result || new Set(facts.map(f=>f.text)).size<2) { return false; }
+    if (!terms.some(v=>v.startsWith("首任车主"))) { result=result.replace(/^首任车主/,""); }
+    if (hasNotice.some(Boolean)) { result+="（责任免除条款以官方为准）"; }
+    notes.set(column,{column,facts,status:"同范围质保已核对",
+      resolution:{kind:"warranty",value:result,previous:row[column],basis}});
+    row[column]=result;
+    return true;
+  }
+
   function scopedWarranty(column, value, emit) {
     splitDisplaySegments(value).forEach(function (part) {
       var source = /^(汽车之家|懂车帝|易车)\s*[:：]/.exec(part);
@@ -1920,6 +1968,11 @@ const CarsCore = (() => {
       if (!isObservedColumnSegment(body) || /^[●○]$/.test(body)) { return; }
       function add(key, term) { emit(key, source ? source[1] : "", term.trim()); }
       if (owner && /^首任车主/.test(body)) { add(owner, body); return; }
+      // A parts-only maximum cannot establish the vehicle warranty.
+      if (column==="整车质保" && /^(?:至高|最高)?\d+年或\d+(?:\.\d+)?万公里[（(]核心零部件[）)]/.test(body)) {
+        add(CORE_WARRANTY,body.replace(/[（(]核心零部件[）)]/,""));
+        return;
+      }
       var pair = owner && /^(\d+年或[\d.]+万公里)\s*[（(](首任车主.+)[）)]$/.exec(body);
       if (pair) { add(column, pair[1]); add(owner, pair[2]); return; }
       add(column, body);
@@ -2086,6 +2139,100 @@ const CarsCore = (() => {
       resolution:{kind:"measurement",previous:row[column],value}});
     row[column]=value;
     return true;
+  }
+
+  // Bind each duration to a complete charging window from the same input
+  // record. Keep reported precision in integer ticks of 1/100000 minute.
+  function chargeDuration(raw, hours) {
+    var match=/^(\d{1,3})(?:\.(\d{1,5}))?$/.exec(raw);
+    if (!match) { return null; }
+    var decimals=match[2] || "";
+    var scale=hours ? 60 : 1;
+    var ticks=Number(match[1]+decimals.padEnd(5,"0"))*scale;
+    if (!ticks || ticks>60000000) { return null; }
+    // The feeds omit trailing zeros. Never treat 0.2 h as a six-minute
+    // tolerance. A coarser value must round correctly to at least 0.01 h.
+    var step=scale*10**(5-Math.max(hours ? 2 : 0,decimals.length));
+    return {raw,ticks,step};
+  }
+
+  function reconcileChargeWindows(row,items,notes,aliases) {
+    var hour="快充时间[h]", minute="快充时间[min]", range="快充电量(%)";
+    if (![hour,minute].some(k=>flagged(notes.get(k)))) { return; }
+    var groups=new Map(), windows=new Set(), reported=new Map([[hour,new Set()],[minute,new Set()]]);
+    for (var item of items) {
+      var spans=new Set(), readings=[];
+      for (var name of Object.keys(item)) {
+        var column=aliases[name] || VERIFIED_SPELLING_ALIASES[name] || name;
+        if (column!==hour && column!==minute && column!==range) { continue; }
+        var value=String(item[name] ?? "").trim();
+        if (!isObservedColumnSegment(value)) { continue; }
+        // A pair of source-prefixed or already flattened lists cannot be
+        // joined by position, even when they have equal lengths.
+        if (column===range) {
+          var match=/^(\d{1,2})%?\s*[-~至–—]\s*(\d{1,3})%?$/.exec(value);
+          if (!match || +match[1]>=+match[2] || +match[2]>100) { return; }
+          spans.add(Number(match[1])+"-"+Number(match[2]));
+        } else {
+          if (name==="快充时间") { return; }
+          var point=chargeDuration(value,column===hour);
+          if (!point) { return; }
+          readings.push({column,point});
+        }
+      }
+      if (spans.size>1 || (readings.length && spans.size!==1)) { return; }
+      if (!spans.size) { continue; }
+      var scope=spans.values().next().value;
+      windows.add(scope);
+      if (!readings.length) { continue; }
+      if (!groups.has(scope)) { groups.set(scope,{[hour]:[],[minute]:[]}); }
+      for (var entry of readings) {
+        groups.get(scope)[entry.column].push(entry.point);
+        reported.get(entry.column).add(entry.point.ticks);
+      }
+    }
+    if (!groups.size || groups.size!==windows.size) { return; }
+    for (var key of [hour,minute]) {
+      var note=notes.get(key);
+      if (note && !note.facts.every(f=>reported.get(key).has(chargeDuration(f.text,key===hour)?.ticks))) { return; }
+    }
+    var shown=splitDisplaySegments(row[range]).map(stripSourceSegmentPrefix);
+    if (shown.length!==windows.size || !shown.every(v=>windows.has(v))) { return; }
+    var records=[];
+    for (var [window,units] of groups) {
+      var points=units[hour].concat(units[minute]);
+      var precise=points.reduce((best,p)=>p.step<best.step ? p : best);
+      if (!points.every(p=>Math.floor((2*precise.ticks+p.step)/(2*p.step))*p.step===p.ticks)) { return; }
+      if (groups.size===1 && (!units[hour].length || !units[minute].length)) { return; }
+      var record={window};
+      for (var field of [hour,minute]) {
+        if (!units[field].length) { continue; }
+        // Display only a value actually published in this unit.
+        var detail=units[field].reduce((best,p)=>p.step<best.step ? p : best);
+        record[field]=canonicalDecimal(detail.raw);
+      }
+      records.push(record);
+    }
+    var separate=records.length>1;
+    for (var key of [hour,minute,range]) {
+      var note=notes.get(key);
+      if (!separate && !flagged(note)) { continue; }
+      var list=records.filter(r=>key===range || r[key]);
+      if (!list.length) { continue; }
+      var values=Array.from(new Set(list.map(r=>key===range ? r.window : r[key])));
+      var value=values.join("|");
+      var observations=note?.facts || [];
+      if (!observations.length && row[key]!=null) {
+        observations=[{source:"原始记录",text:String(row[key]),raw:key+" · "+row[key]}];
+      }
+      var next={...note,column:key,facts:observations,status:separate ? "充电区间分列" : "时间精度已核对"};
+      next.resolution={kind:"charge",previous:row[key],value,records};
+      if (separate) {
+        next.presentation=list.map(r=>r.window.replace("-","%–")+"%"+(key===range ? "" : "："+r[key]));
+      }
+      row[key]=value;
+      notes.set(key,next);
+    }
   }
 
   function chargeReports(column, row, facts, notes) {
@@ -2389,6 +2536,104 @@ const CarsCore = (() => {
     }
   }
 
+  function cycleVersion(row,label,energy) {
+    var text=String(label || "").trim();
+    if (text.startsWith(row["车系"])) { text=text.slice(row["车系"].length).trim(); }
+    else if (energy==="插电式混合动力" && /\S\s*PHEV$/i.test(row["车系"])) {
+      // Only a leading series label before the explicit model year. The
+      // series field and energy type themselves must already agree.
+      var prefix=row["车系"].replace(/\s*PHEV$/i,"新能源");
+      if (text.startsWith(prefix) && /^\s*20\d\d款/.test(text.slice(prefix.length))) {
+        text=text.slice(prefix.length).trim();
+      }
+    }
+    text=text.replace(/^(?:20)?\d\d款\s*/,"");
+    var leading={"增程式":/^增程(?:式)?\s+/,"插电式混合动力":/^插混\s+/,"纯电动":/^纯电(?:动)?\s+/};
+    return leading[energy] ? cleanText(text.replace(leading[energy],"")) : "";
+  }
+
+  // A renamed native version can leave its unqualified predecessor behind.
+  // Reunite only a single archived row with exactly one annotated counterpart.
+  function attachRangePredecessors(rows,find,union,members) {
+    var owners=new Map(), field=ELECTRIC_RANGE_STANDARD;
+    rows.forEach(function (row,i) {
+      var id=skuSourceId(row["车款ID"]);
+      if (!id || !String(row["数据来源"]).includes("汽车之家") ||
+          skuProviderIds(row).slice(1).some(Boolean)) { return; }
+      var links=skuSourceLinks(row);
+      if (links.length!==1 || links[0].source!=="汽车之家" || links[0].id!==id) { return; }
+      if (!owners.has(id)) { owners.set(id,[]); }
+      owners.get(id).push(i);
+    });
+    owners.forEach(function (indices,id) {
+      if (indices.length!==2) { return; }
+      var a=indices.find(i=>skuProviderIds(rows[i])[0]===id), b=indices.find(i=>!skuProviderIds(rows[i])[0]);
+      if (a===undefined || b===undefined || find(a)===find(b) || members[find(b)].length!==1) { return; }
+      var current=rows[a], legacy=rows[b], energy=skuEnergy(current);
+      if (!/^(?:仅)?汽车之家$/.test(current["数据来源"]) ||
+          legacy["跨源归并ID"] || isObservedColumnSegment(legacy["汽车之家车款ID"]) ||
+          isObservedColumnSegment(legacy["车款ID_汽车之家"]) || !current["品牌"] || !current["车系"] ||
+          ["品牌","车系"].some(k=>current[k]!==legacy[k]) || !modelYear(current) ||
+          modelYear(current)!==modelYear(legacy) || energy!==skuEnergy(legacy)) { return; }
+      var title=cycleVersion(current,current["车型名称"],energy), price=evidencePrice(current["官方指导价"]);
+      if (!title || title!==cycleVersion(legacy,legacy["车型名称"],energy) ||
+          !price || price!==evidencePrice(legacy["官方指导价"])) { return; }
+      var values=parseMeasurementValues(current[field],true), former=parseMeasurementValues(legacy[field],true);
+      if (!values?.length || !former?.length || values.some(v=>!v.standard || (v.source && v.source!=="汽车之家")) ||
+          former.some(v=>v.standard || (v.source && v.source!=="汽车之家"))) { return; }
+      var numbers=new Set(values.map(v=>v.number));
+      if (numbers.size<2 || numbers.has("999") || numbers.has("0") ||
+          new Set(values.map(v=>v.standard)).size!==values.length ||
+          new Set(former.map(v=>v.number)).size!==numbers.size || former.some(v=>!numbers.has(v.number))) { return; }
+      var checks=["轴距(mm)","座位数(个)","电动机总功率(kW)","电池能量(kWh)"], confirmed=0;
+      for (var name of checks) {
+        if (!isObservedColumnSegment(current[name]) || !isObservedColumnSegment(legacy[name])) { continue; }
+        if (![current,legacy].every(r=>/^\d+(?:\.\d+)?$/.test(r[name]) && Number(r[name])>0) ||
+            Number(current[name])!==Number(legacy[name])) { return; }
+        confirmed++;
+      }
+      var bound=Object.assign({},legacy,{"车款ID_汽车之家":id});
+      if (confirmed<2 || !members[find(a)].every(i=>skuCompatible(bound,rows[i]))) { return; }
+      rows[b]=bound;
+      union(a,b);
+    });
+  }
+
+  function datedCycleEvidence(rows, byRow, field) {
+    var stored=CarsCore.uniqueIndex(reviewedRules("rangeCycles").filter(r=>r?.key),r=>r.key);
+    var market=state.marketFeed || {};
+    var owners=indexMarketLinks(rows,r=>r[SKU_SOURCE_LINKS] || [],key=>stored.has(key) || market[key]?.rangeCycles);
+    owners.forEach(function (owner,key) {
+      if (!owner || owner.source!=="汽车之家") { return; }
+      var row=rows[owner.index], notes=row[AUDIT].notes;
+      if (!flagged(notes.get(field)) || flagged(notes.get("官方指导价")) || flagged(notes.get("能源类型"))) { return; }
+      var saved=stored.get(key)?.record, live=market[key]?.rangeCycles;
+      if (live && saved && live[0]?.[0]===saved[0]?.[0] &&
+          JSON.stringify(live)!==JSON.stringify(saved)) { return; }
+      var data=live && (!saved || live[0]?.[0]>=saved[0]?.[0]) ? live : saved;
+      if (!Array.isArray(data) || data.length!==3 || !Array.isArray(data[0]) || data[0].length!==5) { return; }
+      var [[tag,seriesId,title,msrp,digest],energy,cycles]=data;
+      var year=modelYear(row);
+      if (!/^aws-raw-20\d{6}T\d{6}Z$/.test(tag) || !/^[1-9]\d*$/.test(seriesId) ||
+          !/^[a-f0-9]{64}$/.test(digest) || typeof title!=="string" || !title.startsWith(year+"款 ") ||
+          !evidencePrice(msrp) || evidencePrice(msrp)!==evidencePrice(row["官方指导价"]) ||
+          !["增程式","插电式混合动力","纯电动"].includes(energy) || skuEnergy(row)!==energy) { return; }
+      var version=label=>cycleVersion(row,label,energy);
+      var identity=market[key]?.trimIdentity;
+      if (!version(title) || version(title)!==version(row["车型名称"]) ||
+          (identity && identity[0]>=tag && (identity[1]!==seriesId || version(identity[2])!==version(title) ||
+          evidencePrice(identity[3])!==evidencePrice(msrp) || (identity[0]===tag && identity[4]!==digest)))) { return; }
+      var readings=Object.entries(cycles || {});
+      if (new Set(readings.map(p=>p[1])).size<2 || !readings.every(([cycle,n])=>
+          /^(CLTC|WLTC|WLTP|NEDC|EPA|工信部)$/.test(cycle) && typeof n==="string" &&
+          /^[1-9]\d{0,3}(?:\.\d+)?$/.test(n) && Number(n)!==999)) { return; }
+      if (!byRow.has(row)) { byRow.set(row,[]); }
+      for (var [cycle,n] of readings) {
+        byRow.get(row).push({source:owner.source,text:cycle+":"+n,raw:cycle+"纯电续航(km) · "+n,tag,digest});
+      }
+    });
+  }
+
   // Recover test cycles from a second archive record only when it identifies
   // the same provider trim, same year, variant and MSRP. No ordering heuristics.
   function restoreRangeCycles(rows, sourceRows) {
@@ -2426,6 +2671,7 @@ const CarsCore = (() => {
         for (var m of readings) { byRow.get(hit).push({source:input.source,text:m.standard+":"+m.number,raw:field+" · "+text}); }
       }
     }
+    datedCycleEvidence(rows,byRow,field);
     byRow.forEach((proof,row)=>{
       var note=row[AUDIT].notes.get(field), groups=new Map(), observed=new Set();
       for (var fact of note.facts) {
@@ -2559,7 +2805,8 @@ const CarsCore = (() => {
       });
     });
     presentWarranties.forEach(function (key) {
-      if (!reports.has(key) && OWNER_TERMS[key] && reports.has(OWNER_TERMS[key])) { delete row[key]; }
+      if (!reports.has(key) && ((OWNER_TERMS[key] && reports.has(OWNER_TERMS[key])) ||
+          (key==="整车质保" && reports.has(CORE_WARRANTY)))) { delete row[key]; }
     });
     reports.forEach(function (facts, column) {
       if (SCOPED_SPECS.has(column)) {
@@ -2755,6 +3002,17 @@ const CarsCore = (() => {
       notes.set(column, {column:column, facts:originalFacts,
         status:pending ? (certain ? "冲突" : "差异待核") : "原始记录"});
     });
+    notes.forEach(function (note,key) {
+      if (flagged(note) && /质保|保修/.test(key)) { reconcileWarrantyTerms(key,row,note.facts,notes); }
+    });
+    if (reports.has(CORE_WARRANTY)) {
+      var core=notes.get(CORE_WARRANTY);
+      if (core && !flagged(core)) {
+        core.resolution={kind:"coverage",value:row[CORE_WARRANTY],basis:"仅适用于核心零部件，不扩大为整车期限"};
+        core.status="按部件分列";
+      }
+    }
+    reconcileChargeWindows(row,items,notes,aliases);
     auditSensorOptions(row,notes,items);
     projectBody(row,items.length ? items : [row],notes);
     row[ENTRY_REPORTS]=collectEntry(items.length ? items : [row]);
@@ -3232,6 +3490,7 @@ const CarsCore = (() => {
   }
 
   function mergeVerifiedRows(rows) {
+    rows=rows.slice();
     // 两条"同一个 SKU"的证据必须在同一趟里生效：跨源归并注解（visible-f-v3 组件）
     // 与源侧主键 (车款ID, 归一后车型名称)。旧写法先把行按"带不带注解"分成两个桶，
     // 主键规则只作用在不带注解的桶里，于是一行带注解、一行不带时两张卡谁也不并谁
@@ -3293,6 +3552,7 @@ const CarsCore = (() => {
     var canonicalNames = attachVerifiedSkuPairs(rows, find, union);
     attachExistingDongchediEvidence(rows, find, union, members);
     retainDongchediPeers(rows,find,union,members);
+    attachRangePredecessors(rows,find,union,members);
     var blocks = {};
     rows.forEach(function (row, index) {
       var root = find(index);
@@ -6289,6 +6549,19 @@ const CarsCore = (() => {
     return filter.operator === "range" ? hasRangeBounds(filter) : filter.value !== "";
   }
 
+  var FAST_CHARGE_FIELDS=["快充时间[h]","快充时间[min]","快充电量(%)"];
+  function matchesChargeWindow(row, keys) {
+    var proof=row[AUDIT]?.notes.get("快充电量(%)")?.resolution;
+    if (proof?.kind!=="charge" || proof.records.length<2) { return null; }
+    // The duration and both endpoints must be true of the same test.
+    return proof.records.some(record=>keys.every(key=>{
+      var value=key==="快充电量(%)" ? record.window : record[key];
+      if (!value) { return false; }
+      var filter=state.columnFilters[key];
+      return filter.operator==="present" || withinNumericBounds(numericObservations(key,value),filter);
+    }));
+  }
+
   function getFilteredRows() {
     var rows = state.rows.slice();
 
@@ -6329,6 +6602,8 @@ const CarsCore = (() => {
       return isActiveColumnFilter(state.columnFilters[column]);
     });
     var visibleColsForFilter = activeColumnFilterKeys.indexOf("车型名称") !== -1 ? selectedResultColumns() : null;
+    var windows=activeColumnFilterKeys.filter(k=>FAST_CHARGE_FIELDS.includes(k) &&
+      ["range","present"].includes(state.columnFilters[k].operator));
     activeColumnFilterKeys.forEach(function (column) {
       var filter = state.columnFilters[column];
       var facets = column === "车型名称" && filter.operator === "oneOf" ? modelFacetGroups(filter.values) : null;
@@ -6336,6 +6611,10 @@ const CarsCore = (() => {
       if (column===ENTRY && Array.isArray(entryValues) && entryValues.length &&
           entryValues.every(v=>ENTRY_NAMES.has(String(v).replace(/（选配）$/,"")))) { column=ENTRY_SCOPE; }
       rows = rows.filter(function (row) {
+        if (windows.includes(column)) {
+          var matches=matchesChargeWindow(row,windows);
+          if (matches!==null) { return matches; }
+        }
         if (facets && facets.size) {
           for (var [field, allowed] of facets) {
             if (!allowed.has(modelFacetText(row,field))) { return false; }
