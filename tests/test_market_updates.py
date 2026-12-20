@@ -7,6 +7,42 @@ from scripts.aws_raw_bundle import pack
 from scripts.market_updates import ASSET, PRICE, equipment_groups, previous, update
 
 
+def test_archived_sensor_columns_bind_to_exact_ids_without_selecting_headers(tmp_path):
+    from scripts.build_equipment_snapshot import archived_sensor_counts
+
+    root = tmp_path / "json"
+    root.mkdir()
+    manifest = {}
+
+    def save(series_id, columns):
+        fields = [dict(name=k, valueitems=[dict(value=v) for v in vs]) for k, vs in columns.items()]
+        left = dict(returncode=0, result=dict(paramtypeitems=[dict(paramitems=fields)]))
+        right = dict(returncode=0, result=dict(configtypeitems=[]))
+        data = ("var config = " + json.dumps(left) + ";var option = " +
+                json.dumps(right) + ";var bag = {};").encode()
+        (root / series_id).write_bytes(data)
+        manifest[series_id] = dict(target_type="current", cache_key=series_id, car_id=series_id,
+                                   brand="测试", series="测试系列")
+        (tmp_path / "target_manifest.json").write_text(json.dumps(manifest), "utf8")
+        return hashlib.sha256(data).hexdigest()
+
+    columns = {"车款ID": ["123", "456"], "车型名称": ["测试 2026款 A", "测试 2026款 B"],
+               "年款": ["2026", "2026"], "厂商指导价(元)": ["17万", "18.1万"],
+               "摄像头数量": ["11个", "待查|5|11"], "超声波雷达数量": ["3个", "○ 6个"],
+               "车外摄像头数量": ["9个", "4个"], "毫米波雷达数量": ["待查", "3个"]}
+    digest = save("999", columns)
+    result = archived_sensor_counts(tmp_path, {"123", "456"})
+    assert result["123"]["counts"] == {"摄像头数量": "11", "超声波雷达数量": "3"}
+    assert result["123"]["sha256"] == digest
+    assert result["456"]["counts"] == {"毫米波雷达数量": "3"}
+    assert not archived_sensor_counts(tmp_path, {"789"})
+    save("888", columns)
+    assert not archived_sensor_counts(tmp_path, {"123"})
+    save("888", {**columns, "车款ID": ["123"]})
+    with pytest.raises(ValueError, match="lengths"):
+        archived_sensor_counts(tmp_path, {"123"})
+
+
 def test_unselected_numeric_labels_are_not_specs_and_mixed_selections_are_not_blankets():
     from scripts.market_updates import unknown_sensor_choices
     from scripts.merge_data import normalize_attribute_keys
