@@ -336,6 +336,82 @@ def test_hima_refusal_pauses_the_host_and_holds_the_refused_page_next_time():
     assert tables.HIMA + "zhijie/r7/configuration/" not in calls
 
 
+@pytest.mark.parametrize("failure", ["timeout", "http_503", "http_429", "http_403", "http_404", "bad_menu"])
+def test_temporary_menu_failure_retains_only_unexpired_tables_and_never_relabels_their_date(monkeypatch, failure):
+    now = 1800000000
+    monkeypatch.setattr(tables.time, "time", lambda: now)
+    calls = []
+
+    def fetch(url):
+        if url.startswith(tables.CHERY):
+            calls.append(url)
+            if failure == "timeout":
+                raise tables.requests.exceptions.ReadTimeout()
+            if failure == "bad_menu":
+                return b"<html/>"
+            raise ValueError(failure)
+        return b"{}"
+
+    def entry(slug, age):
+        return dict(id="chery:" + slug, checked=now-age, series="test", title="test",
+                    url=tables.CHERY + slug + "/carconfig/", sha256="a"*64, trims=[{"name": "test"}])
+
+    valid = entry("arrizo8", 1000)
+    prev = dict(version=1, pending={"chery:tiggo7l": "http_403"},
+                documents=[valid, entry("tiggo7l", 2000), entry("tiggo9", 7*tables.DAY), entry("tiggo9x", -1),
+                           entry("tiggo8", 100), dict(entry("tiggo8", 100), sha256="b"*64)])
+    result = tables.refresh(prev, fetch)
+    keep = failure in {"timeout", "http_503", "http_429"}
+    assert calls == [tables.CHERY + "arrizo8/carconfig/"]
+    assert result["documents"] == ([valid] if keep else [])
+    assert result["pending"]["chery:tiggo7l"] == "access_on_hold"
+    if keep:
+        assert result["pending"][valid["id"]] == "menu_unavailable"
+        assert result["documents"][0]["checked"] == now - 1000
+        again = tables.refresh(result, fetch)
+        assert again["documents"] == [valid]
+    if failure == "http_403":
+        tables.refresh(result, fetch)
+        assert len(calls) == 1
+
+
+def test_successful_catalogue_does_not_restore_removed_models_or_duplicate_new_results(monkeypatch):
+    now = 1800000000
+    monkeypatch.setattr(tables.time, "time", lambda: now)
+    old = dict(id="mg:2026mg4", checked=now - 1000, sha256="e"*64, trims=[{"name": "older"}])
+    prev = dict(version=1, documents=[old, dict(old, id="mg:obsolete")])
+
+    def fetch(url):
+        if "carconfigmenu" in url:
+            return json.dumps([dict(name="2026款MG4", modal="2026mg4")]).encode()
+        if "2026mg4" in url:
+            return mg_data()
+        return b"{}"
+
+    data = tables.refresh(prev, fetch)
+    assert [v["id"] for v in data["documents"]] == ["mg:2026mg4"]
+    assert data["documents"][0]["checked"] == now
+    assert data["documents"][0]["sha256"] != old["sha256"]
+
+
+def test_hima_pause_does_not_restore_a_model_removed_from_a_loaded_menu(monkeypatch):
+    now = 1800000000
+    monkeypatch.setattr(tables.time, "time", lambda: now)
+
+    def fetch(url):
+        if url == tables.HIMA + "zhijie/":
+            return '<title>智界官网</title><a href="https://hima.auto/zhijie/r7/"></a>'.encode()
+        if url.startswith(tables.HIMA):
+            raise ValueError("http_429")
+        return b"{}"
+
+    previous = dict(version=1, documents=[dict(id="hima:zhijie:" + key, checked=now-10)
+                                         for key in ["r7", "s7"]])
+    data = tables.refresh(previous, fetch)
+    assert [d["id"] for d in data["documents"]] == ["hima:zhijie:r7"]
+    assert "hima:zhijie:s7" not in data["pending"]
+
+
 def test_vehicle_menu_restricts_dynamic_model_pages_and_chery_uses_guide_not_promo():
     menu = b'<a href="/m/vehicles/arrizo8/"></a><a href="//evil.invalid/m/vehicles/leak/"></a><a href="/m/vehicles/../x/"></a>'
     assert tables.vehicle_menu(menu, "/m/vehicles/") == ["arrizo8"]

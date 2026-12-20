@@ -6258,7 +6258,7 @@ const CarsCore = (() => {
             available.push(HANDLE_GENERIC);
           }
           for (var [alias,precise] of row[AUDIT]?.notes.get(column)?.aliases || []) {
-            if (available.includes(precise)) { available.push(alias); }
+            if (available.includes(precise) || row[column]===precise) { available.push(alias); }
           }
           if (column===ENTRY && available.some(v=>v==="标配" || v==="选配")) { available.push("支持"); }
           if (column === "巡航系统" && available.includes("全速自适应巡航")) {
@@ -8749,6 +8749,8 @@ const CarsCore = (() => {
   function equivalentTerm(column, term, row) {
     var value=term.normalize("NFKC").trim(), key=cleanText(value);
     if (column==="车载智能系统") {
+      if (/^(?:华为|huawei)hicar(?:车载系统)?$/.test(key)) { return "HUAWEI HiCar"; }
+      if (/^[a-zα][a-zα0-9-]*os车载智能系统$/.test(key)) { return value.replace(/车载智能系统$/,"").trim(); }
       if (["奇瑞","奇瑞风云","星途"].includes(row["品牌"]) && /^(?:lion|雄狮智云|雄狮系统|雄狮智云系统)$/.test(key)) {
         return "Lion 雄狮智云";
       }
@@ -8759,7 +8761,7 @@ const CarsCore = (() => {
     }
     if (column==="辅助驾驶系统") {
       if (row["品牌"]==="乐道" && /^(osd|onvosmartdriving)$/.test(key)) { return "ONVO Smart Driving"; }
-      if (/^(?:huaweiads|华为乾[崑坤]智驾(?:ads)?)$/.test(key)) { return "HUAWEI ADS"; }
+      if (/^(?:huaweiads(?:[/／]华为乾[崑坤]智驾)?|华为乾[崑坤]智驾(?:ads)?)$/.test(key)) { return "HUAWEI ADS"; }
       if (/^deepaladpro(?:深蓝驾驶辅助)?$/.test(key)) { return "DEEPAL AD PRO"; }
     }
     if (column==="车载智能芯片" && /^mtk?\d{4}[a-z]?$/.test(key)) { return key.toUpperCase().replace(/^MTK?/, "MT"); }
@@ -8785,8 +8787,53 @@ const CarsCore = (() => {
     return value;
   }
 
+  // Compare complete reports for one Chinese-market trim, never whole series.
+  // A less detailed report is compatible with one qualification only. It must
+  // not connect two fuels, versions, chip variants or equipment grades.
+  function qualifiedReport(column, names, row) {
+    var ids=Array.from(names.keys());
+    if (column==="能源类型") {
+      var explicit=ids.filter(v=>/^(汽油|柴油)\+48v轻混(?:系统)?$/.test(v));
+      if (explicit.length!==1 || !ids.every(v=>v===explicit[0] || /^48v轻混(?:系统)?$/.test(v))) { return ""; }
+      var fuel=explicit[0].slice(0,2);
+      var other=fuel==="汽油" ? /柴油|甲醇|天然气|氢燃料/ : /汽油|甲醇|天然气|氢燃料/;
+      if (["燃料形式","燃料类型","燃油类型","燃油标号","发动机类型"].some(k=>other.test(row[k] || ""))) { return ""; }
+      return names.get(explicit[0]);
+    }
+    if (column==="辅助驾驶芯片") {
+      var chip="", count="";
+      for (var id of ids) {
+        var m=/^(?:([1-9]\d?)颗)?(?:英伟达|nvidia)(?:drive)?(orin|thor)-?([a-z])(?:[*×]([1-9]\d?))?$/.exec(id);
+        if (!m || (m[1] && m[4])) { return ""; }
+        var model=(m[2]==="orin" ? "Orin-" : "Thor-")+m[3].toUpperCase();
+        var qty=m[1] || m[4] || "";
+        if ((chip && chip!==model) || (count && qty && count!==qty)) { return ""; }
+        chip=model;
+        if (qty) { count=qty; }
+      }
+      return (count ? count+"颗 " : "")+"英伟达 Drive "+chip;
+    }
+    if (ids.length!==2) { return ""; }
+    if (column==="辅助驾驶系统") {
+      var branded=ids.find(k=>/^天神之眼[a-z]\(dipilot\d+\)$/.test(k));
+      if (branded && names.has(branded.slice(branded.indexOf("(")+1,-1))) { return names.get(branded); }
+      var ads=ids.find(k=>/^(?:华为乾[崑坤]智驾|huawei)ads\d+(?:\.\d+)?(?:高阶版|pro|ultra)?$/.test(k));
+      if (ads && names.has("huaweiads")) { return names.get(ads); }
+    }
+    if (column==="车载智能系统" || column==="辅助驾驶系统") {
+      for (var value of names.values()) {
+        var version=/^(.+?)\s+\d+\.\d+(?:\.\d+)?$/i.exec(value);
+        if (version && /[a-z]/i.test(version[1]) && names.has(cleanText(version[1]))) { return value; }
+      }
+    }
+    return "";
+  }
+
   function reconcileTerms(row, column, note) {
-    if (!/^(?:车载智能系统|辅助驾驶系统|车载智能芯片|电池类型|电机类型|前悬挂形式|后悬挂形式|变速箱类型|中控彩色屏幕)$/.test(column)) { return; }
+    if (!/^(?:能源类型|辅助驾驶芯片|车载智能系统|辅助驾驶系统|车载智能芯片|电池类型|电机类型|前悬挂形式|后悬挂形式|变速箱类型|中控彩色屏幕)$/.test(column)) { return; }
+    var qualified=["能源类型","辅助驾驶芯片","辅助驾驶系统","车载智能系统"].includes(column);
+    if (qualified && (/[○◯×]|选装|选配/.test(String(row[column])+"|"+String(note.presentation || "")) ||
+        (column==="辅助驾驶芯片" && /选配|○/.test(row[DRIVING_ASSIST_TOPS_COLUMN] || "")))) { return; }
     var readings=note.facts.map(f=>f.text);
     if (note.official) { readings.push(note.official.value); }
     var names=new Map(), namedReadings=new Set();
@@ -8801,6 +8848,16 @@ const CarsCore = (() => {
       var key=cleanText(name);
       if (!names.has(key)) { names.set(key,name); }
     }
+    var precise=qualified && namedReadings.size>=2 && qualifiedReport(column,names,row);
+    if (precise) {
+      note.resolution={kind:"qualified",previous:row[column],value:precise,priorStatus:note.status};
+      note.status="同一规格的不同详略";
+      note.aliases=Array.from(namedReadings,v=>[v,precise]);
+      delete note.presentation;
+      row[column]=precise;
+      return;
+    }
+    if (column==="能源类型" || column==="辅助驾驶芯片") { return; }
     if (names.size===2 && column==="变速箱类型" && Array.from(names.keys()).some(k=>/^\d+挡手动变速箱\(mt\)$/.test(k))) {
       names.delete("手动变速箱(mt)");
     }
@@ -8815,6 +8872,7 @@ const CarsCore = (() => {
     var value=Array.from(names.values()).join("|");
     note.resolution={kind:complementary ? "complementary" : "equivalent",previous:row[column],value,priorStatus:note.status};
     note.status=complementary ? "分项归并" : "同义归并";
+    if (qualified) { note.aliases=Array.from(namedReadings,v=>[v,value]); }
     delete note.presentation;
     row[column]=value;
   }

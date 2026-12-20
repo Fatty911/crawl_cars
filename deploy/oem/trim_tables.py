@@ -1,5 +1,6 @@
 """Verify public trim tables. No model submitted by a visitor can select a URL."""
 import argparse
+from collections import Counter
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
@@ -913,11 +914,14 @@ def refresh(previous=None, fetch=download, render=None, versions=None):
     # One host-wide budget, including the brand menus. collect() pauses all
     # HIMA requests on refusal and retains the explicit hold across runs.
     deadline = time.monotonic() + 65
+    announced = {}
     for brand in HIMA_BRANDS:
         if time.monotonic() >= deadline or "hima" in paused:
             break
         prefix = "hima:" + brand + ":"
         menu = collect(prefix + "menu", lambda: hima_menu(brand, fetch(HIMA + brand + "/")))
+        if menu:
+            announced[prefix + "menu"] = {prefix + slug for slug in menu}
         for slug in menu or []:
             key = prefix + slug
             if time.monotonic() >= deadline:
@@ -925,6 +929,8 @@ def refresh(previous=None, fetch=download, render=None, versions=None):
                 continue
             url = HIMA + brand + "/" + slug + "/configuration/"
             add(key, lambda: hima_table(brand, slug, fetch(url)))
+
+    hima_exhausted = time.monotonic() >= deadline
 
     # AITO operates its own catalogue independently of the HIMA brand menu.
     deadline = time.monotonic() + 36
@@ -976,16 +982,41 @@ def refresh(previous=None, fetch=download, render=None, versions=None):
             break
         add("changan:" + slug, lambda: changan_table(slug, fetch(CHANGAN + slug + "/" + suffix)))
 
-    # Retain a known good parse only for a temporary failure. Never renew its date.
-    for doc in previous.get("documents", []):
-        if (str(doc.get("id", "")).startswith("hima:") and doc["id"] not in pending
-                and not any(x["id"] == doc["id"] for x in documents)
-                and (time.monotonic() >= deadline or "hima" in paused or
-                     doc["id"].rsplit(":", 1)[0] + ":menu" in pending)):
-            pending[doc["id"]] = "menu_unavailable"
-        if (doc.get("id") in pending and pending[doc["id"]] not in blocked
-                and 0 <= now - doc.get("checked", 0) < 7 * DAY):
+    # When discovery times out there is no per-model request to record a
+    # failure. Keep only the affected catalogue's prior entries. A successful
+    # menu omission, incompatible schema or access refusal is not an outage.
+    dependencies = {
+        "mg": ("mg:menu",), "xp": ("xp:menu",),
+        "aito": ("aito:menu", "aito:models"), "kia": ("kia:menu", "kia:specs"),
+        "chery": ("chery:menu",), "mazda": ("mazda:compare", "mazda:models"),
+    }
+    outages = {"ReadTimeout", "ConnectTimeout", "ConnectionError", "TimeoutError",
+               "Timeout", "http_429", "http_500", "http_502", "http_503", "http_504"}
+    current = {doc["id"] for doc in documents}
+    cached = [doc for doc in previous.get("documents", []) if isinstance(doc, dict)
+              and isinstance(doc.get("id"), str)]
+    counts = Counter(doc["id"] for doc in cached)
+    for doc in cached:
+        key = doc["id"]
+        checked = doc.get("checked")
+        if (counts[key] != 1 or key in current or type(checked) is not int
+                or not 0 <= now - checked < 7 * DAY):
+            continue
+        family = key.split(":")[0]
+        upstream = ((key.rsplit(":", 1)[0] + ":menu",) if family == "hima" else dependencies.get(family, ()))
+        if any(dep in announced and key not in announced[dep] for dep in upstream):
+            continue
+        if any(pending.get(dep) in blocked for dep in upstream):
+            continue
+        if key not in pending:
+            if family == "hima" and (hima_exhausted or "hima" in paused or
+                                     key.rsplit(":", 1)[0] + ":menu" in pending):
+                pending[key] = "menu_unavailable"
+            elif any(pending.get(dep) in outages for dep in upstream):
+                pending[key] = "menu_unavailable"
+        if key in pending and pending[key] not in blocked:
             documents.append(doc)
+            current.add(key)
     return {"version": 1, "checked": now, "documents": documents, "pending": pending}
 
 

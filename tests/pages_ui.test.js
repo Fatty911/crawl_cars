@@ -7167,6 +7167,71 @@ test("a unique manufacturer sensor total wins after unit aliases and also drives
   assert.ok(!h.flagged(h.fieldNotes(load({毫米波雷达数量:"3"},graded)).get(k)));
 });
 
+test("a qualified energy or product description keeps the exact source details and filter aliases",()=>{
+  const {hooks:h}=catalogueApp();
+  function pair(key,a,b,extra={}) {
+    const model={...row("懂车帝+汽车之家",2026,"同款"),[key]:"懂车帝:"+a+"|汽车之家:"+b,...extra};
+    h.initializeRows([model]);
+    const r=h.state.rows[0];
+    assert.equal(model[key],"懂车帝:"+a+"|汽车之家:"+b);
+    return [r,h.fieldNotes(r).get(key)];
+  }
+  for(const [key,short,detail,expected=detail] of [
+    ["能源类型","48V轻混系统","汽油+48V轻混系统"],
+    ["能源类型","48V轻混","柴油+48V轻混系统"],
+    ["车载智能系统","α-OS车载智能系统","α-OS"],
+    ["车载智能系统","华为HiCar车载系统","HUAWEI HiCar"],
+    ["车载智能系统","D-LIFE","D-Life 6.0"],
+    ["辅助驾驶系统","Co-Pilot360","Co-pilot360 2.1"],
+    ["辅助驾驶系统","HUAWEI ADS","华为乾崑智驾ADS 5 Pro"],
+    ["辅助驾驶系统","DiPilot 300","天神之眼B(DiPilot 300)"],
+    ["辅助驾驶系统","HUAWEI ADS / 华为乾崑智驾","HUAWEI ADS"],
+    ["辅助驾驶芯片","NVIDIA DRIVE Orin N","英伟达 Orin-N","英伟达 Drive Orin-N"],
+    ["辅助驾驶芯片","英伟达 Drive Thor-U","1颗 英伟达 Drive Thor-U"]
+  ]) {
+    for(const [a,b] of [[short,detail],[detail,short]]) {
+      const [r,n]=pair(key,a,b);
+      assert.equal(r[key],expected,short);
+      assert.ok(!h.flagged(n));
+      assert.equal(n.facts.length,2);
+      assert.deepEqual(Array.from(n.facts,f=>f.source).sort(),["懂车帝","汽车之家"].sort());
+      h.clearAllFilters();
+      for(const alias of [short,detail,expected]) {
+        h.state.columnFilters={[key]:{operator:"oneOf",values:[alias]}};
+        assert.equal(h.getFilteredRows().length,1,alias);
+      }
+    }
+  }
+  const alone={...row("懂车帝",2026,"轻混"),能源类型:"48V轻混系统"};
+  h.initializeRows([alone]);
+  assert.equal(h.state.rows[0].能源类型,"48V轻混系统");
+});
+
+test("versions and quantities remain distinct when a generic term would bridge incompatible readings",()=>{
+  const {hooks:h}=catalogueApp();
+  for(const [key,raw,extra={}] of [
+    ["能源类型","汽油|汽油+48V轻混系统"],
+    ["能源类型","48V轻混系统|汽油+48V轻混系统|柴油+48V轻混系统"],
+    ["能源类型","48V轻混系统|汽油+48V轻混系统",{燃料形式:"柴油"}],
+    ["能源类型","48V轻混系统|纯电动"],
+    ["车载智能系统","D-Life 5.0|D-Life 6.0"],
+    ["车载智能系统","SYNC|SYNC+"],
+    ["辅助驾驶系统","Co-Pilot360|Co-Pilot360 2.1|Co-Pilot360 2.2"],
+    ["辅助驾驶系统","HUAWEI ADS|华为乾崑智驾ADS 5 Pro|华为乾崑智驾ADS 5高阶版"],
+    ["辅助驾驶系统","DiPilot 300|天神之眼C(DiPilot 100)"],
+    ["辅助驾驶芯片","NVIDIA DRIVE Orin N|英伟达 Orin-X"],
+    ["辅助驾驶芯片","NVIDIA DRIVE AGX Thor|英伟达 Drive Thor-U"],
+    ["辅助驾驶芯片","NVIDIA DRIVE Orin X*4|1颗 英伟达 Drive Orin-X"],
+    ["辅助驾驶芯片","● NVIDIA DRIVE Orin N|○ 英伟达 Orin-N"],
+    ["车载智能芯片","高通骁龙8155|高通骁龙8155P"]
+  ]) {
+    h.initializeRows([{...row("仅懂车帝",2026,"甲"),...extra,[key]:raw}]);
+    const r=h.state.rows[0],n=h.fieldNotes(r).get(key);
+    assert.ok(!n?.resolution,raw);
+    assert.ok(String(r[key]).includes("|") || h.flagged(n),raw);
+  }
+});
+
 test("equivalent enum readings respect brands, axles, option grades and distinct versions",()=>{
   const {hooks:h}=catalogueApp();
   function compare(brand,key,left,right) {
