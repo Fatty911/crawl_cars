@@ -94,3 +94,27 @@ def test_latin_brand_names_are_accepted_while_junk_rejected() -> None:
         row = _model_y_row(品牌=junk, 车系="MG7")
         assert not CRAWLER.is_real_config_row(row), junk
         assert CRAWLER.identity_quality_counts([row])["invalid_brand"] == 1, junk
+
+
+def test_enrich_identity_emits_canonical_yiche_model_url() -> None:
+    row = {"品牌": "别克", "车系": "别克至境L7", "车型名称": "25款 增程版 302km 尊享版", "年款": "2025", "车款ID": "182519"}
+    CRAWLER.enrich_identity([row], "https://car.yiche.com/biekezhijingl7/peizhi/")
+    assert row["易车车型ID"] == "182519"
+    assert row["易车车型链接"] == "https://car.yiche.com/biekezhijingl7/m182519/peizhi/"
+    assert not CRAWLER.is_real_config_row(dict(row, 易车上市状态="approved"))
+
+    fallback_row = {"品牌": "别克", "车系": "别克至境L7", "车型名称": "25款 增程版 302km 尊享版", "年款": "2025", "车款ID": "182519"}
+    CRAWLER.enrich_identity([fallback_row], "https://car.yiche.com/serial-12345/peizhi/")
+    assert fallback_row["易车车型ID"] == "182519"
+    assert "易车车型链接" not in fallback_row
+
+
+def test_model_url_rejects_untrusted_paths_and_conflicting_ids():
+    for suffix in ("api", "serial-123", "a/../brand", "brand?other=1", "brand#fragment", "brand/m1"):
+        assert not CRAWLER.canonical_yiche_model_url(f"https://car.yiche.com/{suffix}/", "182519")
+    assert not CRAWLER.canonical_yiche_model_url("https://example.com/brand/", "182519")
+    assert not CRAWLER.canonical_yiche_model_url("https://car.yiche.com/brand/", "0")
+    for other in ("易车车型ID", "车款ID_易车"):
+        row = {"车型名称": "25款 标准", "车款ID": "182519", other: "1000"}
+        CRAWLER.enrich_identity([row], "https://car.yiche.com/brand/peizhi/")
+        assert "易车车型链接" not in row

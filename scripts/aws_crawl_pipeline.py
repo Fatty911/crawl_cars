@@ -7,6 +7,7 @@ import argparse
 import base64
 import fcntl
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -40,6 +41,8 @@ PAGE_MIRRORS = {
 GITLAB_PAGES_BASE = "https://crawl-cars-5b0684.gitlab.io/"
 CNB_ACCEPTANCE_STAGES = ("验收AWS原始镜像（不爬取、不自驱修复）", "验收已处理 Pages 制品")
 PROCESSED_RELEASE = r"cnb-data-[0-9]{8}-remerged-verified-r[1-9][0-9]*a[1-9][0-9]*"
+MAX_PAGE_ASSET_BYTES = 512 * 1024 * 1024
+MAX_PAGE_READBACK_BYTES = 2 * 1024 * 1024 * 1024
 SOURCES = {
     "autohome": ("scripts.collect_aws_autohome", "autohome-source.json", "scripts/test_autohome.py"),
     "dongchedi": ("scripts.refresh_aws_dongchedi", "dongchedi-source.json", "scripts/crawl_dongchedi.py"),
@@ -340,21 +343,51 @@ class Actions:
         return json.loads(result.stdout) if result.stdout.strip() else None
 
 
-def page_get(url, maximum):
+class PageReader:
+    """Keep small control documents as bytes, hash data assets incrementally."""
+
+    def __init__(self, fetch):
+        self.fetch = fetch
+
+    def __call__(self, url, maximum):
+        def document(response):
+            payload = response.read(maximum + 1)
+            if not payload or len(payload) > maximum:
+                raise Pending("Pages document is empty or oversized")
+            return payload
+
+        return self.fetch(url, document)
+
+    def asset_digest(self, url, size):
+        def checksum(response):
+            remaining = size
+            result = hashlib.sha256()
+            while remaining:
+                block = response.read(min(1024 * 1024, remaining))
+                if not block or len(block) > remaining:
+                    return None
+                result.update(block)
+                remaining -= len(block)
+            return None if response.read(1) else result.hexdigest()
+
+        return self.fetch(url, checksum)
+
+
+@PageReader
+def page_get(url, consume):
     platforms.https_url(url)
     request = urllib.request.Request(url, headers={"Cache-Control": "no-cache", "User-Agent": "aws-crawl-provenance"})
     try:
-        with urllib.request.build_opener(platforms.NoRedirect()).open(request, timeout=30) as response:
-            payload = response.read(maximum + 1)
-            if response.status != 200 or not payload or len(payload) > maximum:
-                raise PipelineError("Pages health response is empty, oversized or unsuccessful")
+        with urllib.request.build_opener(platforms.NoRedirect()).open(request, timeout=60) as response:
+            if response.status != 200:
+                raise PipelineError("Pages health response is unsuccessful")
+            return consume(response)
     except urllib.error.HTTPError as error:
         if error.code in (401, 403):
             raise ReadbackPermissionDenied("Pages readback authorization denied") from None
         raise Pending("Pages readback unavailable; cursor was not advanced") from None
-    except OSError:
+    except (OSError, http.client.HTTPException):
         raise Pending("Pages readback unavailable; cursor was not advanced") from None
-    return payload
 
 
 def verify_page_data(manifest, base, get_page):
@@ -397,22 +430,27 @@ def verify_page_data(manifest, base, get_page):
             digest, size = expected[name]
             if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
                 raise ValueError("missing exact asset digest")
-            if type(size) is not int or not 0 < size <= raw.MAX_ASSET_BYTES:
+            if type(size) is not int or not 0 < size <= MAX_PAGE_ASSET_BYTES:
                 raise ValueError("invalid asset byte bound")
             total += size
-            if total > 512 * 1024 * 1024:
+            if total > MAX_PAGE_READBACK_BYTES:
                 raise ValueError("data readback exceeds total byte budget")
             assets[path] = {"sha256": digest, "size": size}
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         raise Pending("Pages data asset inventory is invalid") from error
     for name, entry in assets.items():
         try:
-            payload = get_page(base + quote(name, safe="/"), entry["size"])
+            url = base + quote(name, safe="/")
+            if isinstance(get_page, PageReader):
+                actual = get_page.asset_digest(url, entry["size"])
+            else:
+                payload = get_page(url, entry["size"])
+                actual = hashlib.sha256(payload).hexdigest() if len(payload) == entry["size"] else None
         except ReadbackPermissionDenied:
             raise
         except PipelineError as error:
             raise Pending("Pages data asset is not yet available") from error
-        if len(payload) != entry["size"] or hashlib.sha256(payload).hexdigest() != entry["sha256"]:
+        if actual != entry["sha256"]:
             raise Pending("Pages data asset bytes differ from the verified manifest: " + name)
     return assets
 
@@ -698,7 +736,7 @@ def _dispatch_processing_run(state, plan, actions, save, get_page, *, retry_coun
     save()
 
 
-def advance_processing(state, plan, actions, save, get_page=page_get):
+def advance_processing(state, plan, actions, save, get_page=page_get, *, readback_only=False):
     process = plan["processing"]
     follow_proc = process.get("follow_ref") is True
     tag, producer = state["tag"], plan["producer_commit"]
@@ -710,6 +748,8 @@ def advance_processing(state, plan, actions, save, get_page=page_get):
     )
     if native_followup and dispatch.get("status") == "accepted":
         return
+    if readback_only and not dispatch.get("run_id"):
+        raise PipelineError("readback requires an existing dispatch")
     if not dispatch:
         _dispatch_processing_run(state, plan, actions, save, get_page)
     if "run_id" not in dispatch:
@@ -747,6 +787,8 @@ def advance_processing(state, plan, actions, save, get_page=page_get):
     if run.get("status") != "completed":
         raise Pending("exact processing run is still pending")
     if run.get("conclusion") != "success":
+        if readback_only:
+            raise Pending("readback cannot retry or replace a failed processing run")
         reconciled_run = None
         if follow_proc:
             try:
@@ -874,7 +916,8 @@ def private_gitlab_page_reader(base, token):
     target = urlsplit(base)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), platforms.NoRedirect())
 
-    def get(url, maximum):
+    @PageReader
+    def get(url, consume):
         supplied = urlsplit(url)
         if (supplied.scheme != target.scheme or supplied.netloc != target.netloc
                 or not supplied.path.startswith(target.path) or supplied.query or supplied.fragment):
@@ -882,17 +925,16 @@ def private_gitlab_page_reader(base, token):
         request = urllib.request.Request(url, headers={"Authorization": "Bearer " + token,
                     "Cache-Control": "no-cache", "User-Agent": "aws-crawl-provenance"})
         try:
-            with opener.open(request, timeout=30) as response:
-                payload = response.read(maximum + 1)
-                if response.status != 200 or not payload or len(payload) > maximum:
-                    raise Pending("GitLab Pages returned an unsuccessful or oversized response")
+            with opener.open(request, timeout=60) as response:
+                if response.status != 200:
+                    raise Pending("GitLab Pages returned an unsuccessful response")
+                return consume(response)
         except urllib.error.HTTPError as error:
             if error.code in (401, 403):
                 raise ReadbackPermissionDenied("GitLab Pages readback authorization denied") from None
             raise Pending("authenticated GitLab Pages readback unavailable") from None
-        except OSError:
+        except (OSError, http.client.HTTPException):
             raise Pending("authenticated GitLab Pages readback unavailable") from None
-        return payload
 
     return get
 
@@ -1385,8 +1427,35 @@ def native_release_credentials(remotes):
     return tokens
 
 
-def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
+def require_published_batch(state, plan, tag):
+    """A newer reader may finish only a fully published, immutable predecessor."""
+    dispatch = state.get("dispatch") or {}
+    if (not tag or tag != state.get("tag") or state.get("complete") or state.get("quarantined")
+            or dispatch.get("raw_tag") != tag or dispatch.get("status") not in {"pending", "accepted"}
+            or type(dispatch.get("run_id")) is not int or dispatch["run_id"] <= 0
+            or not re.fullmatch(r"[a-f0-9]{64}", state.get("raw_manifest_sha256", ""))
+            or not state.get("targets") or state["targets"].keys() != state.get("sources", {}).keys()
+            or not all(state.get("mirrors", {}).get(k, {}).get("verified") is True for k in plan["platforms"])
+            or plan["platforms"]["gitlab"].get("pages") or plan["platforms"]["cnb"].get("acceptance")):
+        raise PipelineError("readback requires the exact pending run and all verified raw mirrors")
+
+
+def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT, finish_published=None, reader_plan=None):
+    if (finish_published is None) != (reader_plan is None):
+        raise PipelineError("readback requires both an exact tag and a pinned reader plan")
+    if finish_published is not None:
+        if not apply or Path(plan_path) != PLAN or repo != ROOT:
+            raise PipelineError("readback requires the installed production plan")
+        reader, reader_pin = validate_plan(reader_plan, ROOT)
+        producer = private_json(PLAN)["producer_commit"]
+        raw.validate_identity(finish_published, producer)
+        repo = Path("/opt") / ("crawl-cars-release-" + producer[:12])
     plan, fingerprint = validate_plan(plan_path, repo)
+    if finish_published is not None:
+        if (plan["mode"] != "aws-production" or reader["plan_id"] == plan["plan_id"]
+                or any(plan.get(k) != reader.get(k) for k in
+                       ("mode", "python", "network", "platforms", "processing", "schedule"))):
+            raise PipelineError("reader cannot change the installed production contract")
     if not apply:
         return {"status": "DRY_RUN_VALIDATED", "fingerprint": fingerprint, "remote_writes": 0, "collector_calls": 0}
     if Path(plan_path) != PLAN:
@@ -1407,6 +1476,10 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
         state = private_json(path) if path.exists() else {"fingerprint": fingerprint}
         if state.get("fingerprint") != fingerprint:
             raise PipelineError("durable state belongs to a different plan/source; preserve it")
+        if finish_published is not None:
+            require_published_batch(state, plan, finish_published)
+            if validate_plan(reader_plan, ROOT)[1] != reader_pin:
+                raise PipelineError("reader drift before published batch verification")
         schedule = plan.get("schedule")
         ctx = _schedule_context(schedule, datetime.now(timezone.utc)) if schedule is not None else None
         today = ctx["period"] if ctx is not None else datetime.now(timezone.utc).strftime("%Y%m%d")
@@ -1555,7 +1628,11 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
             raise PipelineError("source drift before processing dispatch")
         pending = None
         try:
-            advance_processing(state, plan, Actions(plan["platforms"]["github"]["repo"]), save)
+            actions = Actions(plan["platforms"]["github"]["repo"])
+            if finish_published is not None:
+                advance_processing(state, plan, actions, save, readback_only=True)
+            else:
+                advance_processing(state, plan, actions, save)
         except (Pending, QuarantineBatch) as error:
             # Replicate during processing without advancing the cursor early.
             pending = error
@@ -1594,6 +1671,10 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT):
             api = platforms.Api(platforms.CNB, tokens.get("cnb_build", tokens["cnb"]))
             advance_cnb_acceptance(state, cnb, plan["producer_commit"], api, save)
         advance_public_page_mirrors(state, plan["processing"].get("page_mirrors", []), plan["producer_commit"], save)
+        if finish_published is not None:
+            if validate_plan(reader_plan, ROOT)[1] != reader_pin:
+                raise PipelineError("reader drift during published batch verification")
+            state["readback_consumer_commit"] = reader["producer_commit"]
         state["completed_at"] = datetime.now(timezone.utc).isoformat()
         state["complete"] = True
         save()
@@ -1608,9 +1689,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", type=Path, default=PLAN)
     parser.add_argument("--apply", action="store_true", help="requires installed AWS-only private plan; default is zero-write dry-run")
+    parser.add_argument("--finish-published", help="verify this already dispatched predecessor without recollecting")
+    parser.add_argument("--reader-plan", type=Path, help="separately validated plan for the new consumer checkout")
     args = parser.parse_args()
     try:
-        print(json.dumps(execute(args.plan, apply=args.apply), ensure_ascii=False, sort_keys=True))
+        print(json.dumps(execute(args.plan, apply=args.apply, finish_published=args.finish_published,
+                                 reader_plan=args.reader_plan), ensure_ascii=False, sort_keys=True))
     except Pending as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(75) from None
