@@ -7,6 +7,55 @@ import pytest
 from deploy.oem import trim_tables as tables
 
 
+def test_mazda_decodes_only_static_tables_and_binds_versions_to_their_column():
+    sheet = ('let m={纯电:{carVersions:[{name:"纯电600 Pro",price:"¥145,900起"},'
+             '{name:"纯电600 Max",price:"160,900起"}],sections:[{items:['
+             '{label:"长×宽×高（mm）",values:["4850x1935x1620","4850x1935x1620"]},'
+             '{label:"轴距（mm）",values:["2902","2902"]},'
+             '{label:"19英寸低风阻轮毂+235/55 R19标准轮胎",values:["●","●"]},'
+             '{label:"21英寸运动轮毂+255/40 R21运动轮胎",values:["—","○"]}'
+             ']}]}},models={"MAZDA EZ-60":m}').encode()
+    site = {
+        tables.MAZDA_COMPARE+"MAZDA+EZ-6": b'<script type="module" src="/_nuxt/base.js"></script>',
+        tables.MAZDA+"/_nuxt/base.js": b'path:"/compare",component:()=>import("./sheet.js")',
+        tables.MAZDA+"/_nuxt/sheet.js": sheet,
+    }
+    raw = tables.mazda_sheet(site.__getitem__)
+    assert tables.mazda_models(raw) == {"MAZDA EZ-60": "m"}
+    doc = tables.mazda_table("MAZDA EZ-60", "m", raw)
+    assert doc["series"] == "马自达EZ-60"
+    first, second = doc["trims"]
+    assert first["price"] == "14.59" and second["values"]["宽(mm)"] == "1935"
+    assert first["tyres"]["前轮胎规格"] == {"235/55R19": "●"}
+    assert second["tyres"]["后轮胎规格"]["255/40R21"] == "○"
+    for invalid in (raw.replace(b'"2902","2902"', b'"2902"'), raw.replace(b'"2902"', b'read()'),
+                    raw.replace(b'"2902"', b'`${read()}`')):
+        with pytest.raises(ValueError):
+            tables.mazda_table("MAZDA EZ-60", "m", invalid)
+    with pytest.raises(ValueError):
+        tables.mazda_sheet(lambda url: b'<script type="module" src="https://other.invalid/a.js"></script>')
+
+
+def test_changan_guide_prices_and_colspan_do_not_infer_missing_wheel_options():
+    page = """<title>CS85COUPE-配置参数</title>
+    <table class="pzb-top pzb_title">
+      <tr><td colspan="2">车型</td><td colspan="2">1.5T</td></tr>
+      <tr><td>豪华型</td><td>尊贵型</td></tr>
+      <tr><td colspan="2">官方指导价</td><td>11.99万元</td><td>13.79万元</td></tr></table>
+    <table class="pzb-top">
+      <tr><td colspan="2">长*宽*高（mm）</td><td colspan="2">4728*1845*1665</td></tr>
+      <tr><td colspan="2">轴距（mm）</td><td colspan="2">2705</td></tr>
+      <tr><td colspan="2">轮胎规格</td><td>225/60R18</td><td>225/55R19或225/60R18</td></tr></table>"""
+    doc = tables.changan_table("cs85", page.encode())
+    a, b = doc["trims"]
+    assert a["name"] == "1.5T豪华型" and a["price"] == "11.99"
+    assert b["values"]["轴距(mm)"] == "2705" and b["price"] == "13.79"
+    assert a["tyres"]["后轮胎规格"] == {"225/60R18": "●"} and "tyres" not in b
+    for token in ("官方指导价", "CS85COUPE", "轴距（mm）"):
+        with pytest.raises(ValueError):
+            tables.changan_table("cs85", page.replace(token, "其他").encode())
+
+
 def test_consumption_requires_units_and_never_guesses_cycle_from_source():
     column = "百公里耗电量(kWh/100km)"
     for cycle in ("CLTC", "WLTC", "NEDC", "WLTP", "EPA"):

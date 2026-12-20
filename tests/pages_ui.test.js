@@ -408,6 +408,7 @@ function loadAppForTest(Clock = Date) {
     /\}\(\)\);\s*$/,
     `window.CARS_TEST_HOOKS = {
       pairedCatalogue, renderEquipmentText, renderFactCell, gridBounds, gridText, skuProviderConflict: skuProviderConflict,
+      skuDetails, marketKey: MARKET,
       atomicSources: typeof atomicSources === "function" ? atomicSources : undefined,
       fieldNotes: row => row[AUDIT].notes, flagged, combineMakerFeeds, loadMakerFeed,
       getFilteredRows: getFilteredRows,
@@ -921,7 +922,7 @@ test("core energy, dimensions and rear-wheel steering have the requested default
     "能源类型": "纯电动", "长*宽*高(mm)": "5000*1900*1500"
   })]);
   const conditions = Object.fromEntries(hooks.state.config.conditions.map(c => [c.id, c]));
-  assert.equal(hooks.state.featureFilters.energy_type.join(","), "bev");
+  assert.equal(hooks.state.featureFilters.energy_type, undefined);
   assert.equal(hooks.state.rangeFilters.vehicle_length, undefined);
   assert.ok(hooks.conditionMatches({ "长(mm)": "5001mm" }, conditions.vehicle_length));
   hooks.renderCenterFilters();
@@ -944,12 +945,15 @@ test("core energy, dimensions and rear-wheel steering have the requested default
   assert.equal(hooks.state.rangeFilters.curb_weight.max, "2200");
   assert.equal(hooks.conditionMatches({ "高(mm)": "1501" }, conditions.vehicle_height), false);
   assert.equal(hooks.conditionMatches({}, conditions.vehicle_height), false);
+  assert.ok(hooks.conditionMatches({ "能源类型": "增程式" }, conditions.energy_type));
+  hooks.state.featureFilters.energy_type = ["bev"];
   assert.ok(hooks.conditionMatches({ "能源类型": "纯电动|纯电" }, conditions.energy_type));
   assert.equal(hooks.conditionMatches({ "能源类型": "增程式纯电动" }, conditions.energy_type), false);
   assert.equal(hooks.conditionMatches({ "能源类型": "纯电动|汽油" }, conditions.energy_type), false);
+  hooks.restoreDefaultFilters();
   hooks.renderCenterFilters();
   const inputs = descendants(elements.get("centerConditionList")).filter(node => node.type === "checkbox" && node.dataset.conditionId === "energy_type");
-  assert.equal(inputs.filter(node => node.checked).map(node => node.dataset.conditionChoice).join(","), "bev");
+  assert.equal(inputs.filter(node => node.checked).map(node => node.dataset.conditionChoice).join(","), "");
   const rangeExtender = inputs.find(node => node.dataset.conditionChoice === "erev");
   rangeExtender.checked = true;
   elements.get("centerConditionList").dispatch("change", { target: rangeExtender });
@@ -1651,9 +1655,9 @@ test("Pages defaults to filter center and shares filters with table result set",
   assert.equal(elements.get("tableRegion").hidden, false);
   assert.equal(elements.get("cardList").hidden, true);
   assert.equal(elements.get("cardToolbar").hidden, true);
-  // 数据表模式的位置契约：workspace 带 mode-table（CSS 把 table 放回主栏），hero 让位。
+  // 数据表模式的位置契约：workspace 带 mode-table（CSS 把 table 放回主栏），保留结果数。
   assert.ok(String(elements.get("workspace").className).split(/\s+/).includes("mode-table"));
-  assert.equal(elements.get("centerHero").hidden, true);
+  assert.equal(elements.get("centerHero").hidden, false);
 
   const html = fs.readFileSync(path.join(__dirname, "..", "docs", "index.html"), "utf8");
   const css = fs.readFileSync(path.join(__dirname, "..", "docs", "styles.css"), "utf8");
@@ -1800,7 +1804,7 @@ test("Pages default visible columns include listing time and range/enum filter c
 });
 
 
-test("Pages range defaults keep acceleration at most 7, speed at least 180, and EV range at least 150 without a cap", () => {
+test("Pages range defaults keep acceleration at most 7, speed at least 180, and EV range at least 200 without a cap", () => {
   const config = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "docs", "filter_conditions.json"), "utf8"));
   const ranges = Object.fromEntries(config.conditions.filter((condition) => condition.type === "range").map((condition) => [
     condition.id,
@@ -1808,8 +1812,8 @@ test("Pages range defaults keep acceleration at most 7, speed at least 180, and 
   ]));
   assert.deepEqual(ranges.zero_to_hundred, { min: "0", max: "7" });
   assert.deepEqual(ranges.top_speed, { min: "180", max: "" });
-  assert.deepEqual(ranges.ev_range, { min: "150", max: "" });
-  assert.deepEqual(ranges.turning_radius, { min: "", max: "5.5" });
+  assert.deepEqual(ranges.ev_range, { min: "200", max: "" });
+  assert.deepEqual(ranges.turning_radius, { min: "", max: "5.7" });
   assert.deepEqual(ranges.drag_coefficient, { min: "", max: "0.25" });
 
   const { hooks } = loadAppForTest();
@@ -1817,9 +1821,9 @@ test("Pages range defaults keep acceleration at most 7, speed at least 180, and 
     msrp: { min: "", max: "35" },
     zero_to_hundred: { min: "0", max: "7" },
     top_speed: { min: "180", max: "" },
-    ev_range: { min: "150", max: "" },
+    ev_range: { min: "200", max: "" },
     curb_weight: { min: "", max: "2200" },
-    turning_radius: { min: "", max: "5.5" },
+    turning_radius: { min: "", max: "5.7" },
     drag_coefficient: { min: "", max: "0.25" }
   });
 });
@@ -1951,7 +1955,8 @@ test("Pages mobile layout keeps text readable, controls touchable, and the wide 
   const tableWrap = declarations(mobile, ".table-wrap");
   assert.match(tableWrap, /overflow-x:\s*auto/);
   assert.match(tableWrap, /-webkit-overflow-scrolling:\s*touch/);
-  assert.match(declarations(mobile, ".toolbar"), /flex-direction:\s*column/);
+  assert.match(declarations(mobile, ".toolbar"), /display:\s*grid/);
+  assert.match(declarations(mobile, ".toolbar .text-button"), /grid-column:\s*span 2/);
   assert.match(declarations(mobile, ".center-condition-item"), /max-width:\s*100%/);
   assert.match(declarations(mobile, ".center-range-label"), /flex-wrap:\s*wrap/);
 
@@ -2087,14 +2092,14 @@ test("Pages restore-default semantics are schema-driven for range and energy con
   assert.deepEqual(JSON.parse(JSON.stringify(hooks.state.rangeFilters)), {
     msrp: { min: "", max: "35" },
     zero_to_hundred: { min: "0", max: "7" },
-    ev_range: { min: "150", max: "" },
+    ev_range: { min: "200", max: "" },
     top_speed: { min: "180", max: "" },
-    turning_radius: { min: "", max: "5.5" },
+    turning_radius: { min: "", max: "5.7" },
     drag_coefficient: { min: "", max: "0.25" },
     vehicle_height: { min: "", max: "1500" },
     curb_weight: { min: "", max: "2200" }
   });
-  assert.equal(hooks.state.featureFilters.energy_type.join(","), "bev");
+  assert.equal(hooks.state.featureFilters.energy_type, undefined);
   assert.equal(hooks.state.search, "");
   assert.equal(elements.get("globalSearch").value, "");
   assert.equal(Object.keys(hooks.state.featureFilters).length,
@@ -2133,14 +2138,14 @@ test("Pages first load renders and applies acceleration, speed, and EV range def
   const tags = elements.get("selectedTags").children.map((tag) => tag.textContent);
   assert.ok(tags.includes("百公里加速 ≤7"));
   assert.ok(tags.includes("最高车速 ≥180"));
-  assert.ok(tags.includes("纯电续航 ≥150"));
+  assert.ok(tags.includes("纯电续航 ≥200"));
   const values = {};
   descendants(elements.get("centerConditionList")).forEach((input) => {
     if (input.dataset && input.dataset.side) values[input.dataset.conditionId + ":" + input.dataset.side] = input.value;
   });
   assert.equal(values["zero_to_hundred:max"], "7");
   assert.equal(values["top_speed:min"], "180");
-  assert.equal(values["ev_range:min"], "150");
+  assert.equal(values["ev_range:min"], "200");
   assert.equal(values["ev_range:max"], "");
 });
 
@@ -4239,10 +4244,10 @@ test("turning_radius and drag_coefficient defaults apply allowMissing semantics 
   };
   hooks.initializeRows([
     makeCar("小半径缺风阻", "5.4|5.4m", "-"),
-    makeCar("临界半径低风阻", "5.5m", "0.24"),
+    makeCar("临界半径低风阻", "5.7m", "0.24"),
     makeCar("风阻不可解析", "5.3", "待核实文本"),
     makeCar("风阻过高", "5.3", "0.28"),
-    makeCar("转弯半径过大", "5.7|5.7m", "0.22"),
+    makeCar("转弯半径过大", "5.8|5.8m", "0.22"),
     makeCar("缺少转弯半径", undefined, "0.21"),
   ]);
   hooks.renderEverything();
@@ -4251,7 +4256,7 @@ test("turning_radius and drag_coefficient defaults apply allowMissing semantics 
     ["小半径缺风阻", "临界半径低风阻", "缺少转弯半径"]
   );
   const tags = elements.get("selectedTags").children.map((tag) => tag.textContent);
-  assert.ok(tags.includes("转弯半径 ≤5.5(含空值)"));
+  assert.ok(tags.includes("转弯半径 ≤5.7(含空值)"));
   assert.ok(tags.includes("风阻系数 ≤0.25(含空值)"));
 });
 
@@ -4332,17 +4337,17 @@ test("range filters update results on every repeated toggle and applyFilterRefre
   const maxInput = allNodes.find((n) => n.dataset && n.dataset.conditionId === "turning_radius" && n.dataset.side === "max");
   assert.ok(cb && maxInput);
   assert.equal(cb.checked, true);
-  assert.equal(maxInput.value, "5.5");
+  assert.equal(maxInput.value, "5.7");
 
   // Toggle 1 (uncheck): shows both cars
   cb.checked = false;
   elements.get("centerConditionList").dispatch("change", { target: cb });
   assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["小半径", "大半径"]);
 
-  // Toggle 2 (re-check): restores <=5.5 bound and filters down to 小半径 again!
+  // Toggle 2 (re-check): restores <=5.7 bound and filters down to 小半径 again!
   cb.checked = true;
   elements.get("centerConditionList").dispatch("change", { target: cb });
-  assert.equal(hooks.state.rangeFilters.turning_radius.max, "5.5");
+  assert.equal(hooks.state.rangeFilters.turning_radius.max, "5.7");
   assert.deepEqual(Array.from(hooks.getFilteredRows(), (r) => r["车型名称"]), ["小半径"]);
 
   // Toggle 3 (uncheck) & Toggle 4 (re-check via applyFilterRefresh):
@@ -5068,7 +5073,7 @@ test("clearCoreFilters clears all filters in one click and restoreCoreDefaults r
   assert.equal(hooks.getFilteredRows().length, 1);
 
   elements.get("restoreCoreDefaults").dispatch("click");
-  assert.deepEqual(Array.from(hooks.state.featureFilters.energy_type || []), ["bev"]);
+  assert.deepEqual(Array.from(hooks.state.featureFilters.energy_type || []), []);
   assert.equal("drive_mode" in hooks.state.featureFilters, false);
   assert.ok(Object.keys(hooks.state.rangeFilters).length > 0);
   assert.equal(hooks.getFilteredRows().length, 0);
@@ -5337,7 +5342,7 @@ test("zero_to_hundred caps max at 10, range inputs validate relative min/max wit
   assert.equal(zMin.value, "7");
   assert.equal(hooks.state.rangeFilters.zero_to_hundred.min, "7");
 
-  // ev_range: typing "5" -> "50" -> "500" when min=150 produces "150 ≤ 纯电续航 ≤ 500"; committing "100" clamps to 150
+  // ev_range: typing "5" -> "50" -> "500" when min=200 produces "200 ≤ 纯电续航 ≤ 500"; committing "100" clamps to 200
   const evMax = findCenterInput("ev_range", "max");
   for (const draft of ["5", "50"]) {
     evMax.value = draft;
@@ -5348,11 +5353,11 @@ test("zero_to_hundred caps max at 10, range inputs validate relative min/max wit
   elements.get("centerConditionList").dispatch("input", { target: evMax });
   assert.equal(evMax.value, "500");
   tags = elements.get("selectedTags").children.map((t) => t.textContent);
-  assert.ok(tags.includes("150 ≤ 纯电续航 ≤ 500"), `tags=${tags}`);
+  assert.ok(tags.includes("200 ≤ 纯电续航 ≤ 500"), `tags=${tags}`);
 
   evMax.value = "100";
   elements.get("centerConditionList").dispatch("change", { target: evMax });
-  assert.equal(evMax.value, "150");
+  assert.equal(evMax.value, "200");
 
   // Table header numeric range inputs enforce hardMax=10, relative bounds, and format chip "4 ≤ 百公里加速(s) ≤ 7"
   hooks.clearAllFilters();
@@ -6110,6 +6115,81 @@ function catalogueApp() {
   return app;
 }
 
+test("result count lives in the compact result card after scope and before sorting",()=>{
+  const page=fs.readFileSync(path.join(__dirname,"../docs/index.html"),"utf8");
+  const start=page.indexOf('id="centerHero"'), count=page.indexOf('id="visibleCount"');
+  assert.ok(page.indexOf('id="saleScopeAll"')<start && start<count && count<page.indexOf('id="cardToolbar"'));
+  assert.equal(page.match(/id="visibleCount"/g).length,1);
+  assert.ok(!page.slice(0,start).includes("当前结果"));
+});
+
+test("SKU expansion retains only provider anchors and disputed readings",()=>{
+  const {hooks:h}=catalogueApp();
+  h.initializeRows([{...row("仅懂车帝",2026,"甲"),懂车帝车型ID:"98765"}]);
+  const r=h.state.rows[0], notes=h.fieldNotes(r);
+  notes.clear();
+  notes.set("轴距(mm)",{status:"原始记录",facts:[{source:"懂车帝",text:"2900"}]});
+  notes.set("扬声器数量",{status:"冲突",facts:[{source:"懂车帝",text:"9"},{source:"汽车之家",text:"12"}],
+    official:{url:"https://example.invalid/ref",date:"2026-12-17",value:"9"}});
+  r[h.marketKey]=[{field:"远程启动",date:"2026-12-17",url:"https://example.invalid/obs",source:"懂车帝",value:"支持"}];
+  const details=h.skuDetails(r,"甲");details.open=true;details.dispatch("toggle");details.dispatch("toggle");
+  const all=descendants(details),anchors=all.filter(x=>x.tagName==="A");
+  assert.equal(anchors.length,1);
+  assert.match(anchors[0].textContent,/懂车帝/);
+  const text=all.map(n=>n.textContent).join(" ");
+  assert.match(text,/1 项待核/);assert.match(text,/扬声器数量/);assert.match(text,/汽车之家：12/);
+  assert.doesNotMatch(text,/其他来源记录|官网对照|远程启动|2026-12-17|轴距/);
+});
+
+test("status-only metadata never creates a brown empty cell or a fake enum term",()=>{
+  const {hooks:h}=catalogueApp(),key="OTA升级";
+  h.initializeRows([{...row("仅懂车帝",2026,"甲"),[key]:"标配"},
+    {...row("仅懂车帝",2026,"乙"),[key]:"○ 暂无价格"}]);
+  for (const [i,r] of h.state.rows.entries()) {
+    const td={className:"",children:[],appendChild(n){this.children.push(n);}};
+    h.renderFactCell(td,h.formatTableCellDisplayText(key,r[key],r),null,r,key,120);
+    assert.equal(td.children[0]?.textContent,i===0?"标配":"选配");
+    assert.doesNotMatch(td.className,/availability-hint/);
+  }
+  assert.deepEqual(Array.from(h.enumChoices(key)),[]);
+  const cell={className:"",textContent:""};
+  h.renderFactCell(cell,"-",null,{"前制动器类型":"●"},"前制动器类型",120);
+  assert.equal(cell.textContent,"-");assert.doesNotMatch(cell.className,/availability-hint/);
+});
+
+test("compatible granularity and spelling keep distinct measurements disputed",()=>{
+  const {hooks:h}=catalogueApp();
+  for (const [field,a,b,warning] of [
+    ["车内氛围灯","多色","256色",false],["车内氛围灯","64色","256色",true],
+    ["车载智能芯片","龍鷹一号","龙鹰一号",false],["车载智能芯片","高通骁龙8295","高通骁龙8295P",true],
+    ["车载智能芯片","2颗 高通骁龙8155","高通骁龙8155*2",false],
+    ["变速箱类型","CVT无级变速(模拟10挡)","无级变速箱(CVT)",false],
+    ["摄像头数量","5","6",true],["备胎","无备胎","●",true]
+  ]) {
+    h.initializeRows([{...row("懂车帝+汽车之家",2026,"样本"),[field]:"懂车帝:"+a+"|汽车之家:"+b}]);
+    assert.equal(!!h.flagged(h.fieldNotes(h.state.rows[0]).get(field)),warning,field+" "+a+" "+b);
+  }
+});
+
+test("manufacturer model tables require exact domain, series, price, powertrain, version and dimensions",()=>{
+  const {hooks:h}=catalogueApp(), field="前轮胎规格";
+  const proof={id:"mazda:ez-60",title:"MAZDA EZ-60",url:"https://www.changan-mazda.com.cn/compare/?name=MAZDA+EZ-60",
+    series:"马自达EZ-60",year:"",checked:Math.floor(Date.now()/1000),sha256:"a".repeat(64),
+    trims:[{name:"纯电600Max",fuel:"纯电",price:"16.09",values:{"长(mm)":"4850","宽(mm)":"1935","轴距(mm)":"2902"},
+      tyres:{[field]:{"235/55R19":"●","255/40R21":"○"}}}]};
+  const car={...row("仅懂车帝",2026,"2026款 纯电版 600km Max版"),品牌:"马自达",车系:proof.series,
+    能源类型:"纯电动",官方指导价:"16.09万","长(mm)":"4850","轴距(mm)":"2902",[field]:"235/55 R19 / 255/40 R21"};
+  function show(diff={},doc=proof) {
+    h.state.trimFeeds=[{version:1,documents:[doc]}];
+    h.initializeRows([{...car,...diff}]);const r=h.state.rows[0];
+    return h.formatTableCellDisplayText(field,r[field],r);
+  }
+  assert.equal(show(),"● 235/55 R19\n○ 255/40 R21");
+  for(const diff of [{品牌:"长安"},{能源类型:"增程式"},{车型名称:"2026款 纯电版 600km Max激光版"},
+    {官方指导价:"16.19万"},{"轴距(mm)":"2800"}]) assert.doesNotMatch(show(diff),/[●○？]/);
+  assert.doesNotMatch(show({},{...proof,url:"https://example.invalid/"}),/[●○？]/);
+});
+
 test("battery charging is an expandable heading, never a placeholder column or a lost filter", () => {
   const {hooks:h,elements}=catalogueApp();
   h.initializeRows([{...row("仅懂车帝",2026,"甲"),电池充电:"充电时间|快充接口","快充时间[min]":"15",
@@ -6739,7 +6819,7 @@ test("a provider trim sheet distinguishes standard and optional sizes and counts
   assert.equal(read("摄像头数量"),"● 5\n○ 11");
   assert.equal(read("毫米波雷达数量(个)"),"● 3");
   assert.ok(h.fieldNotes(h.state.rows[0]).get("毫米波雷达数量(个)").facts.length>=2);
-  assert.match(project({年款:"2025"})("前轮胎规格"),/^？/);
+  assert.equal(project({年款:"2025"})("前轮胎规格"),"245/45 R19\n225/50 R18");
   assert.match(project({摄像头数量:"4|6"})("摄像头数量"),/4.*6/);
 });
 

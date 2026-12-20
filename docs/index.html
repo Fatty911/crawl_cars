@@ -38,10 +38,6 @@
       <main class="workspace" id="workspace">
         <section class="summary-strip" aria-label="数据概览">
           <div>
-            <span class="summary-label">当前结果</span>
-            <strong id="visibleCount">0</strong>
-          </div>
-          <div>
             <span class="summary-label">全部记录</span>
             <strong id="totalCount">0</strong>
           </div>
@@ -69,14 +65,6 @@
 
         <div id="factStats" title="按车款属性统计；来源链接数量不代表每项一致。展开车型查看依据。"></div>
         <section class="center-region" id="filterCenter" aria-label="车型筛选中心">
-          <div class="center-hero" id="centerHero">
-            <div>
-              <span class="eyebrow">数据源车型筛选</span>
-              <h2>按功能与核心配置快速找车</h2>
-              <p>先按条件筛选车系，点击车系卡片再查看符合条件的具体车型。</p>
-            </div>
-            <div class="center-count"><strong id="centerVisibleCount">0</strong><span>匹配车系</span></div>
-          </div>
           <div class="center-filters">
             <section>
               <div class="center-section-header">
@@ -107,6 +95,17 @@
           <div class="mobile-filter-actions" id="mobileFilterActions" aria-label="移动端筛选操作">
             <button id="mobileRestoreDefaults" type="button">恢复默认</button>
             <button id="mobileViewResults" type="button" aria-controls="cardList">查看 <strong id="mobileResultCount">0</strong> 个车系</button>
+          </div>
+          <div class="center-hero" id="centerHero">
+            <div class="result-intro">
+              <span class="eyebrow">数据源车型筛选</span>
+              <h2>按功能与核心配置快速找车</h2>
+              <p>先按条件筛选车系，点击车系卡片再查看符合条件的具体车型。</p>
+            </div>
+            <div class="center-count" aria-live="polite">
+              <span>当前结果 <strong id="visibleCount">0</strong> 款</span>
+              <span><strong id="centerVisibleCount">0</strong> 个车系</span>
+            </div>
           </div>
           <div class="card-toolbar" id="cardToolbar">
             <label for="cardSortSelect">卡片排序</label>
