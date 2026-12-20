@@ -7371,13 +7371,16 @@ test("archived AutoHome counts require a separate matching observation, unique i
   const source={brand:"测试品牌",series:"测试车系",year:"2026",name:base.车型名称,price:base.官方指导价,
     sha256:"a".repeat(64),seriesId:"6789",counts:{[f]:"3"}};
   const show=(inputs,patch={})=>{
-    h.state.equipmentSnapshot={autohomeCounts:{[id]:{...source,...patch}}};
+    h.state.config.reviewedEvidence.archivedSensorCounts=[{id,...source,...patch}];
     h.initializeRows(inputs);const r=h.state.rows[0];
     return [r,h.fieldNotes(r).get(k)];
   };
   const [r,n]=show([base,exact]);
   assert.equal(r[k],"3");
   assert.equal(n.resolution.archive,source.sha256);
+  h.state.config.reviewedEvidence.archivedSensorCounts.push({id,...source});
+  h.initializeRows([base,exact]);
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(k)));
   for (const patch of [{sha256:"bad"},{name:"另一版本"},{brand:"乙"},{price:"19万"},
     {year:"2025"},{series:"另一车系"},{counts:{[f]:"5"}}]) {
     assert.ok(h.flagged(show([base,exact],patch)[1]),JSON.stringify(patch));

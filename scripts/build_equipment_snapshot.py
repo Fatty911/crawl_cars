@@ -219,7 +219,8 @@ if __name__ == "__main__":
         result = archived_sensor_counts(args.root, set(selected))
         if not result:
             raise ValueError("empty AutoHome evidence")
-        args.output.write_text(json.dumps(result, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+        entries = [dict(id=uid, **item) for uid, item in sorted(result.items())]
+        args.output.write_text(json.dumps(entries, ensure_ascii=False, sort_keys=True), encoding="utf-8")
         raise SystemExit(0)
     if args.reading_fields:
         selected = json.loads(args.reading_fields.read_bytes())

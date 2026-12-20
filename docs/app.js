@@ -8034,7 +8034,7 @@ const CarsCore = (() => {
     if (direct && choices.length) { return choices; }
   }
 
-  function resolveSensorPackets(row, owner, field) {
+  function resolveSensorPackets(row, owner, field, tables) {
     var column=field==="摄像头数量" ? field : field+"(个)", audit=row[AUDIT].notes;
     var note=audit.get(column);
     if (!flagged(note) || note.official || note.alternatives || note.resolution ||
@@ -8047,7 +8047,7 @@ const CarsCore = (() => {
       // by a historical table. Bind the table to the exact trim and MSRP.
       if (state.marketFeed?.[key]?.trimReadings?.[field] || snapshot.trimReadings?.records?.[key]?.[field]
           || row[EQUIPMENT_FACTS]?.get(field)?.length) { return; }
-      archived=snapshot.autohomeCounts?.[owner.id];
+      archived=tables.get(owner.id);
       if (!archived || !/^[a-f0-9]{64}$/.test(archived.sha256) || !/^[1-9]\d*$/.test(archived.seriesId) ||
           archived.brand!==row["品牌"] || archived.series!==row["车系"] || archived.year!==modelYear(row) ||
           !archived.name || cleanText(archived.name)!==cleanText(row["车型名称"]) ||
@@ -8073,11 +8073,15 @@ const CarsCore = (() => {
   }
 
   function reconcileSensorPackets(rows) {
+    // The verified data release pins the AWS snapshot. Historical tables
+    // follow the reviewed frontend configuration, just like trimEquipment.
+    var tables=CarsCore.uniqueIndex(reviewedRules("archivedSensorCounts")
+      .filter(doc=>doc && typeof doc.id==="string" && /^[1-9]\d{0,11}$/.test(doc.id)),doc=>doc.id);
     var owners=CarsCore.uniqueIndex(rows.flatMap(row=>(row[SKU_SOURCE_LINKS] || [])
       .filter(link=>link.source==="汽车之家").map(link=>({link,row}))),item=>item.link.id);
     owners.forEach(function (entry) {
       if (!entry?.row[SENSOR_INPUTS]) { return; }
-      for (var field of LEGACY_TOTALS) { resolveSensorPackets(entry.row,entry.link,field); }
+      for (var field of LEGACY_TOTALS) { resolveSensorPackets(entry.row,entry.link,field,tables); }
     });
     rows.forEach(row=>{ delete row[SENSOR_INPUTS]; });
   }
