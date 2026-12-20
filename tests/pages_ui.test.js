@@ -7235,6 +7235,30 @@ test("quarantine an exact unselected DCD expansion but never an observed grade o
   assert.deepEqual(Array.from(h.numericObservations(k,h.state.rows[0][k])),[5]);
 });
 
+test("a recovered Autohome pair retains only a unique compatible Dongchedi sibling",()=>{
+  const {hooks:h}=catalogueApp();
+  const label="测试车系 2026款 650 标准版";
+  const base={...row("汽车之家+懂车帝",2026,label),车款ID:"75709",懂车帝车型ID:"253833",
+    能源类型:"纯电动","纯电续航(km)":"650","电动机总功率(kW)":"165","电池容量(kWh)":"68.1"};
+  const source={...row("仅汽车之家",2026,label),车款ID:"75709",车款ID_汽车之家:"75709",
+    能源类型:"纯电动","纯电续航(km)":"CLTC:650","电动机总功率(kW)":"165","电池能量(kWh)":"68.1"};
+  const peer={...row("仅懂车帝",2026,"650 标准版"),懂车帝车型ID:"253833",能源类型:"纯电动",
+    "电动机总功率(kW)":"165","电池容量(kWh)":"68.1"};
+  for(const inputs of [[base,source,peer],[peer,base,source],[source,peer,base]]){
+    h.initializeRows(inputs);
+    assert.equal(h.state.rows.length,1);
+  }
+  for(const delta of [{"电池容量(kWh)":"70.1"},{官方指导价:"21万"},{"电动机总功率(kW)":"190"},
+    {车型名称:"650 运动版"},{懂车帝车型ID:"253834"},{能源类型:"增程式"}]){
+    h.initializeRows([base,source,{...peer,...delta}]);
+    assert.equal(h.state.rows.length,2,JSON.stringify(delta));
+  }
+  // The bridge contains both capacities. It cannot reconcile two incompatible endpoints.
+  h.initializeRows([{...base,"电池能量(kWh)":"70.1"},{...source,"电池能量(kWh)":"70.1"},peer]);
+  assert.equal(h.state.rows.length,2);
+  assert.equal(base.车款ID_汽车之家,undefined);
+});
+
 test("the same verified Autohome trim can restore a legacy mixed-source ID without crossing variants",()=>{
   const {hooks:h}=catalogueApp(), k="超声波雷达数量(个)";
   const legacy={...row("汽车之家+懂车帝",2026,"测试车系 2026款 Max"),车款ID:"75527",懂车帝车型ID:"253835",

@@ -3018,6 +3018,38 @@ const CarsCore = (() => {
     return canonicalNames;
   }
 
+  var RECOVERED_AUTOHOME=Symbol("recovered-autohome");
+
+  // An exact Autohome match moves the mixed record out of coarse clustering.
+  // Keep its unique, compatible Dongchedi peer with it. A shared name or a
+  // coincidentally equal unqualified ID is insufficient for this join.
+  function retainDongchediPeers(rows,find,union,members) {
+    var byId=new Map();
+    rows.forEach(function (row,i) {
+      var id=skuProviderIds(row)[1];
+      if (!id || !atomicSources(row["数据来源"]).includes("懂车帝") ||
+          seriesOnlySources(row["数据来源"]).has("懂车帝")) { return; }
+      if (!byId.has(id)) { byId.set(id,[]); }
+      byId.get(id).push(i);
+    });
+    byId.forEach(function (indices,id) {
+      if (indices.length!==2) { return; }
+      var anchors=indices.filter(i=>rows[i][RECOVERED_AUTOHOME]);
+      if (anchors.length!==1) { return; }
+      var index=anchors[0], other=indices.find(i=>i!==index);
+      var anchor=rows[index], peer=rows[other], root=find(index);
+      if (root===find(other) || members[find(other)].length!==1 || members[root].length!==2 ||
+          !members[root].some(i=>i!==index && skuProviderIds(rows[i])[0]===anchor[RECOVERED_AUTOHOME])) { return; }
+      if (cleanText(anchor["品牌"])!==cleanText(peer["品牌"]) ||
+          skuCoarseKey(peer)!==skuCoarseKey(anchor) ||
+          priceSegment(peer["官方指导价"])!==priceSegment(anchor["官方指导价"])) { return; }
+      var links=skuSourceLinks(peer);
+      if (links.length!==1 || links[0].source!=="懂车帝" || links[0].id!==id) { return; }
+      if (!members[root].every(i=>skuCompatible(rows[i],peer))) { return; }
+      union(index,other,false);
+    });
+  }
+
   // A verified archive can have a generic Autohome ID on a mixed row and
   // an explicit one on a native row. Bind the legacy ID before clustering,
   // but never infer a provider from equal bare integers on their own.
@@ -3050,7 +3082,10 @@ const CarsCore = (() => {
       var price=priceSegment(a["官方指导价"]);
       if (!price || Number(price)<=0 || priceSegment(b["官方指导价"])!==price) { return; }
       var bound=Object.assign({},a,{"车款ID_汽车之家":id});
-      if (skuCompatible(bound,b) && !skuProviderConflict(bound,b,false)) { result[index]=bound; }
+      if (skuCompatible(bound,b) && !skuProviderConflict(bound,b,false)) {
+        bound[RECOVERED_AUTOHOME]=id;
+        result[index]=bound;
+      }
     });
     return result;
   }
@@ -3153,6 +3188,7 @@ const CarsCore = (() => {
     });
     var canonicalNames = attachVerifiedSkuPairs(rows, find, union);
     attachExistingDongchediEvidence(rows, find, union, members);
+    retainDongchediPeers(rows,find,union,members);
     var blocks = {};
     rows.forEach(function (row, index) {
       var root = find(index);
