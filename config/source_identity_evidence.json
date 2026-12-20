@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "purpose": "Only reconcile saved model names against three directly read official spec identities; no network access in backup workflows and no changes to year, price, configuration or row membership. Raw responses are preserved in the task evidence; selected facts are explicitly excerpts, not raw responses.",
+  "purpose": "Only reconcile saved model names against directly read official spec identities; no network access in backup workflows and no changes to year, price, configuration or row membership. Raw responses are preserved in the task evidence; selected facts are explicitly excerpts, not raw responses.",
   "entries": [
     {
       "spec_id": "72741",
@@ -68,6 +68,35 @@
           "exact_spec_anchor_text": "2024款 1.5TD 2DHT 行政版 7座"
         },
         "excerpt_sha256": "cb5b1b7e70e215ed122b9505fbd7a6d6e952fbec4384153225ca3531c56b51a1"
+      }
+    },
+    {
+      "spec_id": "66184",
+      "series_id": "6095",
+      "brand": "小鹏",
+      "series": "小鹏P5",
+      "declared_year": "2024",
+      "previous_name": "小鹏P5 2024款 智行版",
+      "source": {
+        "kind": "autohome-api-spec",
+        "url": "https://car-web-api.autohome.com.cn/car/param/getParamConf?mode=1&site=1&seriesid=6095&specid=66184",
+        "http_status": 200,
+        "fetched_at_utc": "2026-12-20T06:00:41.536137+00:00",
+        "raw_response_sha256": "1ff85641ac17be13dfe6df8fd01e1ca377c1014e640357ed0d69d27b0ebcafb4",
+        "selected_excerpt": {
+          "specid": 66184,
+          "specname": "2024款 500智行版",
+          "condition": [
+            "固定齿比",
+            "三厢",
+            "前驱",
+            "5",
+            "纯电",
+            "2024"
+          ],
+          "param_name": "小鹏P5 2024款 500智行版"
+        },
+        "excerpt_sha256": "2dc4c0178efd53e9b7a33ae7ded0eb62dae5b0b15205270308e6ce6ac24bc0f3"
       }
     }
   ],

@@ -16,25 +16,26 @@ from verify_publish_superset import verify_superset
 EVIDENCE = ROOT / "config/source_identity_evidence.json"
 EXPECTED = {"72741": "Temerario 2026款 标准版",
             "72435": "捷途山海L9 2024款 1.5TD 2DHT 行政版 5座",
-            "72436": "捷途山海L9 2024款 1.5TD 2DHT 行政版 7座"}
+            "72436": "捷途山海L9 2024款 1.5TD 2DHT 行政版 7座",
+            "66184": "小鹏P5 2024款 500智行版"}
 
 
 def fixture():
     document = json.loads(EVIDENCE.read_bytes())
     rows = [{"车款ID": e["spec_id"], "品牌": e["brand"], "车系": e["series"],
              "车型名称": e["previous_name"], "年款": e["declared_year"],
-             "车系ID": "7759" if e["spec_id"] == "72741" else "7397", "易车上市状态": "approved",
+             "车系ID": e.get("series_id", "7397"), "易车上市状态": "approved",
              "上市时间": e["declared_year"] + ".01",
              "数据来源": "汽车之家+懂车帝", "官方指导价": "23.89万", "配置": "保留所有原始值"}
             for e in document["entries"]]
     return document, rows
 
 
-def test_all_three_observed_names_only_and_idempotent_without_losing_rows():
+def test_all_observed_names_only_and_idempotent_without_losing_rows():
     document, rows = fixture()
     untouched = copy.deepcopy(rows)
     prepared, changes = reconcile(rows, document)
-    assert len(prepared) == len(rows) == len(changes) == 3
+    assert len(prepared) == len(rows) == len(changes) == len(EXPECTED)
     assert rows == untouched
     for before, after in zip(rows, prepared):
         assert after["车型名称"] == EXPECTED[before["车款ID"]]
@@ -98,12 +99,12 @@ def test_strict_identity_comparison_accounts_for_exact_source_supported_renames(
     document, baseline = fixture()
     candidate, _ = reconcile(baseline, document)
     stats = verify_superset(baseline, candidate, strict_identities=True, identity_evidence=document)
-    assert stats["retained_rows"] == 3 and stats["evidenced_name_transitions"] == 3
+    assert stats["retained_rows"] == len(EXPECTED) and stats["evidenced_name_transitions"] == len(EXPECTED)
     assert stats["missing_rows"] == stats["added_rows"] == 0
     report = audit_payload(baseline, candidate, head_sha="fixture", full_validation=True,
                            identity_evidence=document)
     assert report["status"] == "pass", report
-    assert len(report["baseline_identity_transitions"]) == 3
+    assert len(report["baseline_identity_transitions"]) == len(EXPECTED)
     assert report["tolerated_violations"] == []
     with pytest.raises(ValueError, match="missing"):
         verify_superset(baseline, candidate, strict_identities=True)
@@ -133,8 +134,8 @@ def test_audit_requires_reconciled_candidate_and_never_rewrites_it():
                            identity_evidence=document)
     assert rows == before
     assert report["status"] == "blocked"
-    assert len(report["baseline_identity_transitions"]) == 3
-    assert any(value["code"] == "missing_identity" and value["count"] == 3
+    assert len(report["baseline_identity_transitions"]) == len(EXPECTED)
+    assert any(value["code"] == "missing_identity" and value["count"] == len(EXPECTED)
                for value in report["violations"])
 
 
