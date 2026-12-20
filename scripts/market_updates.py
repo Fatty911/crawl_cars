@@ -109,6 +109,27 @@ def _reading(field, text):
     return count[1] if count and int(count[1]) < 80 else None
 
 
+SENSOR_COLUMNS = ("摄像头数量", "毫米波雷达数量", "超声波雷达数量")
+
+
+def unknown_sensor_choices(row):
+    """Describe only a demonstrably unselected list. Never treat its labels as readings."""
+    result = {}
+    for name in SENSOR_COLUMNS:
+        # A real scalar, an option, a partial list or a qualified count defeats
+        # this diagnosis. Legacy records are matched again before use in Pages.
+        if row.get(name) != "待查" or row.get(name + "(个)") not in (None, "", "-"):
+            continue
+        choices = [(k[len(name)+3:], v) for k, v in row.items() if k.startswith(name + " - ")]
+        if not 2 <= len(choices) <= 32:
+            continue
+        if all(re.fullmatch(r"[1-9]\d?", k) and int(k) < 80 and v in ("待查", "", "-") for k, v in choices):
+            unknown = [k for k, v in choices if v == "待查"]
+            if len(unknown) >= 2:
+                result[name] = sorted(unknown, key=int)
+    return result
+
+
 def trim_readings(row):
     """One standard reading with explicit optional alternatives, or no decision."""
     collected = {}
@@ -177,6 +198,18 @@ def update(history, bundle, tag):
             continue
         # This is independent of changes in dealer offers or software. Never
         # interpret a mere count column label as a grade for the selected trim.
+        if key.startswith("懂车帝|"):
+            choices = unknown_sensor_choices(row)
+            title = row.get("车型名称")
+            price = row.get("官方指导价") or row.get("价格")
+            if (choices and isinstance(title, str) and 1 <= len(title) <= 128
+                    and isinstance(price, str) and re.fullmatch(r"[1-9]\d{0,3}(?:\.\d+)?万", price)):
+                record = [tag, title, price, choices]
+                prior = history.get(key, {}).get("unselected")
+                if prior and prior[0] == tag and prior != record:
+                    raise ValueError("inconsistent unselected counts in same AWS batch")
+                if not prior or tag > prior[0]:
+                    history.setdefault(key, {})["unselected"] = record
         for field, (standard, optional) in trim_readings(row).items():
             readings = history.setdefault(key, {}).setdefault("trimReadings", {})
             record = [tag, standard, optional]

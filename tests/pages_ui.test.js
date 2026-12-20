@@ -7202,6 +7202,61 @@ test("canonical sensor columns retain the provider before deciding if a discrepa
   assert.equal(n.official,undefined);
 });
 
+test("quarantine an exact unselected DCD expansion but never an observed grade or a peer",()=>{
+  const {hooks:h}=catalogueApp(),k="摄像头数量",tag="aws-raw-20261208T090000Z";
+  const key="懂车帝|88442|测试品牌|测试车系|2026";
+  const base={...row("仅懂车帝",2026,"示例版"),懂车帝车型ID:"88442",[k]:"待查|7|5"};
+  const record=[tag,"示例版","20万",{[k]:["5","7"]}];
+  const archive={manifests:{[tag]:"c".repeat(64)},records:{},unselected:{[key]:record}};
+  h.state.equipmentSnapshot={trimReadings:archive};
+  h.initializeRows([base]);
+  const r=h.state.rows[0];
+  assert.equal(r[k],undefined);
+  assert.equal(base[k],"待查|7|5");
+  h.clearAllFilters();
+  h.state.columnFilters={[k]:{operator:"range",min:"5",max:"7"}};
+  assert.equal(h.getFilteredRows().length,0);
+  for(const diff of [{车型名称:"另一款"},{官方指导价:"21万"},{年款:"2025"},{懂车帝车型ID:"88443"},
+    {数据来源:"懂车帝+汽车之家"},{[k]:"待查|7|6"},{[k]:"5|7"},{[k]:"待查|5|○ 7"},{[k]:"待查|5|7|9"}]){
+    h.initializeRows([{...base,...diff}]);
+    assert.ok(h.state.rows[0][k],JSON.stringify(diff));
+  }
+  h.state.equipmentSnapshot={trimReadings:{...archive,manifests:{}}};
+  h.initializeRows([base]);assert.ok(h.state.rows[0][k]);
+  h.state.equipmentSnapshot={};h.state.marketFeed={[key]:{unselected:record}};
+  h.initializeRows([base]);assert.equal(h.state.rows[0][k],undefined);
+  h.state.marketFeed[key].trimReadings={摄像头数量:["aws-raw-20261209T050000Z","7",[]]};
+  h.initializeRows([base]);
+  assert.equal(h.state.rows[0][k],"7");
+  delete h.state.marketFeed[key].trimReadings;
+  h.initializeRows([{...base,跨源归并ID:"joined"},{
+    ...row("仅汽车之家",2026,"示例版"),车款ID:"55123",跨源归并ID:"joined",[k]:"5个"}]);
+  assert.equal(h.state.rows.length,1);
+  assert.deepEqual(Array.from(h.numericObservations(k,h.state.rows[0][k])),[5]);
+});
+
+test("the same verified Autohome trim can restore a legacy mixed-source ID without crossing variants",()=>{
+  const {hooks:h}=catalogueApp(), k="超声波雷达数量(个)";
+  const legacy={...row("汽车之家+懂车帝",2026,"测试车系 2026款 Max"),车款ID:"75527",懂车帝车型ID:"253835",
+    能源类型:"增程式","纯电续航(km)":"210|160",超声波雷达数量:"待查|12|3","电动机总功率(kW)":"180"};
+  const native={...row("仅汽车之家",2026,"测试车系 2026款 Max"),车款ID:"75527",车款ID_汽车之家:"75527",
+    能源类型:"增程式","纯电续航(km)":"CLTC:210 / WLTC:160",超声波雷达数量:"3个","电动机总功率(kW)":"180"};
+  h.state.marketFeed={"汽车之家|75527|测试品牌|测试车系|2026":{trimReadings:{"超声波雷达数量":["aws-raw-20261213T020000Z","3",[]]}}};
+  for(const pair of [[legacy,native],[native,legacy]]) {
+    h.initializeRows(pair);
+    assert.equal(h.state.rows.length,1);
+    const r=h.state.rows[0];
+    assert.deepEqual(Array.from(h.numericObservations(k,r[k])),[3]);
+    assert.match(r["纯电续航(km)"],/CLTC:210/);
+  }
+  assert.equal(legacy.车款ID_汽车之家,undefined);
+  for(const diff of [{品牌:"异品牌"},{年款:"2025"},{能源类型:"插电式混合动力"},{官方指导价:"25万"},
+    {"电动机总功率(kW)":"250"},{车型名称:"测试车系 2026款 Max Pro"},{车款ID_汽车之家:"81111"}]){
+    h.initializeRows([legacy,{...native,...diff}]);
+    assert.equal(h.state.rows.length,2,JSON.stringify(diff));
+  }
+});
+
 test("matching trim observations distinguish a grade pair, preserve history and isolate other trims",()=>{
   const {hooks:h}=catalogueApp(), k="毫米波雷达数量(个)", key="汽车之家|81536|测试品牌|测试车系|2026";
   const a="aws-raw-20261213T010000Z",b="aws-raw-20261214T010000Z";

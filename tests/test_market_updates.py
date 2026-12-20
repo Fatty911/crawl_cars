@@ -7,6 +7,49 @@ from scripts.aws_raw_bundle import pack
 from scripts.market_updates import ASSET, PRICE, equipment_groups, previous, update
 
 
+def test_unselected_numeric_labels_are_not_specs_and_mixed_selections_are_not_blankets():
+    from scripts.market_updates import unknown_sensor_choices
+    from scripts.merge_data import normalize_attribute_keys
+
+    choices = {"摄像头数量": "待查", "摄像头数量 - 5": "待查",
+               "摄像头数量 - 7": "待查", "摄像头数量 - 9": "-"}
+    assert unknown_sensor_choices(choices) == {"摄像头数量": ["5", "7"]}
+    for patch in ({"摄像头数量": "5"}, {"摄像头数量(个)": "7"}, {"摄像头数量 - 7": "●"},
+                  {"摄像头数量 - 9": "○ 800元"}, {"摄像头数量 - 9": "未知"},
+                  {"摄像头数量 - 100": "待查"}, {"摄像头数量 - 前视": "待查"}):
+        assert not unknown_sensor_choices({**choices, **patch})
+    for mark in ["待查", "—", "未标明", "暂无价格", "1", "旧记录", "待查|-", "未配备", "○|●"]:
+        assert "摄像头数量" not in normalize_attribute_keys([{"摄像头数量 - 5": mark}])[0]
+    typed = normalize_attribute_keys([{"毫米波雷达数量 - 3": "●", "毫米波雷达数量 - 5": "○ 800元"}])[0]
+    assert typed["毫米波雷达数量"] == "3|○ 5"
+
+
+def test_unknown_list_manifest_requires_verified_unique_dongchedi_identity(tmp_path):
+    from scripts.build_equipment_snapshot import selected_readings
+    from scripts.market_updates import update
+
+    key = "懂车帝|88442|示例|甲|2026"
+    source = tmp_path / "source.json"
+    data = {"懂车帝车型ID": "88442", "品牌": "示例", "车系": "甲", "车型名称": "高配",
+            "年款": "2026款", "价格": "19.99万", "毫米波雷达数量": "待查",
+            "毫米波雷达数量 - 5": "待查", "毫米波雷达数量 - 3": "待查"}
+    history, paths = {}, []
+    for stamp, rows in [("20261208", [data]), ("20261209", [data, data])]:
+        source.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf8")
+        path = tmp_path / ("aws-raw-" + stamp + "T090000Z")
+        pack(path, path.name, "b" * 40, {"dongchedi": source})
+        update(history, path, path.name)
+        paths.append(path)
+    assert "trimReadings" not in history[key]
+    proof = [paths[0].name, "高配", "19.99万", {"毫米波雷达数量": ["3", "5"]}]
+    assert history[key]["unselected"] == proof
+    assert selected_readings(paths, {key: ["毫米波雷达数量"]})["unselected"][key] == proof
+    assert "unselected" not in selected_readings(paths, {key: ["摄像头数量"]})
+    (paths[0] / "dongchedi_aws.json").write_bytes(b"[]")
+    with pytest.raises(ValueError):
+        selected_readings(paths, {key: ["毫米波雷达数量"]})
+
+
 def test_trim_readings_preserve_scopes_and_only_complete_graded_counts():
     from scripts.market_updates import trim_readings
     row = {"摄像头数量": "待查|6", "摄像头数量 - 1": "待查",

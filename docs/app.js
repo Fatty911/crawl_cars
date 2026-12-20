@@ -2698,6 +2698,8 @@ const CarsCore = (() => {
   function mergeSkuCluster(items, evidenceColumns) {
     var merged = {};
     merged[SKU_INPUTS] = items;
+    var excluded=items.flatMap(item=>item[UNSELECTED_COUNTS] || []);
+    if (excluded.length) { merged[UNSELECTED_COUNTS]=excluded; }
     var sources = new Set();
     var rawNames = [];
     var wipers = [];
@@ -3014,6 +3016,80 @@ const CarsCore = (() => {
       pair.rows.forEach(function (i) { canonicalNames.set(rows[i], pair.series); });
     });
     return canonicalNames;
+  }
+
+  // A verified archive can have a generic Autohome ID on a mixed row and
+  // an explicit one on a native row. Bind the legacy ID before clustering,
+  // but never infer a provider from equal bare integers on their own.
+  function recoverAutohomeIds(rows) {
+    var native=new Map(), legacy=new Map();
+    function unique(map,key,index) { map.set(key,map.has(key) ? null : index); }
+    rows.forEach(function (row,index) {
+      var generic=skuSourceId(row["车款ID"]);
+      if (!generic) { return; }
+      var sources=atomicSources(row["数据来源"]);
+      if (!sources.includes("汽车之家") || sources.includes("易车") ||
+          seriesOnlySources(row["数据来源"]).has("汽车之家")) { return; }
+      var explicit=skuSourceId(row["车款ID_汽车之家"]) || skuSourceId(row["汽车之家车款ID"]);
+      if (!skuSourceLinks(row).some(link=>link.source==="汽车之家" && link.id===generic)) { return; }
+      if (sources.length===1 && explicit===generic) { unique(native,generic,index); }
+      if (sources.length===2 && sources.includes("懂车帝") && !explicit &&
+          !isObservedColumnSegment(row["车款ID_汽车之家"]) && !isObservedColumnSegment(row["汽车之家车款ID"])) {
+        var dcd=skuSourceLinks(row).find(link=>link.source==="懂车帝");
+        if (dcd && dcd.id!==generic) { unique(legacy,generic,index); }
+      }
+    });
+    var result=rows.slice();
+    legacy.forEach(function (index,id) {
+      var peer=native.get(id);
+      if (peer==null || index==null) { return; }
+      var a=rows[index], b=rows[peer];
+      if (!["品牌","车系","车型名称","年款"].every(k=>isObservedColumnSegment(a[k]) &&
+          cleanText(a[k])===cleanText(b[k])) || !modelYear(a) || !skuEnergy(a) ||
+          skuEnergy(a).includes("/") || skuEnergy(a)!==skuEnergy(b)) { return; }
+      var price=priceSegment(a["官方指导价"]);
+      if (!price || Number(price)<=0 || priceSegment(b["官方指导价"])!==price) { return; }
+      var bound=Object.assign({},a,{"车款ID_汽车之家":id});
+      if (skuCompatible(bound,b) && !skuProviderConflict(bound,b,false)) { result[index]=bound; }
+    });
+    return result;
+  }
+
+  var UNSELECTED_COUNTS=Symbol("unselected-counts");
+
+  // Remove an exact legacy expansion only when the original trim said 待查
+  // for both the parent and every alternative, never by sibling frequency.
+  function removeUnselectedCounts(row) {
+    var origins=atomicSources(row["数据来源"]);
+    if (origins.length!==1 || origins[0]!=="懂车帝" || seriesOnlySources(row["数据来源"]).has("懂车帝")) { return row; }
+    var links=skuSourceLinks(row).filter(link=>link.source==="懂车帝");
+    if (links.length!==1) { return row; }
+    var key=marketKey(row,"懂车帝",links[0].id);
+    var archive=state.equipmentSnapshot?.trimReadings, live=state.marketFeed?.[key];
+    var archived=archive?.unselected?.[key], latest=live?.unselected;
+    if (archived && !/^[a-f0-9]{64}$/.test(archive.manifests?.[archived[0]] || "")) { archived=null; }
+    if (latest && archived && latest[0]===archived[0] &&
+        JSON.stringify(latest)!==JSON.stringify(archived)) { return row; }
+    var proof=latest && (!archived || latest[0]>=archived[0]) ? latest : archived;
+    if (!Array.isArray(proof) || proof.length!==4 || !/^aws-raw-20\d{6}T\d{6}Z$/.test(proof[0]) ||
+        typeof proof[1]!=="string" || !cleanText(proof[1]) || cleanText(proof[1])!==cleanText(row["车型名称"]) ||
+        !(Number(priceSegment(proof[2]))>0) || priceSegment(proof[2])!==priceSegment(row["官方指导价"])) { return row; }
+    var next=row;
+    for (var field of ["摄像头数量","毫米波雷达数量","超声波雷达数量"]) {
+      var confirmed=[live?.trimReadings?.[field],live?.equipment?.[field],archive?.records?.[key]?.[field]];
+      if (confirmed.some(record=>record && record[0]>=proof[0])) { continue; }
+      var choices=proof[3]?.[field];
+      if (!Array.isArray(choices) || choices.length<2 || choices.length>32 ||
+          !choices.every(n=>typeof n==="string" && /^[1-9]\d?$/.test(n) && Number(n)<80) ||
+          new Set(choices).size!==choices.length || typeof row[field]!=="string") { continue; }
+      var terms=row[field].split("|").map(v=>v.trim());
+      if (terms.length!==choices.length+1 || !terms.includes("待查") ||
+          !choices.every(n=>terms.includes(n))) { continue; }
+      if (next===row) { next=Object.assign({},row,{[UNSELECTED_COUNTS]:[]}); }
+      next[UNSELECTED_COUNTS].push({field,raw:row[field],tag:proof[0],id:links[0].id});
+      delete next[field];
+    }
+    return next;
   }
 
   function mergeVerifiedRows(rows) {
@@ -11874,7 +11950,8 @@ const CarsCore = (() => {
 
   function initializeRows(rows) {
     state.scopeMonth = beijingMonth();
-    var inputRows = Array.isArray(rows) ? rows.map(removeIncorrectSkuAssociation) : [];
+    var inputRows = Array.isArray(rows) ? recoverAutohomeIds(rows.map(removeIncorrectSkuAssociation))
+      .map(removeUnselectedCounts) : [];
     var displayRows = mergeVerifiedRows(datedInputs(inputRows)).filter(function (row) {
       return keepListingMonth(row, state.scopeMonth);
     });
