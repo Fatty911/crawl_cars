@@ -417,6 +417,48 @@ class DongchediApiPayloadTest(unittest.TestCase):
         self.assertEqual(rows[0]["年款"], "2026")
 
 
+    def test_two_numbered_choices_are_never_package_descriptions(self):
+        from scripts.market_updates import trim_readings
+
+        pair = {"key": "speaker", "text": "扬声器数量(个)", "type": 3, "sub_list": [
+            {"key": "speaker_speaker_count_1", "text": 1},
+            {"key": "speaker_speaker_count_2", "text": 2}]}
+        sensors = {"key": "camera_count_v4", "text": "摄像头数量", "type": 3, "sub_list": [
+            {"key": "camera_count_v4_1", "text": 1},
+            {"key": "camera_count_v4_2", "text": 2}]}
+        native = {"id": "1234", "name": "样本", "brand": "示例"}
+        cars = []
+        for i, grades in enumerate([("●", "○ 12,000元"), ("-", "●"), ("待查", "待查")], 1):
+            info = {"冬季包_1": {"value": "方向盘加热"}, "冬季包_2": {"value": "选装"}}
+            for prop in [pair, sensors]:
+                for child, grade in zip(prop["sub_list"], grades):
+                    info[child["key"]] = {"value": grade}
+            cars.append({"car_name": f"2026款 第{i}版", "car_year": "2026款", "car_id": 73000+i, "info": info})
+        saved = {"source": "dongchedi_entity_api", "series_info": native,
+                 "data": {"properties": [pair, sensors], "car_info": cars}}
+        Path(self.module.dcd_json_dir, "1234.json").write_text(json.dumps(saved), encoding="utf8")
+        rows, _ = self.module.parse_config_pages([native])
+        self.assertEqual(len(rows), 3)
+        for row, expected in zip(rows, [["1", ["2"]], ["2", []], None]):
+            self.assertEqual(list(json.loads(row["选装包列表"])), ["冬季包"])
+            for field in ("扬声器数量", "摄像头数量"):
+                self.assertEqual(trim_readings(row).get(field), expected)
+        self.assertNotIn("12000", json.dumps(trim_readings(rows[0])))
+
+    def test_v4_slot_number_without_a_declared_name_is_not_a_quantity(self):
+        from scripts.market_updates import trim_readings
+
+        entity = {"id": "1235", "name": "样本", "brand": "示例"}
+        data = {"properties": [], "car_info": [{
+            "car_name": "2026款 A", "car_year": "2026款", "car_id": 78901,
+            "info": {"camera_count_v4_1": {"value": "前视"}, "camera_count_v4_2": {"value": "后视"}}}]}
+        Path(self.module.dcd_json_dir, "1235.json").write_text(json.dumps(
+            {"source": "dongchedi_entity_api", "series_info": entity, "data": data}), encoding="utf8")
+        rows, _ = self.module.parse_config_pages([entity])
+        self.assertEqual(rows[0]["摄像头数量"], "前视|后视")
+        self.assertNotIn("选装包列表", rows[0])
+        self.assertNotIn("摄像头数量", trim_readings(rows[0]))
+
     def test_option_package_pair_is_published_only_as_structured_data(self):
         api_payload = {
             "source": "dongchedi_entity_api",

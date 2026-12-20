@@ -1195,6 +1195,7 @@ def parse_config_pages(series_list):
                         # 提取配置属性映射 (key -> text)
                         properties = raw_data.get("properties", [])
                         prop_mapping = {}  # key -> text
+                        declared_choices = set()
                         prop_type_mapping = {}  # key -> type
 
                         for prop in properties:
@@ -1212,10 +1213,11 @@ def parse_config_pages(series_list):
                                 if sub_list:
                                     for sub in sub_list:
                                         sub_key = sub.get("key")
-                                        sub_text = str(sub.get("text") or "").strip()
+                                        sub_text = str(sub["text"]).strip() if sub.get("text") is not None else ""
                                         if sub_key and sub_text:
                                             # 使用父级text作为前缀
                                             full_text = f"{prop_text} - {sub_text}"
+                                            declared_choices.add(sub_key)
                                             prop_mapping[sub_key] = full_text
                                             prop_type_mapping[sub_key] = prop_type
 
@@ -1322,6 +1324,10 @@ def parse_config_pages(series_list):
                         _pkg_entries = []
                         for base, suffixes in _suffix_groups.items():
                             if suffixes != {"1", "2"}:
+                                continue
+                            # The API also numbers two mutually exclusive choices _1/_2.
+                            # A declared subitem is never a description/status pair.
+                            if base in V4_CN_MAP or any(f"{base}_{i}" in declared_choices for i in suffixes):
                                 continue
                             if any(
                                 _config_value(car.get("info", {}), f"{base}_1")
