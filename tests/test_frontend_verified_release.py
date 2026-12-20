@@ -110,11 +110,23 @@ def test_failed_verified_download_stops_before_extraction_or_overlay(tmp_path):
     assert commands.read_text().splitlines() == ["download"]
 
 
+def test_reviewed_sensor_evidence_is_available_on_a_frontend_only_release():
+    from scripts.build_equipment_snapshot import archived_sensor_counts
+
+    config = json.loads((ROOT / "config/filter_conditions.json").read_bytes())
+    tables = config["reviewedEvidence"]["archivedSensorCounts"]
+    ids = [item["id"] for item in tables]
+    assert ids and len(ids) == len(set(ids))
+    assert "autohomeCounts" not in json.loads((ROOT / "docs/equipment-snapshot.json").read_bytes())
+    regenerated = archived_sensor_counts(ROOT / "crawl_state/autohome", set(ids))
+    assert tables == [dict(id=uid, **entry) for uid, entry in sorted(regenerated.items())]
+
+
 def test_frontend_overlay_keeps_verified_data_and_manifest_byte_identical(tmp_path):
     data = b'[{"evidence":"published"}]'
     old_filter = b'{"conditions":[],"archived":true}'
     assets = {"data/latest.json": data, "filter_conditions.json": old_filter,
-              "config/filter_conditions.json": old_filter}
+              "config/filter_conditions.json": old_filter, "equipment-snapshot.json": b'{"pinned":true}'}
     manifest = json.dumps({"files": {key: {"sha256": hashlib.sha256(value).hexdigest(), "size": len(value)}
                                     for key, value in assets.items()}}).encode("utf-8")
     originals = {f"site/{key}": value for key, value in assets.items()}
@@ -123,6 +135,7 @@ def test_frontend_overlay_keeps_verified_data_and_manifest_byte_identical(tmp_pa
         "site/index.html": b"old frontend",
         "docs/index.html": b"new frontend",
         "docs/assets/style.css": b"new styles",
+        "docs/equipment-snapshot.json": b'{"pinned":false}',
         "docs/data/latest.json": b"unverified replacement",
         "docs/data/manifest.json": b"timestamp replacement",
         "docs/manifest.json": b"root replacement",
