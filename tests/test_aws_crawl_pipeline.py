@@ -3,6 +3,7 @@
 import base64
 import copy
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -636,6 +637,88 @@ class ProcessingTests(unittest.TestCase):
         payloads[files["latestCsv"]] = b"x" * len(payloads[files["latestCsv"]])
         with self.assertRaisesRegex(pipeline.Pending, "data/latest.csv"):
             pipeline.verify_page_data(manifest, base, page)
+
+    def test_verify_page_data_uses_dedicated_page_budgets(self):
+        self.assertGreaterEqual(pipeline.MAX_PAGE_ASSET_BYTES, 512 * 1024 * 1024)
+        self.assertGreaterEqual(pipeline.MAX_PAGE_READBACK_BYTES, 2 * 1024 * 1024 * 1024)
+        base = "https://example.test/"
+        payloads = {
+            "data/latest.0.json": b"a" * 10,
+            "data/latest.json": b"b" * 10,
+            "data/filtered.json": b"c" * 10,
+        }
+
+        def descriptor(path):
+            return {"path": path, "size": len(payloads[path]), "sha256": hashlib.sha256(payloads[path]).hexdigest()}
+
+        manifest = {"files": {
+            "latestJson": "data/latest.json",
+            "filteredJson": "data/filtered.json",
+            "latestJsonChunks": [descriptor("data/latest.0.json")],
+            "additionalDataAssets": [descriptor("data/latest.json"), descriptor("data/filtered.json")],
+        }}
+
+        def page(url, bound):
+            payload = payloads[url.removeprefix(base)]
+            self.assertEqual(len(payload), bound)
+            return payload
+
+        with patch.object(pipeline, "MAX_PAGE_ASSET_BYTES", 10), patch.object(pipeline, "MAX_PAGE_READBACK_BYTES", 30):
+            self.assertEqual(set(pipeline.verify_page_data(manifest, base, page)), set(payloads))
+        with patch.object(pipeline, "MAX_PAGE_ASSET_BYTES", 9), patch.object(pipeline, "MAX_PAGE_READBACK_BYTES", 30):
+            with self.assertRaisesRegex(pipeline.Pending, "Pages data asset inventory is invalid"):
+                pipeline.verify_page_data(manifest, base, page)
+        with patch.object(pipeline, "MAX_PAGE_ASSET_BYTES", 10), patch.object(pipeline, "MAX_PAGE_READBACK_BYTES", 29):
+            with self.assertRaisesRegex(pipeline.Pending, "Pages data asset inventory is invalid"):
+                pipeline.verify_page_data(manifest, base, page)
+
+    def test_streamed_readback_checks_short_reads_truncation_surplus_and_content(self):
+        class SmallReads(io.BytesIO):
+            def read(self, n=-1):
+                if not 0 < n <= 1024 * 1024:
+                    raise AssertionError("unbounded read")
+                return super().read(min(n, 16001))
+
+        data = b"a" * (1024 * 1024 + 31)
+        path = "data/cars.json"
+        files = {"latestJson": path, "filteredJson": path, "additionalDataAssets": [
+            {"path": path, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}]}
+        for payload in (data, data[:-1], data + b"!", b"b" + data[1:]):
+            with self.subTest(length=len(payload)):
+                reader = pipeline.PageReader(lambda url, consume: consume(SmallReads(payload)))
+                if payload == data:
+                    self.assertEqual(set(pipeline.verify_page_data({"files": files}, "https://example.test/", reader)), {path})
+                else:
+                    with self.assertRaisesRegex(pipeline.Pending, path):
+                        pipeline.verify_page_data({"files": files}, "https://example.test/", reader)
+
+    def test_finish_published_requires_an_identified_fully_mirrored_pending_batch(self):
+        plan = {"platforms": {"github": {}, "gitlab": {}, "cnb": {}}}
+        ready = dict(self.state, sources={"yiche": {}}, targets={"yiche": {}},
+                     mirrors={k: {"verified": True} for k in plan["platforms"]},
+                     dispatch={"raw_tag": TAG, "run_id": 42, "status": "pending"})
+        pipeline.require_published_batch(ready, plan, TAG)
+        for override in ({"complete": True}, {"quarantined": True}, {"sources": {}}, {"mirrors": {}},
+                         {"tag": TAG + "0"}, {"raw_manifest_sha256": ""}, {"dispatch": {}},
+                         {"dispatch": {"raw_tag": TAG, "run_id": 0, "status": "pending"}}):
+            with self.subTest(override=override), self.assertRaises(pipeline.PipelineError):
+                pipeline.require_published_batch({**ready, **override}, plan, TAG)
+
+    def test_readback_mode_never_dispatches_or_retries(self):
+        actions = self.actions()
+        with self.assertRaisesRegex(pipeline.PipelineError, "existing dispatch"):
+            pipeline.advance_processing(self.state, self.plan, actions, self.save, self.page, readback_only=True)
+        self.assertFalse(actions.calls)
+        self.state["dispatch"] = {"run_id": 42}
+        self.plan["processing"]["follow_ref"] = True
+        actions = MagicMock()
+        actions.api.return_value = {"head_sha": PRODUCER, "id": 42, "event": "workflow_dispatch",
+                                    "head_branch": "main", "path": ".github/workflows/" + pipeline.WORKFLOW,
+                                    "status": "completed", "conclusion": "failure"}
+        with self.assertRaisesRegex(pipeline.Pending, "cannot retry"):
+            pipeline.advance_processing(self.state, self.plan, actions, self.save, self.page, readback_only=True)
+        actions.api.assert_called_once_with("GET", "/actions/runs/42")
+        self.assertFalse(self.saved)
 
     def test_dispatch_pins_archive_matching_the_live_pages_bytes(self):
         actions, page, baseline_tag = self.pages_cycle()

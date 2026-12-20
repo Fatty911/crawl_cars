@@ -42,7 +42,7 @@ YICHE_CHECKPOINT_SCHEMA_VERSION = 2
 YICHE_CHECKPOINT_STATE_COMPAT_VERSION = 1
 # 断点体积预算：超预算的行明细不落断点（详见 persist()），512KB 对 5MB 回推闸留足余量
 YICHE_CHECKPOINT_SIZE_BUDGET = 512 * 1024
-IDENTITY_FIELDS = {"车系", "车型名称", "品牌", "年款", "数据来源", "易车车型ID", "易车上市状态", "车款ID"}
+IDENTITY_FIELDS = {"车系", "车型名称", "品牌", "年款", "数据来源", "易车车型ID", "易车车型链接", "易车上市状态", "车款ID"}
 NON_SERIES_SLUGS = {
     "api", "article", "assets", "authenservice", "citybase", "current",
     "issue", "message", "videos",
@@ -1636,6 +1636,20 @@ def extract_identity_from_url(url, html):
     return [{"车系": series_slug, "车型名称": series_slug}]
 
 
+def canonical_yiche_model_url(series_url, model_id):
+    normalized_id = clean_text(model_id)
+    if not re.fullmatch(r"[1-9][0-9]{0,11}", normalized_id):
+        return ""
+    # Validate the input before urljoin can discard a query, fragment or path.
+    match = re.fullmatch(r"https://car\.yiche\.com/([a-z][a-z0-9-]{1,99})(?:/peizhi)?/?", str(series_url))
+    if not match or not is_series_path(series_url):
+        return ""
+    slug = match.group(1)
+    if slug.startswith("serial-"):
+        return ""
+    return f"https://car.yiche.com/{slug}/m{normalized_id}/peizhi/"
+
+
 def enrich_identity(rows, url, target=None):
     series_name = target_series(target)
     brand_name = target_brand(target)
@@ -1645,6 +1659,15 @@ def enrich_identity(rows, url, target=None):
         if series_name:
             row.setdefault("车系", series_name)
         row.setdefault("年款", normalize_model_year(row.get("车型名称")))
+        ids = {clean_text(row.get(key)) for key in ("易车车型ID", "车款ID_易车", "车款ID")}
+        ids.discard("")
+        if len(ids) == 1:
+            model_id = ids.pop()
+            if re.fullmatch(r"[1-9][0-9]{0,11}", model_id):
+                row["易车车型ID"] = model_id
+                model_url = canonical_yiche_model_url(url, model_id)
+                if model_url:
+                    row.setdefault("易车车型链接", model_url)
         status_value = row.get("易车上市状态") or row.get("上市状态") or row.get("状态")
         if status_value:
             status = yiche_sale_status({"saleStatusName": status_value})

@@ -1110,6 +1110,8 @@ def test_serial_id_target_uses_config_api_before_page_fetch(monkeypatch):
         "车型名称": "2026款 405km Air",
         "年款": "2026",
         "车款ID": "185727",
+        "易车车型ID": "185727",
+        "易车车型链接": "https://car.yiche.com/changanqiyuanq05-11958/m185727/peizhi/",
         "易车上市状态": "approved",
         "价格": "9.99万",
         "品牌": "长安启源",
