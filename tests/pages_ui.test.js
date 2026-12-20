@@ -7273,6 +7273,152 @@ test("canonical sensor columns retain the provider before deciding if a discrepa
   assert.equal(n.official,undefined);
 });
 
+test("optional echoes require the same provider field and never drop unrelated enum members",()=>{
+  const {hooks:h}=catalogueApp(),id="186205",source="易车|186205|测试品牌|测试车系|2025";
+  const tag="aws-raw-20261207T135636Z";
+  for (const [field,standard,extra] of [["座椅材质","仿皮","真皮"],["内后视镜功能","自动防眩目","流媒体后视镜"]]) {
+    const unit={...row("仅易车",2025,"样本"),车款ID:id,易车车型ID:id,
+      易车车型链接:"https://car.yiche.com/testmodel/m186205/peizhi/",[field]:standard+"|○ "+extra+"|"+extra};
+    h.state.marketFeed={[source]:{equipment:{[field]:[tag,[standard],[extra]]}}};
+    h.initializeRows([unit]);
+    const r=h.state.rows[0],n=h.fieldNotes(r).get(field);
+    assert.equal(n.resolution.kind,"gradeEcho");
+    assert.equal(r[field],standard+"|○ "+extra);
+    assert.equal(h.formatTableCellDisplayText(field,r[field],r),"● "+standard+"\n○ "+extra);
+    assert.equal(unit[field],standard+"|○ "+extra+"|"+extra);
+    h.state.marketFeed={["汽车之家|186205|测试品牌|测试车系|2025"]:{equipment:{[field]:[tag,[standard],[extra]]}}};
+    h.initializeRows([unit]);
+    assert.notEqual(h.fieldNotes(h.state.rows[0]).get(field)?.resolution?.kind,"gradeEcho");
+  }
+});
+
+test("a confirmed optional parent echo remains optional for every count scope, never by spelling alone",()=>{
+  const {hooks:h}=catalogueApp();
+  const batch="aws-raw-20261207T135636Z", id="184754", key="易车|184754|测试品牌|测试车系|2026";
+  for (const field of ["摄像头数量","车内摄像头数量","车外摄像头数量","激光雷达数量","超声波雷达数量","毫米波雷达数量"]) {
+    const k=field==="摄像头数量" ? field : field+"(个)";
+    const data={...row("仅易车",2026,"甲"),车款ID:id,易车车型ID:id,
+      易车车型链接:"https://car.yiche.com/testmodel/m184754/peizhi/",[field]:"○ 2个|2个"};
+    h.state.marketFeed={[key]:{equipment:{[field]:[batch,[],["2个"]]}}};
+    h.initializeRows([data]);
+    const r=h.state.rows[0],n=h.fieldNotes(r).get(k);
+    assert.ok(!h.flagged(n),field);
+    assert.equal(h.formatTableCellDisplayText(k,r[k],r),"○ 2",field);
+    assert.equal(n.resolution.kind,"gradeEcho");
+    assert.equal(data[field],"○ 2个|2个");
+    h.state.marketFeed={};
+    h.initializeRows([data]);assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(k)));
+    h.state.marketFeed={[key]:{equipment:{[field]:[batch,["2个"],["2个"]]}}};
+    h.initializeRows([data]);assert.notEqual(h.fieldNotes(h.state.rows[0]).get(k)?.resolution?.kind,"gradeEcho");
+  }
+});
+
+test("a single numeric base sharing an original field with optional counts survives unit projection",()=>{
+  const {hooks:h}=catalogueApp();
+  for (const f of ["摄像头数量","车内摄像头数量","超声波雷达数量","毫米波雷达数量"]) {
+    const k=f==="摄像头数量" ? f : f+"(个)";
+    for (const value of ["8|○ 4个","○ 4个|8","8.00个|○ 4个"]) {
+      h.initializeRows([{...row("仅易车",2025,"甲"),[f]:value}]);
+      const r=h.state.rows[0];
+      assert.equal(h.formatTableCellDisplayText(k,r[k],r),"● 8\n○ 4",k+value);
+      assert.ok(!h.flagged(h.fieldNotes(r).get(k)));
+    }
+    h.initializeRows([{...row("仅易车",2025,"乙"),[f]:"8|6|○ 4个"}]);
+    assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(k)),f);
+  }
+});
+
+test("annual readings respect native ID ownership, missing grades, year and powertrain",()=>{
+  const {hooks:h}=catalogueApp(),tag="aws-raw-20261213T100000Z";
+  const key="懂车帝|33119|测试品牌|测试车系|2025";
+  const base={...row("仅懂车帝",2025,"660 四驱版"),懂车帝车型ID:"33119",驱动方式:"双电机四驱",摄像头数量:"2|6"};
+  const trim={id:"78105",name:"2025款 660 四驱版",price:"20万",counts:{摄像头数量:["6"]}};
+  const table={brand:base.品牌,series:base.车系,seriesId:"1234",year:"2025",checked:Math.floor(Date.now()/1000),
+    sha256:"c".repeat(64),trims:[trim]};
+  h.state.config.reviewedEvidence.historicalTrimTables=[table];
+  const proof=[tag,base.车型名称,"20万",{摄像头数量:["2","6"]}];
+  h.state.equipmentSnapshot={trimReadings:{manifests:{[tag]:"d".repeat(64)},unselected:{[key]:proof}}};
+  for (const patch of [{驱动方式:"后轮驱动"},{车型名称:"660 四驱性能版"},{年款:"2026"},{官方指导价:"21万"},
+    {数据来源:"汽车之家+懂车帝",车款ID_汽车之家:"78106"}]) {
+    h.initializeRows([{...base,...patch}]);
+    assert.notEqual(h.state.rows[0].摄像头数量,"6");
+  }
+  h.initializeRows([base,{...row("仅汽车之家",2025,"另一车款"),车款ID:"78105",官方指导价:"30万"}]);
+  assert.notEqual(h.state.rows.find(r=>r.车型名称.includes("660")).摄像头数量,"6");
+  h.initializeRows([base]);
+  assert.equal(h.state.rows[0].摄像头数量,"6");
+  h.state.config.reviewedEvidence.historicalTrimTables=[{...table,trims:[{...trim,counts:{摄像头数量:["6","6"]}}]}];
+  h.initializeRows([base]);
+  assert.notEqual(h.state.rows[0].摄像头数量,"6");
+});
+
+test("native year evidence matches the entire trim at equal decimal prices and keeps source links scoped",()=>{
+  const {hooks:h}=catalogueApp();
+  const tag="aws-raw-20261210T060000Z";
+  const key="懂车帝|12121|测试品牌|测试车系|2024";
+  const table={brand:"测试品牌",series:"测试车系",seriesId:"1234",year:"2024",
+    checked:Math.floor(Date.now()/1000),sha256:"c".repeat(64)};
+  const trim={id:"12345",name:"2024款 Turbo GT",price:"199.80万",counts:{摄像头数量:["5"],扬声器数量:["8","14"]}};
+  const sibling={...trim,id:"12346",name:"2024款 Turbo GT Package",counts:{摄像头数量:["2"]}};
+  const rules=h.state.config.reviewedEvidence;
+  const proof=[tag,"Turbo GT","199.8万",{摄像头数量:["2","5"],毫米波雷达数量:["1","3"]}];
+  rules.historicalUnselected=[{key,sha256:"d".repeat(64),record:proof}];
+  const base={...row("仅懂车帝",2024,"Turbo GT"),懂车帝车型ID:"12121",官方指导价:"199.8万|199.80万",
+    摄像头数量:"待查|5|2",毫米波雷达数量:"待查|3|1",扬声器数量:"14|8"};
+  const project=(patch={},trims=[sibling,trim])=>{
+    rules.historicalTrimTables=[{...table,trims}];
+    h.initializeRows([{...base,...patch}]);
+    return h.state.rows[0];
+  };
+  for (const order of [[sibling,trim],[trim,sibling]]) {
+    const r=project({},order), note=h.fieldNotes(r).get("摄像头数量");
+    assert.equal(r.摄像头数量,"5");
+    assert.equal(note.resolution.kind,"historical");
+    assert.equal(note.resolution.sourceId,"12345");
+    assert.equal(note.resolution.unselected.raw,"待查|5|2");
+    assert.equal(r["毫米波雷达数量(个)"],undefined);
+    assert.equal(h.formatTableCellDisplayText("扬声器数量",r.扬声器数量,r),"● 8\n○ 14");
+    assert.equal(r.交叉核验,"双源核验");
+    const detail=h.skuDetails(r,r.车型名称);detail.open=true;detail.dispatch("toggle");
+    const urls=descendants(detail).filter(x=>x.tagName==="A").map(x=>x.href);
+    assert.ok(urls.includes("https://car.autohome.com.cn/config/spec/12345.html"));
+    assert.ok(!urls.some(u=>u.includes("12346")));
+  }
+  for (const price of ["199.8万|199.81万","199.8万起","199.8万|","199.8万|待查"]) {
+    const r=project({官方指导价:price});
+    assert.notEqual(r.摄像头数量,"5",price);
+  }
+  assert.equal(base.摄像头数量,"待查|5|2");
+  assert.equal(project({},[trim,{...trim,id:"12347"}]).车款ID_汽车之家,undefined);
+  assert.equal(project({年款:"2025"}).车款ID_汽车之家,undefined);
+  assert.equal(project({品牌:"其他"}).车款ID_汽车之家,undefined);
+  assert.equal(project({车型名称:"Turbo GT Plus"}).车款ID_汽车之家,undefined);
+});
+
+test("corroborating an unmarked choice group needs a second source and cannot erase a conflicting single reading",()=>{
+  const {hooks:h}=catalogueApp(), k="超声波雷达数量(个)";
+  const key="懂车帝|32101|测试品牌|测试车系|2025",tag="aws-raw-20261213T100000Z";
+  const base={...row("仅懂车帝",2025,"智能电混双擎 2.5L E-CVT两驱旗舰版"),懂车帝车型ID:"32101",
+    能源类型:"油电混合",驱动方式:"前置前驱",超声波雷达数量:"8|4"};
+  const trim={id:"71112",name:"2025款 2.5L HEV两驱旗舰版",price:"20.00万",counts:{超声波雷达数量:["8"]}};
+  const table={brand:base.品牌,series:base.车系,seriesId:"3333",year:"2025",checked:Math.floor(Date.now()/1000),
+    sha256:"a".repeat(64),trims:[trim]};
+  h.state.config.reviewedEvidence.historicalTrimTables=[table];
+  const proof=[tag,base.车型名称,"20万",{超声波雷达数量:["4","8"]}];
+  h.state.equipmentSnapshot={trimReadings:{manifests:{[tag]:"b".repeat(64)},unselected:{[key]:proof}}};
+  const show=change=>{h.initializeRows([{...base,...change}]);return h.state.rows[0];};
+  assert.equal(show({})[k],"8");
+  for (const patch of [{能源类型:"汽油"},{驱动方式:"四驱"},{车型名称:"智能电混双擎 2.0L E-CVT两驱旗舰版"},
+    {超声波雷达数量:"8|4|12"},{超声波雷达数量:"8|○ 4个"},{懂车帝车型ID:"32102"}]) {
+    assert.notEqual(show(patch)[k],"8",JSON.stringify(patch));
+  }
+  const different=show({超声波雷达数量:"4个"});
+  assert.equal(different[k],"4");
+  assert.ok(h.flagged(h.fieldNotes(different).get(k)));
+  assert.ok(h.fieldNotes(different).get(k).presentation.some(v=>v.includes("汽车之家") && v.includes("8")));
+  h.state.equipmentSnapshot={};assert.notEqual(show({})[k],"8");
+});
+
 test("quarantine an exact unselected DCD expansion but never an observed grade or a peer",()=>{
   const {hooks:h}=catalogueApp(),k="摄像头数量",tag="aws-raw-20261208T090000Z";
   const key="懂车帝|88442|测试品牌|测试车系|2026";
