@@ -164,6 +164,27 @@ def test_user_price_default_is_never_a_saved_data_deletion_rule():
         assert MD.filter_car(record) is True, "UI price budget cannot remove source records"
 
 
+def test_range_cycles_keep_each_reading_and_do_not_assign_a_cycle_to_plain_values():
+    from scripts.prepare_pages_payload import normalize_publish_row_headers
+
+    field = "纯电续航(km)"
+    raw = {"能源类型": "插电式混合动力", field: "160.00|175|192",
+           "CLTC纯电续航里程(km)": "160|160.0|175.00", "WLTC纯电续航里程(km)": "160"}
+    observed = MD.annotate_ev_range(raw.copy())
+    assert observed[field] == "CLTC:160 / CLTC:175 / WLTC:160 · 192"
+    assert MD.annotate_ev_range(observed.copy()) == observed
+    assert normalize_publish_row_headers(observed)[field] == observed[field]
+    assert normalize_publish_row_headers({"CLTC纯电续航里程(km)": "210"})[field] == "CLTC:210"
+    assert normalize_publish_row_headers({"NEDC纯电续航里程(km)": "410", field: "410"})[field] == "NEDC:410"
+    assert MD.annotate_ev_range({field: "CLTC:200 / WLTC:148|200|148", "纯电续航(CLTC)": "200"})[field] == "CLTC:200 / WLTC:148"
+    assert MD.ev_range_observations("纯电续航(WLTP)", "汽车之家:210km|易车:211") == [
+        ("汽车之家", "WLTP", "210"), ("易车", "WLTP", "211")]
+    assert MD.ev_range_observations("纯电续航(CLTC)", "WLTC:205") is None
+    for value in ("暂定车型2026", "待查", "纯电100公里版", "999.00", "0"):
+        assert not MD.ev_range_observations("WLTC纯电续航里程_km_", value)
+    assert MD.annotate_ev_range({"能源类型": "纯电动", field: "未知(选装)", "纯电续航(CLTC)": "700"})[field] == "未知(选装)"
+
+
 def test_ev_range_distinguishes_missing_evidence_from_non_plugin_powertrains():
     for energy in ("", "待查", "暂无", "未知", "易车:待查", "纯电动", "增程式"):
         for sentinel in ("0", "0.00", 0, "999", 999):

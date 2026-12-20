@@ -759,7 +759,8 @@ const CarsCore = (() => {
     for (var i = 0; i < blocks.length; i += 1) {
       var source = "";
       var standard = "";
-      var parts = blocks[i].trim().replace(/([:：])\s+/g, "$1").split(/\s*[|/／]\s*|\s+(?=(?:汽车之家|懂车帝|易车|CLTC|WLTC|NEDC|WLTP|EPA|工信部)\s*[:：])/i);
+      var parts = blocks[i].trim().replace(/([:：])\s+/g, "$1")
+        .split(/\s*(?:[|｜]|[\/／](?!100km))\s*|\s+(?=(?:汽车之家|懂车帝|易车|CLTC|WLTC|NEDC|WLTP|EPA|工信部)\s*[:：])/i);
       for (var j = 0; j < parts.length; j += 1) {
         var part = parts[j].trim();
         var provider = part.match(/^(汽车之家|懂车帝|易车)\s*[:：]\s*/);
@@ -2247,6 +2248,139 @@ const CarsCore = (() => {
       (!claim.doors || claim.doors===f.doors) && (!claim.seats || claim.seats.every(n=>f.seats?.includes(n))));
   }
 
+  // Generic maximum output fields can contain a motor or full-system figure.
+  // Split only when the engine value and every competing scope are evidenced.
+  function reconcileHybridOutputs(row, inputs) {
+    var notes=row[AUDIT].notes;
+    if (!/^(?:增程式|插电式混合动力|油电混合)$/.test(skuEnergy(row)) ||
+        flagged(notes.get("能源类型")) || flagged(notes.get("发动机型号"))) { return; }
+    if (!["最大功率(kW)","最大扭矩(N·m)"].some(k=>flagged(notes.get(k)))) { return; }
+    function readings(value, power) {
+      var out=new Set();
+      for (var piece of splitDisplaySegments(value)) {
+        var text=stripSourceSegmentPrefix(piece).normalize("NFKC").trim();
+        if (!text || text==="-") { continue; }
+        var match=(power ? /^(\d+(?:\.\d+)?)\s*(?:kW)?(?:\s*\((\d+(?:\.\d+)?)\s*Ps\))?$/i :
+          /^(\d+(?:\.\d+)?)\s*(?:N[·.]?m)?$/i).exec(text);
+        if (!match || !(Number(match[1])>0) || (match[2] && Math.abs(Number(match[1])*1.35962-Number(match[2]))>1)) { return null; }
+        out.add(canonicalDecimal(match[1]));
+      }
+      return out;
+    }
+    function single(data,key,power) {
+      var values=readings(data[key],power);
+      return values?.size===1 ? values.values().next().value : "";
+    }
+    function engineRating(data, output) {
+      var hp=single(data,"最大马力(Ps)",true);
+      var labels=String(data["发动机描述"] || data["发动机"] || "");
+      var named=Array.from(labels.matchAll(/(\d+(?:\.\d+)?)\s*马力/g),m=>Number(m[1]));
+      if (named.some(n=>n!==Number(hp))) { return false; }
+      return !!hp && (named.length>0 || (isObservedColumnSegment(data["发动机型号"]) && /^\d{3,5}(?:[-~～]\d{3,5})?(?:rpm)?$/i.test(cleanText(data["最大功率转速(rpm)"])))) &&
+        Math.abs(Number(output)*1.35962-Number(hp))<=1;
+    }
+    for (var power of [true,false]) {
+      var suffix=power ? "功率(kW)" : "扭矩(N·m)", column="最大"+suffix;
+      var note=notes.get(column);
+      if (!flagged(note) || note.official || note.alternatives || !note.facts.length) { continue; }
+      var candidates=readings(row[column],power);
+      if (candidates?.size!==2 || !note.facts.every(f=> {
+        var seen=readings(f.text,power);
+        return seen?.size===1 && candidates.has(seen.values().next().value);
+      })) { continue; }
+      var scopes=[];
+      for (var field of ["电动机总"+suffix,"系统综合"+suffix]) {
+        var separate=single(row,field,power);
+        if (separate && candidates.has(separate) && !flagged(notes.get(field))) { scopes.push([field,separate]); }
+      }
+      if (new Set(scopes.map(s=>s[1])).size!==1) { continue; }
+      var other=scopes[0][1], engine=Array.from(candidates).find(n=>n!==other);
+      if (Math.abs(Number(engine)-Number(other))<1) { continue; }
+      var explicit="发动机"+column;
+      var known=single(row,explicit,power);
+      if (flagged(notes.get(explicit)) || (isObservedColumnSegment(row[explicit]) && known!==engine)) { continue; }
+      var basis=known===engine ? explicit : "";
+      if (!basis && power && !flagged(notes.get("最大马力(Ps)")) && engineRating(row,engine) && !engineRating(row,other)) {
+        basis="发动机马力与功率对应";
+      }
+      if (!basis && !power && inputs.some(item=>{
+        // A torque never follows from horsepower. Require the actual torque,
+        // its RPM and a separately stated motor or system total in one record.
+        return single(item,column,false)===engine &&
+          /^\d{3,5}(?:[-~～]\d{3,5})?(?:rpm)?$/i.test(cleanText(item["最大扭矩转速(rpm)"])) &&
+          single(item,"最大功率(kW)",true)===single(row,"最大功率(kW)",true) &&
+          engineRating(item,single(item,"最大功率(kW)",true)) &&
+          scopes.some(([field,value])=>single(item,field,false)===value);
+      })) { basis="同一车款的发动机功率、扭矩转速和独立总扭矩"; }
+      if (!basis) { continue; }
+      var parts=[[explicit,engine],...scopes];
+      note.resolution={kind:"powertrain",previous:row[column],value:engine,priorStatus:note.status,parts,basis};
+      note.status="动力参数分列";
+      note.comparison=parts.map(([key,amount])=>key+"："+amount).join("\n")+"\n"+basis;
+      delete note.presentation;
+      row[column]=engine;
+    }
+  }
+
+  // Recover test cycles from a second archive record only when it identifies
+  // the same provider trim, same year, variant and MSRP. No ordering heuristics.
+  function restoreRangeCycles(rows, sourceRows) {
+    var field=ELECTRIC_RANGE_STANDARD, candidates=new Map();
+    function key(row,link) {
+      var price=priceSegment(row["官方指导价"]), year=modelYear(row);
+      var label=cleanText(row["车型名称"]),series=cleanText(row["车系"]);
+      if (!price || !year || !series || !label || !row["品牌"]) { return ""; }
+      if (label.startsWith(series)) { label=label.slice(series.length); }
+      label=label.replace(/^(?:20)?\d\d款/,"");
+      return label ? JSON.stringify([link.source,link.id,row["品牌"],series,year,label,price]) : "";
+    }
+    for (var row of rows) {
+      if (!flagged(row[AUDIT].notes.get(field)) || flagged(row[AUDIT].notes.get("官方指导价"))) { continue; }
+      for (var link of row[SKU_SOURCE_LINKS] || []) {
+        var id=key(row,link);
+        if (id) { candidates.set(id,candidates.has(id) ? null : row); }
+      }
+    }
+    if (!candidates.size) { return; }
+    var byRow=new Map();
+    for (var source of sourceRows) {
+      var text=source[field];
+      if (!/(?:CLTC|WLTC|WLTP|NEDC|EPA|工信部)\s*[:：]/i.test(text || "")) { continue; }
+      var sources=atomicSources(source["数据来源"]);
+      if (sources.length!==1) { continue; }
+      for (var input of skuSourceLinks(source)) {
+        if (input.source!==sources[0]) { continue; }
+        var hit=candidates.get(key(source,input));
+        if (!hit || skuEnergy(hit)!==skuEnergy(source)) { continue; }
+        var readings=parseMeasurementValues(text,true);
+        if (!readings?.length || readings.some(m=>!m.standard || ["999","0"].includes(m.number) ||
+            (m.source && m.source!==input.source))) { continue; }
+        if (!byRow.has(hit)) { byRow.set(hit,[]); }
+        for (var m of readings) { byRow.get(hit).push({source:input.source,text:m.standard+":"+m.number,raw:field+" · "+text}); }
+      }
+    }
+    byRow.forEach((proof,row)=>{
+      var note=row[AUDIT].notes.get(field), groups=new Map(), observed=new Set();
+      for (var fact of note.facts) {
+        var m=/^(?:(CLTC|WLTC|WLTP|NEDC|EPA|工信部):)?(\d+(?:\.\d+)?)$/.exec(fact.text);
+        if (!m) { return; }
+        observed.add(m[2]);
+      }
+      for (var fact of proof) {
+        var [cycle,number]=fact.text.split(":");
+        if (!observed.has(number) || (groups.has(cycle) && groups.get(cycle)!==number)) { return; }
+        groups.set(cycle,number);
+      }
+      if (groups.size<2 || new Set(groups.values()).size!==observed.size ||
+          !note.facts.every(f=>!f.text.includes(":") || proof.some(p=>p.text===f.text))) { return; }
+      var qualified=normalizeMeasurementText(proof.map(f=>f.text),true,false);
+      note.resolution={kind:"cycle",previous:row[field],value:qualified,priorStatus:note.status};
+      note.facts=note.facts.concat(proof);
+      note.status="同车款工况已核对";
+      row[field]=qualified;
+    });
+  }
+
   function fieldAudit(row, aliases, reverseAliases) {
     var items = row[SKU_INPUTS] || [];
     var reports = new Map();
@@ -2445,6 +2579,17 @@ const CarsCore = (() => {
         var plain = byScope.get("常规未知工况");
         if (plain) { labeled.forEach(function (n) { plain.delete(n); }); }
       }
+      // A scalar picked when the SKU was first joined is not the entire
+      // fuel/range record. Keep every compatible cycle and conflicting amount.
+      if (CYCLE_MEASUREMENT_COLUMNS.has(column) && facts.length>1) {
+        var pattern=cycleMeasurementUnitPattern(column);
+        if (facts.every(f=>parseMeasurementValues(f.text,true,pattern)?.length===1)) {
+          var priorReadings=parseMeasurementValues(row[column],true,pattern);
+          if (priorReadings?.length && facts.some(f=>f.text.includes(":"))) {
+            row[column]=normalizeMeasurementText([row[column],...facts.map(f=>f.text)],true,false,pattern);
+          }
+        }
+      }
       var divergent = CarsCore.hasConflict(byScope);
       var comparableKeys = Array.from(groups.keys());
       // A bare availability marker is not another named version or specification.
@@ -2546,6 +2691,7 @@ const CarsCore = (() => {
     row[ENTRY_REPORTS]=collectEntry(items.length ? items : [row]);
     delete row[SKU_INPUTS];
     row[AUDIT] = {notes:notes, agrees:witnesses};
+    reconcileHybridOutputs(row,items);
     return row;
   }
 
@@ -8892,7 +9038,7 @@ const CarsCore = (() => {
     var evidence = row[AUDIT];
     if (!evidence || !evidence.notes.size) { return; }
     evidence.notes.forEach(function (note, column) {
-      var adopted=["official","trim"].includes(note.resolution?.kind);
+      var adopted=["official","trim","powertrain","cycle"].includes(note.resolution?.kind);
       if (!flagged(note) && !adopted) { return; }
       var block = document.createElement("div");
       block.className = "fact-evidence";
@@ -8928,6 +9074,11 @@ const CarsCore = (() => {
         lines.add(r.source+"车款配置："+[primary,...r.optional.map(v=>"○ "+v)].join(" / "));
       });
       if (!lines.size) { (note.presentation || []).forEach(s=>lines.add(s)); }
+      if (note.resolution?.kind==="powertrain") {
+        lines=new Set([note.comparison,...lines]);
+      } else if (note.resolution?.kind==="cycle") {
+        lines=new Set([note.resolution.value,...lines]);
+      }
       if (note.official?.value) { lines = new Set(["官网：" + note.official.value,...lines]); }
       (note.alternatives || []).forEach(ref=>lines.add("官网："+ref.value));
       lines.forEach(function (text) {
@@ -11738,6 +11889,7 @@ const CarsCore = (() => {
       fieldAudit(row, aliases, reversed);
       finalizeQuotes(row);
     });
+    restoreRangeCycles(state.rows,inputRows);
     applyManufacturerEvidence(state.rows, state.makerFeed);
     applyTrimTables(state.rows, selectTables(state.trimFeeds));
     state.rows.forEach(batteryAndKeys);

@@ -408,7 +408,7 @@ function loadAppForTest(Clock = Date) {
     /\}\(\)\);\s*$/,
     `window.CARS_TEST_HOOKS = {
       pairedCatalogue, renderEquipmentText, renderFactCell, gridBounds, gridText, skuProviderConflict: skuProviderConflict,
-      skuDetails, marketKey: MARKET,
+      skuDetails, marketKey: MARKET, restoreRangeCycles,
       atomicSources: typeof atomicSources === "function" ? atomicSources : undefined,
       fieldNotes: row => row[AUDIT].notes, flagged, combineMakerFeeds, loadMakerFeed,
       getFilteredRows: getFilteredRows,
@@ -7274,6 +7274,85 @@ test("screen size and panel type are complementary while different panel types r
   assert.match(car[field],/大屏/);assert.match(car[field],/触控液晶屏/);
   h.initializeRows([{...row("懂车帝+汽车之家",2026,"甲"),[field]:"懂车帝:触控OLED屏|汽车之家:触控液晶屏"}]);
   assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(field)));
+});
+
+test("hybrid engine, traction and system outputs stay in distinct columns with their source readings",async()=>{
+  const {hooks:h,downloads}=catalogueApp();
+  const power="最大功率(kW)",torque="最大扭矩(N·m)";
+  const base={...row("仅懂车帝",2026,"增程样本"),能源类型:"增程式",发动机型号:"A1",
+    发动机:"1.5L 95马力 L4","最大马力(Ps)":"95","电动机总功率(kW)":"160","电动机总扭矩(N·m)":"320",
+    "发动机最大扭矩(N·m)":"141",[power]:"160(218Ps)|70",[torque]:"320|141"};
+  h.initializeRows([base]);
+  const r=h.state.rows[0];
+  assert.equal(r[power],"70");assert.equal(r[torque],"141");
+  assert.equal(r["电动机总功率(kW)"],"160");
+  assert.equal(r["电动机总扭矩(N·m)"],"320");
+  assert.equal(h.fieldNotes(r).get(power).facts.length,2);
+  assert.equal(h.fieldNotes(r).get(power).resolution.kind,"powertrain");
+  assert.ok(!h.flagged(h.fieldNotes(r).get(torque)));
+  const panel=h.skuDetails(r,"展示");panel.open=true;panel.dispatch("toggle");
+  const body=descendants(panel).map(n=>n.textContent).join(" ");
+  assert.match(body,/发动机最大功率\(kW\)：70/);
+  assert.match(body,/电动机总功率\(kW\)：160/);
+  h.clearAllFilters();
+  h.state.columnFilters={[power]:{operator:"range",min:"60",max:"75"}};
+  assert.equal(h.getFilteredRows().length,1);
+  h.exportCurrentJson();
+  assert.equal(JSON.parse(await downloads[0].text())[0][power],"70");
+  assert.equal(base[power],"160(218Ps)|70");
+  const hybrid={...base,能源类型:"插电式混合动力",发动机:"1.5T 156马力 L4","最大马力(Ps)":"156",
+    "发动机最大功率(kW)":"115(156Ps)",[power]:"115|280","系统综合功率(kW)":"280","电动机总功率(kW)":"165"};
+  h.initializeRows([hybrid]);
+  assert.equal(h.state.rows[0][power],"115");
+  assert.equal(h.state.rows[0]["系统综合功率(kW)"],"280");
+});
+
+test("ambiguous powertrain readings and unbound torque never use position or magnitude",()=>{
+  const {hooks:h}=catalogueApp(), power="最大功率(kW)", torque="最大扭矩(N·m)";
+  const r={...row("仅懂车帝",2026,"样本"),能源类型:"增程式",发动机:"1.5L 95马力 L4",
+    "最大马力(Ps)":"95","电动机总功率(kW)":"160",[power]:"70|160",
+    "电动机总扭矩(N·m)":"320",[torque]:"141|320"};
+  for(const patch of [{能源类型:"汽油"},{能源类型:"纯电动"},{"最大马力(Ps)":"129"},{"电动机总功率(kW)":"175"},
+    {"电动机总功率(kW)":"160|175"},{"发动机最大功率(kW)":"75"},{[power]:"70|160|170"},
+    {"系统综合功率(kW)":"70"},{[power]:"70|160(300Ps)"}]){
+    h.initializeRows([{...r,...patch}]);
+    const n=h.fieldNotes(h.state.rows[0]).get(power);
+    assert.ok(!n?.resolution,JSON.stringify(patch));
+  }
+  h.initializeRows([r]);
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(torque)));
+});
+
+test("a dated range pair needs identical trim identity and complete cycle coverage",()=>{
+  const {hooks:h}=catalogueApp(),field="纯电续航(km)";
+  const arch={...row("仅汽车之家",2026,"示例 2026款 智享版"),品牌:"示例品牌",车系:"示例",
+    车款ID:"81536",能源类型:"增程式",官方指导价:"20万",[field]:"230|170"};
+  function restored(diff={}, extra=[]) {
+    h.initializeRows([arch]);
+    const result=h.state.rows[0];
+    assert.ok(h.flagged(h.fieldNotes(result).get(field)));
+    const record={...arch,[field]:"CLTC:230 / WLTC:170",...diff};
+    h.restoreRangeCycles([result],[record,...extra.map(t=>({...arch,[field]:t}))]);
+    return result[field];
+  }
+  assert.equal(restored(),"CLTC:230 · WLTC:170");
+  for (const diff of [{车款ID:"81537"},{品牌:"另一品牌"},{车系:"另一车系"},{年款:"2025"},
+    {车型名称:"示例 2026款 智享版 改款"},{官方指导价:"21万"},{能源类型:"插电式混合动力"},
+    {[field]:"CLTC:230"},{[field]:"CLTC:230 / WLTC:171"},{[field]:"CLTC:230 / CLTC:170"}]) {
+    assert.equal(restored(diff),"230/170",JSON.stringify(diff));
+  }
+  assert.equal(restored({},["CLTC:230 / WLTC:160"]),"230/170");
+});
+
+test("same-cycle fuel disagreements retain every reading, including explicit units",()=>{
+  const {hooks:h}=catalogueApp(),k="综合油耗(L/100km)";
+  const veh={...row("仅懂车帝",2026,"混动"),能源类型:"油电混合",跨源归并ID:"test-amounts",
+    "WLTC综合油耗(L/100km)":"5.8"};
+  h.initializeRows([veh,{...veh,数据来源:"仅汽车之家",车款ID:"55123","WLTC综合油耗(L/100km)":"6.0"}]);
+  assert.equal(h.state.rows.length,1);
+  assert.equal(h.state.rows[0][k],"WLTC:5.8/6");
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(k)));
+  assert.deepEqual(Array.from(h.numericObservations(k,"WLTC:5.80L/100km · CLTC:4.7L/100km")),[5.8,4.7]);
 });
 
 test("Kia catalogue resolves a disputed number and exposes the source comparison without adding fields",async()=>{
