@@ -146,7 +146,9 @@ def trim_readings(row):
         if key not in TRIM_COUNTS and key != "备胎":
             continue
         if child:
-            grade = re.fullmatch(r"(●|标配|标准配置|○|◯|选配|选装)(?:\s*暂无价格)?", str(raw).strip())
+            grade = re.fullmatch(
+                r"(●|标配|标准配置|○|◯|选配|选装)(?:\s*(?:暂无价格|\d+(?:,\d{3})*(?:\.\d+)?万?元))?",
+                str(raw).strip())
             if not grade:
                 continue  # an available label or 待查 is not a selection
             parts = [grade[1] + child]
