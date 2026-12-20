@@ -87,6 +87,42 @@ def test_equal_msrp_encodings_bind_one_observation_but_distinct_prices_do_not(tm
         update(history, tmp_path / tag, tag)
 
 
+def test_daily_counts_preserve_the_matching_version_timestamp_and_source_digest(tmp_path):
+    from scripts.market_updates import update
+
+    key = "汽车之家|12347|甲牌|车系甲|2025"
+    raw = tmp_path / "source.json"
+    base = {"品牌": "甲牌", "车系": "车系甲", "车系ID": "2345", "车款ID": "12347", "年款": 2025,
+            "车型名称": "车系甲 2025款 纪念版", "厂商指导价_元_": "21.8万|21.80万", "摄像头数量": "5个"}
+    tag = "aws-raw-20261209T051500Z"
+    raw.write_text(json.dumps([base]), "utf8")
+    pack(tmp_path / tag, tag, "b"*40, {"autohome": raw})
+    result = update({}, tmp_path / tag, tag)
+    digest = hashlib.sha256((tmp_path / tag / "autoHome_aws.json").read_bytes()).hexdigest()
+    assert result[key]["trimIdentity"] == [tag, "2345", "2025款 纪念版", "21.8万", digest]
+    assert result[key]["trimReadings"]["摄像头数量"] == [tag, "5", []]
+    result[key]["trimIdentity"][2] = "2025款 纪念版+"
+    with pytest.raises(ValueError, match="trim identity"):
+        update(result, tmp_path / tag, tag)
+
+
+def test_incomplete_provider_metadata_cannot_lend_an_identity_to_a_different_trim():
+    from scripts.market_updates import autohome_trim_identity
+
+    base = {"车系": "车系甲", "车系ID": "2345", "车型名称": "车系甲 2025款 纪念版", "厂商指导价_元_": "20万"}
+    for wrong in [{"车型名称": "2024款 纪念版"}, {"车型名称": "2025款 两驱|四驱"},
+                  {"车系ID": "-"}, {"官方指导价": "21万"}, {"厂商指导价_元_": "20万元起"}]:
+        assert autohome_trim_identity({**base, **wrong}, "2025", "aws-raw-20261209T041500Z", "a"*64) is None
+
+
+def test_dimensions_in_year_evidence_are_specific_and_nonconflicting():
+    from scripts.build_equipment_snapshot import trim_anchors
+
+    fields = [["能源类型", "纯电动", []], ["轴距(mm)", "2830", []], ["长*宽*高(mm)", "4890*1810*1660", []],
+              ["整备质量(kg)", "1720", []], ["整备质量(kg)", "1760", []], ["后轮距(mm)", "1680", []]]
+    assert trim_anchors(fields) == {"长(mm)": "4890", "轴距(mm)": "2830", "能源类型": "纯电动"}
+
+
 def test_year_tables_bind_complete_responses_and_preserve_grades_and_sensor_scopes():
     from scripts.build_equipment_snapshot import historical_trim_tables
 

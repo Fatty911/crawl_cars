@@ -7352,6 +7352,131 @@ test("annual readings respect native ID ownership, missing grades, year and powe
   assert.notEqual(h.state.rows[0].摄像头数量,"6");
 });
 
+test("dated source counts can corroborate another provider's list but cannot pool tags or link an ambiguous title",()=>{
+  const {hooks:h}=catalogueApp();
+  const field="摄像头数量",dcd="懂车帝|44111|测试品牌|测试车系|2025",
+    ah="汽车之家|66442|测试品牌|测试车系|2025",tag="aws-raw-20261213T103000Z";
+  const item={...row("仅懂车帝",2025,"Sport+"),懂车帝车型ID:"44111",[field]:"1|5"};
+  const record={trimIdentity:[tag,"1234","2025款 Sport+","20万","e".repeat(64)],
+    trimReadings:{[field]:[tag,"5",[]]}};
+  const show=(patch={},duplicate=false)=>{
+    h.state.marketFeed={[dcd]:{unselected:[tag,"Sport+","20万",{[field]:["1","5"]}]},[ah]:{...record,...patch}};
+    if (duplicate) { h.state.marketFeed[ah.replace("66442","66443")]=record; }
+    h.initializeRows([item]);return h.state.rows[0];
+  };
+  const r=show();
+  assert.equal(r[field],"5");
+  assert.equal(r.车款ID_汽车之家,"66442");
+  assert.equal(h.fieldNotes(r).get(field).resolution.tag,tag);
+  assert.equal(item[field],"1|5");
+  for(const [idx,bad] of [[0,"aws-raw-20261214T050000Z"],[1,"bad"],[2,"2025款 Sport"],[3,"21万"],[4,"bad"]]){
+    const identity=record.trimIdentity.slice();identity[idx]=bad;
+    assert.equal(show({trimIdentity:identity}).车款ID_汽车之家,undefined);
+  }
+  assert.equal(show({},true).车款ID_汽车之家,undefined);
+  assert.equal(show({trimReadings:{[field]:[tag,"5",["5"]]}}).车款ID_汽车之家,undefined);
+});
+
+test("unit-qualified alternatives require the original native proof, the full group and an independent precise reading",()=>{
+  const {hooks:h}=catalogueApp(),field="超声波雷达数量",k=field+"(个)",tag="aws-raw-20261218T000706Z";
+  const dcd={...row("仅懂车帝",2026,"550 Max"),懂车帝车型ID:"61101",[field]:"待查",[k]:"12|3"};
+  const key="懂车帝|61101|测试品牌|测试车系|2026";
+  h.state.marketFeed={[key]:{unselected:[tag,dcd.车型名称,"20万",{[field]:["3","12"]}]}};
+  const trim={id:"86112",name:"2026款 550 Max",price:"20万",counts:{[field]:["3"]}};
+  const table={brand:"测试品牌",series:"测试车系",year:"2026",seriesId:"3333",sha256:"a".repeat(64),
+    checked:Math.floor(Date.now()/1000),trims:[trim]};
+  const project=(patch={})=>{ h.initializeRows([{...dcd,...patch}]);return h.state.rows[0]; };
+  assert.ok(h.flagged(h.fieldNotes(project()).get(k)));
+  h.state.config.reviewedEvidence.historicalTrimTables=[table];
+  assert.equal(project()[k],"3");
+  for(const patch of [{[k]:"12|8"},{[k]:"○ 3个|12个"},{[k]:"12|8|3"},{[field]:"12个"},{懂车帝车型ID:"61102"}]){
+    assert.ok(!h.fieldNotes(project(patch)).get(k)?.resolution,JSON.stringify(patch));
+  }
+  h.state.config.reviewedEvidence.historicalTrimTables=[{...table,trims:[{...trim,counts:{[field]:["6"]}}]}];
+  const conflict=project(), n=h.fieldNotes(conflict).get(k);
+  assert.ok(h.flagged(n));
+  assert.ok(n.presentation.some(v=>v.includes("汽车之家") && v.includes("6")));
+  assert.notEqual(conflict[k],"6");
+});
+
+test("historical alias matching needs dimension agreement and keeps version, drive and fuel boundaries",()=>{
+  const {hooks:h}=catalogueApp(),field="摄像头数量", tag="aws-raw-20261216T010000Z";
+  const key="懂车帝|66331|测试品牌|测试车系|2025";
+  const item={...row("仅懂车帝",2025,"1.5T 纪念版"),懂车帝车型ID:"66331",能源类型:"汽油",驱动方式:"前置前驱",
+    "长(mm)":"4780","轴距(mm)":"2780",[field]:"2|6"};
+  h.state.marketFeed={[key]:{unselected:[tag,item.车型名称,"20万",{[field]:["2","6"]}]}};
+  const anchors={"长(mm)":"4780","轴距(mm)":"2780",能源类型:"汽油"};
+  const t={id:"81001",name:"2025款 1.5T 两驱纪念版",price:"20万",counts:{[field]:["2"]},anchors};
+  const group={brand:item.品牌,series:item.车系,seriesId:"6543",year:"2025",checked:Math.floor(Date.now()/1000),sha256:"e".repeat(64)};
+  function project(delta={},variants=[t]) {
+    h.state.config.reviewedEvidence.historicalTrimTables=[{...group,trims:variants}];
+    h.initializeRows([{...item,...delta}]);return h.state.rows[0];
+  }
+  assert.equal(project()[field],"2");
+  for(const patch of [{"轴距(mm)":"2800"},{"长(mm)":"-"}, {驱动方式:"四驱"},{能源类型:"油电混合"}]){
+    assert.equal(project(patch).车款ID_汽车之家,undefined);
+  }
+  assert.equal(project({},[{...t,name:t.name+"+"}]).车款ID_汽车之家,undefined);
+  assert.equal(project({},[t,{...t,id:"81002"}]).车款ID_汽车之家,undefined);
+});
+
+test("display and audit compare quantities by declared unit and position without stripping distinct scopes",()=>{
+  const {hooks:h}=catalogueApp();
+  const phone="手机无线充电功率",usb="USB/Type-C最大充电功率",vtol="VTOL最大对外放电功率";
+  function load(fields) {
+    h.initializeRows([{...row("懂车帝+汽车之家",2026,"测试款"),...fields}]);
+    return h.state.rows[0];
+  }
+  for (const [k,value,expect] of [
+    [phone,"50.0W|前排50瓦","前排50W"],[phone,"前排50W/后排50W|50","前排50W|后排50W"],
+    [phone,"50W|●|前排50W","前排50W"],[phone,"50|50.0W|●","50W"],
+    [usb,"45W|前排45W","前排45W"],[usb,"前排60W|后排15W|60W","前排60W|后排15W"],
+    [vtol,"3.300kW|3.3","3.3kW"],[vtol,"6|6.0千瓦","6kW"]
+  ]) {
+    const car=load({[k]:value}), n=h.fieldNotes(car).get(k);
+    assert.equal(car[k],expect,k+value);
+    assert.equal(n.resolution.kind,"measurement");
+    assert.ok(!h.flagged(n));
+    assert.ok(n.facts.length>1);
+    assert.equal(h.formatTableCellDisplayText(k,car[k],car),expect.split("|").join("\n"));
+  }
+  const car=load({[phone]:"易车:前排50W|汽车之家:50"});
+  h.clearAllFilters();
+  for(const w of [50,60]) {
+    h.state.columnFilters={[phone]:{operator:"range",min:String(w),max:String(w)}};
+    assert.equal(h.getFilteredRows().includes(car),w===50);
+  }
+  const unit=load({[usb]:"60W|前排60W|后排27W"});
+  h.clearAllFilters();h.state.columnFilters={[usb]:{operator:"oneOf",values:["60W"]}};
+  assert.ok(h.getFilteredRows().includes(unit));
+  for (const [k,value] of [
+    [phone,"50W|前排40W"],[phone,"前排50W|前排15W"],[phone,"前排50W|○ 前排50W"],
+    [phone,"50W|后排50元"],[phone,"●|前排15W"],[usb,"后排65W|前排45W|45W"],
+    [vtol,"3.3kW|3.5"],[vtol,"6.6kW|6.6W"],[vtol,"6.6kW|6.6kWh"]
+  ]) {
+    const n=h.fieldNotes(load({[k]:value})).get(k);
+    assert.notEqual(n?.resolution?.kind,"measurement",value);
+  }
+});
+
+test("camera pixel scales can come from the raw header but never from a neighbouring sensor",()=>{
+  const {hooks:h}=catalogueApp();
+  for (const k of ["环视摄像头像素","前方感知摄像头像素","环境感知摄像头像素"]) {
+    const source={...row("仅易车",2026,"示例"),[k+"[万]"]:"300.00",[k]:"300万"};
+    h.initializeRows([source]);
+    let car=h.state.rows[0],n=h.fieldNotes(car).get(k);
+    assert.equal(car[k],"300万");
+    assert.equal(n.resolution.kind,"measurement");
+    assert.ok(!h.flagged(n));
+    assert.equal(source[k+"[万]"],"300.00");
+    for(const changed of [{[k]:"300|300万"},{[k]:"800万",[k+"[万]"]:"300"},
+      {[k]:"300万",[k+"[万]"]:"○ 300"},{[k]:"300万",[k+"[万]"]:"300元"}]) {
+      h.initializeRows([{...row("仅易车",2026,"示例"),...changed}]);
+      assert.notEqual(h.fieldNotes(h.state.rows[0]).get(k)?.resolution?.kind,"measurement");
+    }
+  }
+});
+
 test("native year evidence matches the entire trim at equal decimal prices and keeps source links scoped",()=>{
   const {hooks:h}=catalogueApp();
   const tag="aws-raw-20261210T060000Z";

@@ -191,6 +191,23 @@ def trim_readings(row):
     return result
 
 
+def autohome_trim_identity(row, year, tag, digest):
+    """Bind named count observations to the version, not just the series or price."""
+    title = row.get("车型名称")
+    series_id = str(row.get("车系ID") or "")
+    if (not isinstance(title, str) or not 2 <= len(title) <= 160 or re.search(r"[<>|\r\n]", title)
+            or not re.fullmatch(r"[1-9][0-9]{0,9}", series_id)):
+        return None
+    title = title.removeprefix(row["车系"]).strip()
+    if not title.startswith(year + "款 ") or not title[len(year)+1:].strip():
+        return None
+    prices = {unambiguous_guide_price(row[k]) for k in ("厂商指导价_元_", "厂商指导价(元)", "官方指导价")
+              if row.get(k) not in (None, "", "-")}
+    if len(prices) != 1 or None in prices:
+        return None
+    return [tag, series_id, title, prices.pop(), digest]
+
+
 def update(history, bundle, tag):
     manifest = verify(bundle, tag)
     batch = datetime.strptime(tag, "aws-raw-%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
@@ -227,7 +244,17 @@ def update(history, bundle, tag):
                     raise ValueError("inconsistent unselected counts in same AWS batch")
                 if not prior or tag > prior[0]:
                     history.setdefault(key, {})["unselected"] = record
-        for field, (standard, optional) in trim_readings(row).items():
+        readings_for_trim = trim_readings(row)
+        if key.startswith("汽车之家|") and any(field in readings_for_trim for field in TRIM_COUNTS):
+            identity = autohome_trim_identity(row, key.rsplit("|", 1)[1], tag,
+                                              manifest["assets"]["autohome"]["sha256"])
+            if identity:
+                prior = history.get(key, {}).get("trimIdentity")
+                if prior and prior[0] == tag and prior != identity:
+                    raise ValueError("inconsistent AutoHome trim identity in same AWS batch")
+                if not prior or tag > prior[0]:
+                    history.setdefault(key, {})["trimIdentity"] = identity
+        for field, (standard, optional) in readings_for_trim.items():
             readings = history.setdefault(key, {}).setdefault("trimReadings", {})
             record = [tag, standard, optional]
             prior = readings.get(field)
