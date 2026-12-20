@@ -7,6 +7,57 @@ from scripts.aws_raw_bundle import pack
 from scripts.market_updates import ASSET, PRICE, equipment_groups, previous, update
 
 
+def test_trim_readings_preserve_scopes_and_only_complete_graded_counts():
+    from scripts.market_updates import trim_readings
+    row = {"摄像头数量": "待查|6", "摄像头数量 - 1": "待查",
+           "超声波雷达": "前4个/后4个|○ 前6个/后6个",
+           "超声波雷达 - 前4个/后4个": "●", "超声波雷达 - 前6个/后6个": "○",
+           "毫米波雷达数量(个)": "● 3个 / ○ 5个", "扬声器数量": "12喇叭",
+           "车内摄像头": "1个", "环境感知摄像头": "3个", "环视摄像头": "4个",
+           "备胎": "无备胎|○ 非全尺寸", "备胎 - 无备胎": "●", "备胎 - 非全尺寸": "○"}
+    assert trim_readings(row) == {
+        "摄像头数量": ["6", []], "超声波雷达数量": ["8", ["12"]],
+        "毫米波雷达数量": ["3", ["5"]], "扬声器数量": ["12", []],
+        "车内摄像头数量": ["1", []], "备胎": ["无备胎", ["非全尺寸"]],
+    }
+    for reading in ("后4个", "前4个/4个", "前2个/后4个/侧2个", "6|12", "○ 5", "●", "待查",
+                    "前4个/后4个|12", "12个|○ 12个", "3个 / 5个", "○ 暂无价格", "5元"):
+        assert not trim_readings({"超声波雷达": reading}), reading
+    assert not trim_readings({"毫米波雷达数量": "3", "毫米波雷达数量(个)": "5"})
+    assert not trim_readings({"激光雷达": "192线", "摄像头数量 - 5": "待查", "备胎": "●"})
+    assert trim_readings({"备胎规格": "无", "车内摄像头数量": 0}) == {
+        "备胎": ["无备胎", []], "车内摄像头数量": ["0", []]}
+
+
+def test_verified_trim_readings_keep_latest_native_owner_and_backfill_only_selected(tmp_path):
+    from scripts.build_equipment_snapshot import selected_readings
+    from scripts.market_updates import update
+
+    key = "汽车之家|81536|甲|车系|2026"
+    base = {"品牌": "甲", "车系": "车系", "年款": "2026", "车型名称": "2026款 Max",
+            "车款ID": "81536", "毫米波雷达数量": "3个", "超声波雷达数量": "8个"}
+    store = {}
+    paths = []
+    for stamp, rows in [
+        ("20261216", [dict(base, 毫米波雷达数量="● 5个|○ 7个")]),
+        ("20261215", [base]), ("20261217", [base, base]),
+    ]:
+        source = tmp_path / (stamp + ".json")
+        source.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf8")
+        path = tmp_path / ("aws-raw-" + stamp + "T090000Z")
+        pack(path, path.name, "b" * 40, {"autohome": source})
+        update(store, path, path.name)
+        paths.append(path)
+    record = [paths[0].name, "5", ["7"]]
+    assert store[key]["trimReadings"]["毫米波雷达数量"] == record
+    evidence = selected_readings(paths, {key: ["毫米波雷达数量"]})
+    assert evidence["records"] == {key: {"毫米波雷达数量": record}}
+    assert evidence["manifests"] == {paths[0].name: hashlib.sha256(
+        (paths[0] / "aws-raw-manifest.json").read_bytes()).hexdigest()}
+    with pytest.raises(ValueError, match="duplicate batch"):
+        selected_readings([paths[0], paths[0]], {key: ["毫米波雷达数量"]})
+
+
 def test_option_marks_survive_wide_row_fold_and_sparse_observation_update(tmp_path):
     from scripts.merge_data import normalize_attribute_keys, norm_rows
 

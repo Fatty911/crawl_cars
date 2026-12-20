@@ -88,6 +88,72 @@ def equipment_groups(row):
             if not standard.intersection(optional)}
 
 
+# Keep a narrow, dated copy of trim-level readings before the wide merge can
+# combine values across model variants. Keys deliberately distinguish scopes.
+TRIM_COUNTS = ("摄像头数量", "车内摄像头数量", "车外摄像头数量", "毫米波雷达数量",
+               "超声波雷达数量", "激光雷达数量", "扬声器数量")
+SPARE = {"无": "无备胎", "无备胎": "无备胎", "补胎工具": "仅补胎工具",
+         "仅补胎工具": "仅补胎工具", "非全尺寸": "非全尺寸", "全尺寸": "全尺寸"}
+
+
+def _reading(field, text):
+    if field == "备胎":
+        return SPARE.get(text)
+    if field == "超声波雷达数量":
+        layout = re.fullmatch(r"前([1-9]\d?)个[/／]后([1-9]\d?)个", text)
+        if layout:
+            total = int(layout[1]) + int(layout[2])
+            return str(total) if total < 80 else None
+    suffix = "个|只|喇叭|扬声器" if field == "扬声器数量" else "个|颗"
+    count = re.fullmatch(r"(0|[1-9]\d?)(?:\.0+)?(?:" + suffix + ")?", text)
+    return count[1] if count and int(count[1]) < 80 else None
+
+
+def trim_readings(row):
+    """One standard reading with explicit optional alternatives, or no decision."""
+    collected = {}
+    rejected = set()
+    for raw_field, raw in row.items():
+        if not isinstance(raw, (str, int)) or isinstance(raw, bool):
+            continue
+        key, _, child = raw_field.partition(" - ")
+        key = key.removesuffix("(个)")
+        if key in {"超声波雷达", "毫米波雷达", "车内摄像头", "车外摄像头"}:
+            key += "数量"
+        if key == "备胎规格":
+            key = "备胎"
+        if key not in TRIM_COUNTS and key != "备胎":
+            continue
+        if child:
+            grade = re.fullmatch(r"(●|标配|标准配置|○|◯|选配|选装)(?:\s*暂无价格)?", str(raw).strip())
+            if not grade:
+                continue  # an available label or 待查 is not a selection
+            parts = [grade[1] + child]
+        else:
+            parts = re.split(r"\||\s+[/／]\s+|[/／](?=[●○◯])", str(raw))
+        for part in parts:
+            part = re.sub(r"\s+", "", part)
+            if part in {"", "-", "—", "待查", "未知", "暂无", "未提供", "暂无价格", "●", "○", "◯",
+                        "标配", "选装", "选配", "支持", "○暂无价格"}:
+                continue
+            mark = re.match(r"^(●|标配|标准配置|○|◯|选配|选装)", part)
+            text = part[mark.end():] if mark else part
+            value = _reading(key, text)
+            if value is None:
+                # Position-only readings, pixel/line counts and prices are not totals.
+                if not child and re.search(r"\d", text):
+                    rejected.add(key)
+                continue
+            selected = collected.setdefault(key, [set(), set()])
+            selected[int(bool(mark and mark[1] in {"○", "◯", "选配", "选装"}))].add(value)
+    result = {}
+    for key, (standard, options) in collected.items():
+        if key in rejected or len(standard) != 1 or standard & options:
+            continue
+        result[key] = [next(iter(standard)), sorted(options)]
+    return result
+
+
 def update(history, bundle, tag):
     manifest = verify(bundle, tag)
     batch = datetime.strptime(tag, "aws-raw-%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
@@ -109,6 +175,16 @@ def update(history, bundle, tag):
     for key, row in inputs.items():
         if not row:
             continue
+        # This is independent of changes in dealer offers or software. Never
+        # interpret a mere count column label as a grade for the selected trim.
+        for field, (standard, optional) in trim_readings(row).items():
+            readings = history.setdefault(key, {}).setdefault("trimReadings", {})
+            record = [tag, standard, optional]
+            prior = readings.get(field)
+            if prior and prior[0] == tag and prior != record:
+                raise ValueError("inconsistent trim readings in same AWS batch")
+            if not prior or tag > prior[0]:
+                readings[field] = record
         for field, statuses in equipment_groups(row).items():
             previous_group = history.get(key, {}).get("equipment", {}).get(field)
             if previous_group and tag < previous_group[0]:

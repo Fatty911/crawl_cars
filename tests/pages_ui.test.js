@@ -7202,6 +7202,62 @@ test("canonical sensor columns retain the provider before deciding if a discrepa
   assert.equal(n.official,undefined);
 });
 
+test("matching trim observations distinguish a grade pair, preserve history and isolate other trims",()=>{
+  const {hooks:h}=catalogueApp(), k="毫米波雷达数量(个)", key="汽车之家|81536|测试品牌|测试车系|2026";
+  const a="aws-raw-20261213T010000Z",b="aws-raw-20261214T010000Z";
+  const base={...row("仅汽车之家",2026,"甲"),车款ID:"81536",毫米波雷达数量:"3|5"};
+  h.state.equipmentSnapshot={trimReadings:{manifests:{[a]:"a".repeat(64)},records:{[key]:{毫米波雷达数量:[a,"3",["5"]]}}}};
+  const project=(input=base)=>{
+    h.initializeRows([input]);const r=h.state.rows[0], n=h.fieldNotes(r).get(k);
+    return [r,n,h.formatTableCellDisplayText(k,r[k],r)];
+  };
+  const [car,note,text]=project();
+  assert.equal(text,"● 3\n○ 5");assert.equal(note.resolution.kind,"trim");
+  assert.ok(!h.flagged(note));assert.equal(note.facts.length,2);
+  const exp=h.skuDetails(car,"甲");exp.open=true;exp.dispatch("toggle");
+  assert.ok(descendants(exp).some(n=>n.textContent.includes("汽车之家车款配置：● 3 / ○ 5")));
+  h.clearAllFilters();h.state.columnFilters={[k]:{operator:"range",min:"5",max:"5"}};
+  assert.equal(h.getFilteredRows().length,1);
+  for (const diff of [{车款ID:"81537"},{年款:"2025"},{品牌:"乙"},{车系:"乙"}]){
+    assert.ok(h.flagged(project({...base,...diff})[1]));
+  }
+  h.state.marketFeed={[key]:{trimReadings:{毫米波雷达数量:[b,"5",[]]}}};
+  assert.equal(project()[2],"5");
+  h.state.marketFeed={[key]:{trimReadings:{毫米波雷达数量:[a,"5",[]]}}};
+  assert.ok(h.flagged(project()[1]));
+  h.state.marketFeed={};
+  h.state.equipmentSnapshot.trimReadings.manifests={};
+  assert.ok(h.flagged(project()[1]));
+  assert.equal(base.毫米波雷达数量,"3|5");
+});
+
+test("authority and conflicting single readings outrank a competing selection list",()=>{
+  const {hooks:h}=catalogueApp(), k="超声波雷达数量(个)",date="aws-raw-20261213T010000Z";
+  const car={...row("仅汽车之家",2026,"甲"),车款ID:"81536",超声波雷达数量:"汽车之家:8|懂车帝:12"};
+  h.state.marketFeed={"汽车之家|81536|测试品牌|测试车系|2026":{trimReadings:{超声波雷达数量:[date,"8",[]]}}};
+  h.initializeRows([car]);
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(k)));
+  h.initializeRows([{...car,超声波雷达数量:"8|12"}]);
+  assert.equal(h.state.rows[0][k],"8");
+  h.initializeRows([{...car,超声波雷达数量:"12|14"}]);
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(k)));
+  h.initializeRows([{...car,超声波雷达数量:"8|12"},{...car,车型名称:"乙",超声波雷达数量:"8|12"}]);
+  assert.equal(h.state.rows.length,2);
+  assert.ok(h.state.rows.every(r=>h.flagged(h.fieldNotes(r).get(k))));
+});
+
+test("a bare Yiche indicator is not evidence that a physical spare exists",()=>{
+  const {hooks:h}=catalogueApp(), tag="aws-raw-20261213T010000Z";
+  const car={...row("仅汽车之家",2026,"甲"),车款ID:"81536",备胎:"易车:●|汽车之家:无"};
+  h.state.marketFeed={"汽车之家|81536|测试品牌|测试车系|2026":{trimReadings:{备胎:[tag,"无备胎",[]]}}};
+  h.initializeRows([car]);
+  let r=h.state.rows[0];
+  assert.equal(h.formatTableCellDisplayText("备胎",r.备胎,r),"无备胎");
+  assert.ok(!h.flagged(h.fieldNotes(r).get("备胎")));
+  h.initializeRows([{...car,备胎:"易车:非全尺寸|汽车之家:无"}]);
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get("备胎")));
+});
+
 test("the order of unit-bearing sensor alternatives does not erase the unresolved grades",()=>{
   const {hooks:h}=catalogueApp(), k="超声波雷达数量(个)";
   h.initializeRows([{...row("仅懂车帝",2026,"甲"),超声波雷达数量:"8个 / 12个"}]);
