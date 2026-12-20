@@ -24,6 +24,7 @@ from publish_value_domains import clean_vehicle_level
 try:
     from publish_identity import (
         autohome_publish_identity_valid,
+        yiche_latin_identity_verified,
         excluded_by_acceleration_limit,
         is_autohome_row,
         is_yiche_row,
@@ -36,6 +37,7 @@ try:
 except ModuleNotFoundError:
     from scripts.publish_identity import (
         autohome_publish_identity_valid,
+        yiche_latin_identity_verified,
         excluded_by_acceleration_limit,
         is_autohome_row,
         is_yiche_row,
@@ -2873,7 +2875,7 @@ def prepare_rows_with_stats(
         if "易车" in str(row.get("数据来源", "") or ""):
             series = str(row.get("车系") or "").strip()
             status = str(row.get("易车上市状态") or "").strip()
-            if not series or series == "-" or not re.search(r"[\u4e00-\u9fff]", series):
+            if not re.search(r"[\u4e00-\u9fff]", series) and not yiche_latin_identity_verified(row):
                 drop("droppedYicheSeries", row)
                 continue
             # 门禁保持严格：`易车上市状态` 现在随 `PAGES_IDENTITY_COLUMNS` 一起活过

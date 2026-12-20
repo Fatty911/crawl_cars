@@ -168,6 +168,40 @@ def autohome_publish_identity_valid(row: dict[str, Any]) -> bool:
     )
 
 
+def yiche_latin_identity_verified(row: dict[str, Any]) -> bool:
+    """无汉字的名称必须有 SKU 级易车配置链接佐证，不能拿目录 slug 补身份。"""
+    for field in ("品牌", "车系"):
+        name = value(row, field)
+        if has_chinese(name):
+            continue
+        if name.casefold() in {"unknown", "null", "none", "n/a", "na", "undefined", "placeholder"}:
+            return False
+        if field == "品牌" and name == "smart":
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .+&'()#-]{0,79}", name):
+            return False
+        if not re.search("[A-Z]", name) and not (field == "车系" and name.isdigit()):
+            return False
+
+    match = re.fullmatch(
+        r"https://car\.yiche\.com/([a-z][a-z0-9-]{1,99})/m([1-9][0-9]{0,11})/peizhi/",
+        value(row, "易车车型链接"),
+    )
+    if not match:
+        return False
+    slug, sku = match.groups()
+    if slug.startswith("serial-") or slug in {
+        "api", "article", "assets", "authenservice", "citybase", "current",
+        "issue", "message", "videos", "peizhi",
+    }:
+        return False
+    # 多源记录的通用车款 ID 可能属于另一平台，不能拿来证明易车身份。
+    ids = {value(row, key) for key in ("易车车型ID", "车款ID_易车")}
+    if value(row, "数据来源") in {"易车", "仅易车"}:
+        ids.add(value(row, "车款ID"))
+    return ids - {""} == {sku}
+
+
 def yiche_publish_identity_valid(row: dict[str, Any]) -> bool:
     if not is_yiche_row(row):
         return True
@@ -179,7 +213,7 @@ def yiche_publish_identity_valid(row: dict[str, Any]) -> bool:
     car_id = row_car_id(row)
     return (
         bool(brand and series and model and YEAR_RE.fullmatch(year))
-        and has_chinese(brand)
+        and (has_chinese(brand) or yiche_latin_identity_verified(row))
         and not is_slug_series(series)
         and car_id.isdigit()
         and status == "approved"
@@ -208,7 +242,7 @@ def identity_key(row: dict[str, Any]) -> tuple[str, ...]:
     if not isinstance(row, dict):
         raise ValueError("each row must be a JSON object")
     if is_yiche_row(row) and not yiche_publish_identity_valid(row):
-        raise ValueError("Yiche identity requires approved status and Chinese brand/series")
+        raise ValueError("Yiche identity requires approved status and verified brand/series")
     if is_autohome_row(row) and not autohome_publish_identity_valid(row):
         raise ValueError("Autohome identity requires brand, series, model and year")
 

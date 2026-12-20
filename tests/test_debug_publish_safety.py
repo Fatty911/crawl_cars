@@ -592,7 +592,8 @@ class VerifyPublishSupersetTests(unittest.TestCase):
 
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(
-            {"baseline_rows": 1, "candidate_rows": 2, "retained_rows": 1, "added_rows": 1, "missing_rows": 0},
+            {"baseline_rows": 1, "candidate_rows": 2, "retained_rows": 1, "added_rows": 1, "missing_rows": 0,
+             "evidenced_name_transitions": 0},
             json.loads(result.stdout.strip().splitlines()[-1]),
         )
 
@@ -635,7 +636,8 @@ class VerifyPublishSupersetTests(unittest.TestCase):
         self.assertTrue(all(row["年款"] == "2026" for row in candidate))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(
-            {"baseline_rows": 1, "candidate_rows": 26, "retained_rows": 1, "added_rows": 25, "missing_rows": 0},
+            {"baseline_rows": 1, "candidate_rows": 26, "retained_rows": 1, "added_rows": 25, "missing_rows": 0,
+             "evidenced_name_transitions": 0},
             json.loads(result.stdout.strip().splitlines()[-1]),
         )
 
@@ -790,7 +792,8 @@ class VerifyPublishSupersetTests(unittest.TestCase):
 
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(
-            {"baseline_rows": 1, "candidate_rows": 1, "retained_rows": 1, "added_rows": 0, "missing_rows": 0},
+            {"baseline_rows": 1, "candidate_rows": 1, "retained_rows": 1, "added_rows": 0, "missing_rows": 0,
+             "evidenced_name_transitions": 0},
             json.loads(result.stdout.strip().splitlines()[-1]),
         )
 
@@ -1587,35 +1590,52 @@ class WorkflowValidatorTests(unittest.TestCase):
         errors = self.check_mutated_merge(text.replace("scripts/preserve_publish_baseline.py", "scripts/removed.py"))
         self.assertTrue(any("基线保留" in error for error in errors))
 
-    def test_debug_stable_baseline_can_fall_back_to_historical_artifact(self) -> None:
-        # 原断言针对 .github/workflows/merge-and-filter.yml，但GitHub Actions 已停用
-        # （2026-10-05 用户裁定，带 if:false），真正跑发布的是 CNB。
-        # 且它校验的「Release tag 未绑定 run_id」这条守卫在 CNB 侧**曾经真实缺失**：
-        # CNB 原先 `tag = f"data-{date}"`，同一天第二次构建会复用当天已有的 release，
-        # 把本轮产物上传进上一轮的 release——Pages 正是从 Release 取数据，会读到错数据。
-        # The standalone publisher now owns unique per-build tags and rejects reuse.
-        text = (ROOT / ".cnb.yml").read_text(encoding="utf-8")
-        self.assertIn('scripts/publish_github_release.py', text)
+    def test_verified_pages_release_binds_tag_to_run_and_attempt(self) -> None:
+        # 发布由 GitHub Actions 执行，CNB 只验收同一不可变制品。
+        text = (ROOT / ".github/workflows/remerge-and-publish.yml").read_text(encoding="utf-8")
+        tag = 'TAG="cnb-data-${DATE}-remerged-verified-r${{ github.run_id }}a${{ github.run_attempt }}"'
+        self.assertIn(tag, text)
+        self.assertIn('python scripts/publish_github_release.py --site-dir site --repo "$GITHUB_REPOSITORY" '
+                      '--tag "$TAG" --ref "$GITHUB_SHA"', text.split(tag, 1)[1])
         publisher = (ROOT / 'scripts/publish_github_release.py').read_text(encoding='utf-8')
         self.assertIn('CNB_BUILD_ID', publisher)
         self.assertIn('version tag already exists', publisher)
         self.assertIn('cnb-data-', publisher)
 
-    def test_cnb_publish_chain_runs_superset_audit_before_manifest(self) -> None:
-        # CNB 发布链的三道闸顺序：合并保留基线 → 保留基线 → 超集校验 → 组装发布。
-        # 这些是 Pages 数据的防丢护栏，少一道就可能发出塌陷的数据集。
-        text = (ROOT / ".cnb.yml").read_text(encoding="utf-8")
-        for script in (
-            "scripts/merge_data.py",
-            "scripts/preserve_publish_baseline.py",
-            "scripts/verify_publish_superset.py",
+    def test_aws_publish_chain_runs_superset_audit_before_manifest(self) -> None:
+        text = (ROOT / ".github/workflows/remerge-and-publish.yml").read_text(encoding="utf-8")
+        for step in (
+            "python scripts/merge_data.py",
+            "python scripts/preserve_publish_baseline.py --partial-input",
+            "python scripts/verify_publish_superset.py",
+            "python scripts/prepare_pages_payload.py --input site/data/latest.json",
+            "python scripts/prepare_pages_payload.py --input site/data/filtered.json",
+            "python scripts/verify_publish_superset.py",
+            "python scripts/audit_pages_payload.py",
+            "--candidate site/data/latest.json",
+            "--full-validation",
+            "python scripts/audit_pages_payload.py",
+            "--candidate site/data/filtered.json",
+            "--full-validation",
+            'json.dump(manifest, open("site/data/manifest.json", "w"',
+            "python scripts/publish_github_release.py",
         ):
-            self.assertIn(script, text, f"CNB 发布链缺少 {script}")
-        self.assertLess(
-            text.index("scripts/preserve_publish_baseline.py"),
-            text.index("scripts/verify_publish_superset.py"),
-            "必须先保留基线再做超集校验",
-        )
+            self.assertIn(step, text, f"发布链缺少步骤或顺序有误 {step}")
+            text = text.split(step, 1)[1]
+
+    def test_cnb_checks_immutable_release_and_raw_provenance(self) -> None:
+        text = (ROOT / ".cnb.yml").read_text(encoding="utf-8")
+        for step in (
+            'binding.get("assets") != expected',
+            'python scripts/download_verified_release.py',
+            'python scripts/prepare_cnb_pages.py',
+            '("awsRawRelease", "AWS_RAW_RELEASE",',
+            '("awsRawProducerCommit", "AWS_RAW_PRODUCER_COMMIT",',
+            '("awsRawManifestSha256", "AWS_RAW_MANIFEST_SHA256",',
+            'provenance.get(field) != expected',
+        ):
+            self.assertIn(step, text)
+            text = text.split(step, 1)[1]
 
     def test_normal_stable_baselines_keep_independent_current_half_month_limits(self) -> None:
         text = (ROOT / ".github/workflows/merge-and-filter.yml").read_text(encoding="utf-8")

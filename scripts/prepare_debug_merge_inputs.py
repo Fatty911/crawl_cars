@@ -80,7 +80,8 @@ def merge_identity_invalid_reason(row: dict[str, Any], source_context: str = "")
         )
     )
     requires_model_id = is_autohome_row(row) or is_yiche_row(row) or not source_is_dongchedi
-    if not brand or not has_chinese(brand):
+    # 易车外文品牌由下方 identity_key 核对车款级证据，其余来源的规则不变。
+    if not brand or (not has_chinese(brand) and not is_yiche_row(row)):
         return "invalid_brand"
     if not autohome_series_valid(series):
         return "invalid_series"

@@ -106,6 +106,48 @@ def test_prepare_rows_rejects_blank_brand_and_model():
     assert MODULE.prepare_rows(rows, 2022) == [rows[2]]
 
 
+def test_yiche_verified_latin_names_survive_merge_and_pages():
+    from scripts import prepare_debug_merge_inputs as debug
+
+    for brand, series, slug in (
+        ("特斯拉", "Model Y", "modely-6224"), ("兰博基尼", "Urus", "urus"),
+        ("MG", "MG7", "mingjue7"), ("smart", "精灵#1", "jingling1"),
+        ("大众", "ID.4 X", "id4x"), ("MINI", "MINI", "mini"),
+    ):
+        row = listed({"品牌": brand, "车系": series, "车型名称": "26款 在售版",
+                      "年款": "2026", "车款ID": "186270", "易车车型ID": "186270",
+                      "数据来源": "仅易车", "易车上市状态": "approved",
+                      "易车车型链接": f"https://car.yiche.com/{slug}/m186270/peizhi/"})
+        assert debug.merge_identity_invalid_reason(row) == "", (brand, series)
+        assert MODULE.prepare_rows([row], 2022) == [row], (brand, series)
+
+
+def test_yiche_latin_exception_requires_strict_trim_evidence():
+    from scripts import prepare_debug_merge_inputs as debug
+
+    link = "https://car.yiche.com/modely-6224/m186270/peizhi/"
+    row = listed({"品牌": "特斯拉", "车系": "Model Y", "车型名称": "26款 在售版",
+                  "年款": "2026", "车款ID": "186270", "易车车型ID": "186270",
+                  "数据来源": "仅易车", "易车上市状态": "approved", "易车车型链接": link})
+    for changes in (
+        {"车系": "modely-6224"}, {"车系": "modely"}, {"车系": "UNKNOWN"}, {"车系": "-"},
+        {"品牌": "brand_6224"}, {"品牌": "Unknown"}, {"品牌": "tesila"}, {"品牌": "N/A"},
+        {"易车上市状态": "unapproved"}, {"车款ID": "186271"}, {"易车车型ID": "186271"},
+        {"易车车型链接": ""}, {"易车车型链接": link.replace("186270", "186271")},
+        {"易车车型链接": link.replace("car.yiche.com", "car.yiche.com.example.org")},
+        {"易车车型链接": link.replace("modely-6224", "serial-6224")},
+        {"易车车型链接": link.replace("modely-6224", "article")},
+        {"易车车型链接": link + "?bad"}, {"年款": ""}, {"上市时间": "2999-01-01"},
+    ):
+        assert not MODULE.prepare_rows([dict(row, **changes)], 2022), changes
+    assert debug.merge_identity_invalid_reason(dict(row, 品牌="MG", 易车车型链接=""))
+    assert debug.merge_identity_invalid_reason(dict(row, 品牌="MG", 数据来源="仅汽车之家"))
+    merged = dict(row, 数据来源="易车+懂车帝", 车款ID="555")
+    assert MODULE.yiche_latin_identity_verified(merged)
+    assert not MODULE.yiche_latin_identity_verified(dict(merged, 易车车型ID="", 车款ID="186270"))
+    assert not MODULE.yiche_latin_identity_verified(dict(merged, 车款ID_易车="555"))
+
+
 def test_prepare_rows_rejects_dirty_yiche_identity_and_status():
     rows = [
         {"品牌": "特斯拉", "车系": "modely-6224", "车型名称": "Model Y 2026款", "年款": "2026", "数据来源": "仅易车", "易车上市状态": "approved", "车款ID": "1001"},
@@ -393,7 +435,15 @@ def test_safe_three_source_chain_gets_one_auditable_visible_component_id():
     assert evidence["schema"] == "visible-f-v1"
     assert evidence["sources"] == ["汽车之家", "懂车帝", "易车"]
     assert all("sources" not in member for member in evidence["members"])
-    assert sorted(edge["score"] for edge in evidence["edges"]) == [0.62, 0.6575]
+    # 三个样例的指导价相同，三对都应保留同价加分和可追溯的来源。
+    edges = evidence["edges"]
+    assert len(edges) == 3
+    assert all(edge["reasons"].count("same_price") == 1 for edge in edges)
+    assert {frozenset((edge["left"], edge["right"])): edge["score"] for edge in edges} == {
+        frozenset(("懂车帝", "易车")): 0.7775,
+        frozenset(("懂车帝", "汽车之家")): 0.70,
+        frozenset(("易车", "汽车之家")): 0.74,
+    }
     assert [row["车型名称"] for row in prepared] == [
         dongchedi["车型名称"],
         yiche["车型名称"],
