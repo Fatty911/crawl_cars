@@ -51,6 +51,8 @@ except ModuleNotFoundError:
 try:
     from merge_data import (
         BRAND_NORMALIZE,
+        ev_range_observations,
+        format_ev_range,
         _base_yiche_match_score,
         _merge_distinct_values,
         atomic_source_names,
@@ -66,6 +68,8 @@ try:
 except ModuleNotFoundError:
     from scripts.merge_data import (
         BRAND_NORMALIZE,
+        ev_range_observations,
+        format_ev_range,
         _base_yiche_match_score,
         _merge_distinct_values,
         atomic_source_names,
@@ -373,6 +377,14 @@ def normalize_publish_row_headers(row: dict[str, Any]) -> dict[str, Any]:
         alias = header_alias_lookup(key)
         if alias and alias.get("value") and positive_value(value):
             value = alias["value"]
+        if canonical == "纯电续航(km)" and (canonical != key or canonical in normalized):
+            readings = ev_range_observations(key, value)
+            prior = ev_range_observations(canonical, normalized.get(canonical, ""))
+            if readings and prior is not None:
+                normalized[canonical] = format_ev_range(prior + readings)
+                continue
+            if readings:
+                value = format_ev_range(readings)
         if canonical in normalized:
             normalized[canonical] = _merge_distinct_values(normalized[canonical], value)
         else:

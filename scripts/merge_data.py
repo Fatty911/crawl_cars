@@ -17857,6 +17857,60 @@ def is_excluded_brand(row):
 
 
 
+_EV_RANGE_HEADER = re.compile(
+    r"(?:(CLTC|WLTC|NEDC|WLTP|EPA|工信部)纯电续航(?:里程)?(?:\(km\)|\[km\]|_km_)?"
+    r"|纯电续航(?:里程)?\((CLTC|WLTC|NEDC|WLTP|EPA|工信部)\))", re.I)
+_EV_RANGE_TOKEN = re.compile(
+    r"(?:(汽车之家|懂车帝|易车)\s*[:：]\s*)?"
+    r"(?:(CLTC|WLTC|NEDC|WLTP|EPA|工信部)\s*[:：]\s*)?"
+    r"(\d{1,4}(?:\.\d+)?)\s*(?:km|公里)?", re.I)
+
+
+def ev_range_observations(header, value):
+    """Preserve source, test cycle and every reading. Never extract digits from prose."""
+    match = _EV_RANGE_HEADER.fullmatch(header)
+    declared = (match[1] or match[2]).upper() if match else ""
+    if not declared and header != "纯电续航(km)":
+        return []
+    observations = []
+    for block in re.split(r"[;；·|｜]", str(value)):
+        provider, cycle = "", declared
+        for atom in re.split(r"[/／]", block):
+            parsed = _EV_RANGE_TOKEN.fullmatch(atom.strip())
+            if not parsed:
+                if atom.strip() in {"", "-", "—", "暂无", "待查", "未知"}:
+                    continue
+                return None
+            if parsed[1]:
+                provider, cycle = parsed[1], declared
+            if parsed[2]:
+                cycle = parsed[2].upper()
+                if declared and declared != cycle:
+                    return None
+            number = parsed[3]
+            if "." in number:
+                number = number.rstrip("0").rstrip(".")
+            if number not in ("999", "0"):
+                observations.append((provider, cycle, number))
+    return observations
+
+
+def format_ev_range(observations):
+    qualified = {(provider, amount) for provider, cycle, amount in observations if cycle}
+    parts = []
+    previous = ("", "")
+    for provider, cycle, amount in dict.fromkeys(observations):
+        if not cycle and (provider, amount) in qualified:
+            continue
+        if parts:
+            # A slash inherits the previous prefix in the browser.
+            reset = previous[0] != provider or (previous[1] and not cycle)
+            parts.append(" · " if reset else " / ")
+        parts.append(":".join(s for s in (provider, cycle, amount) if s))
+        previous = (provider, cycle)
+    return "".join(parts)
+
+
 def annotate_ev_range(row):
 
 
@@ -17900,141 +17954,18 @@ def annotate_ev_range(row):
 
 
 
-    std_fields = (
-
-
-
-
-
-
-        ('CLTC', ('纯电续航(CLTC)', 'CLTC纯电续航(km)', 'CLTC纯电续航_km_', 'CLTC纯电续航里程(km)', 'CLTC纯电续航里程_km_')),
-
-
-
-
-
-
-        ('NEDC', ('纯电续航(NEDC)', 'NEDC纯电续航(km)', 'NEDC纯电续航_km_', 'NEDC纯电续航里程(km)', 'NEDC纯电续航里程_km_')),
-
-
-
-
-
-
-        ('WLTC', ('WLTC纯电续航里程(km)', 'WLTC纯电续航里程_km_', 'WLTC纯电续航(km)', 'WLTC纯电续航_km_')),
-
-
-
-
-
-
-        ('工信部', ('工信部纯电续航里程(km)', '工信部纯电续航里程_km_', '工信部纯电续航(km)', '工信部纯电续航_km_')),
-
-
-
-
-
-
-    )
-
-
-
-
-
-
-    parts = []
-
-
-
-
-
-
-    seen = set()
-
-
-
-
-
-
-    for std, fields in std_fields:
-
-
-
-
-
-
-        for f in fields:
-
-
-
-
-
-
-            v = str(row.get(f, '') or '').strip()
-
-
-
-
-
-
-            if v and v not in ('-', '999', '0'):
-
-
-
-
-
-
-                m = re.search(r'\d+(?:\.\d+)?', v)
-
-
-
-
-
-
-                if m and m.group(0) not in seen:
-
-
-
-
-
-
-                    seen.add(m.group(0))
-
-
-
-
-
-
-                    parts.append(f'{std}:{m.group(0)}')
-
-
-
-
-
-
-                break
-
-
-
-
-
-
-    if parts:
-
-
-
-
-
-
-        row['纯电续航(km)'] = ' / '.join(parts)
-
-
-
-
-
-
-    elif re.fullmatch(r"(?:0|999)(?:\.0+)?", str(row.get('纯电续航(km)', '')).strip()):
-        row['纯电续航(km)'] = '-'
+    key = "纯电续航(km)"
+    original = row.get(key)
+    readings = []
+    for name, value in row.items():
+        if name != key and isinstance(name, str) and "纯电续航" in name:
+            readings.extend(ev_range_observations(name, value) or [])
+    if readings:
+        prior = ev_range_observations(key, original) if original is not None else []
+        if prior is not None:
+            row[key] = format_ev_range(readings + prior)
+    elif re.fullmatch(r"(?:0|999)(?:\.0+)?", str(original).strip()):
+        row[key] = "-"
 
 
 
