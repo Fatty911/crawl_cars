@@ -84,6 +84,25 @@ def autohome_compute(data):
                                "name": car["specname"], "chip": parts.get("辅助驾驶芯片", ""), "tops": tops}
     return records
 
+def selected_readings(bundles, selected):
+    """Replay raw bundles for the provider keys and disputed fields in a Pages audit."""
+    data, digests = {}, {}
+    for bundle in sorted(bundles):
+        tag = bundle.name
+        if tag in digests:
+            raise ValueError("duplicate batch")
+        update(data, bundle, tag)
+        digests[tag] = hashlib.sha256((bundle / "aws-raw-manifest.json").read_bytes()).hexdigest()
+    records, used = {}, set()
+    for key, fields in sorted(selected.items()):
+        readings = data.get(key, {}).get("trimReadings", {})
+        for field in sorted(fields):
+            if field in readings:
+                records.setdefault(key, {})[field] = readings[field]
+                used.add(readings[field][0])
+    return {"manifests": {tag: digests[tag] for tag in sorted(used)}, "records": records}
+
+
 def build(bundles, entity=None, observed=None):
     data = {}
     manifests = {}
@@ -115,9 +134,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--reading-fields", type=Path,
+                        help="emit only the trimReadings supplement for a JSON object of provider keys to fields")
     parser.add_argument("--entity", type=Path)
     parser.add_argument("--observed", help="UTC observation timestamp of the public entity response")
     args = parser.parse_args()
+    if args.reading_fields:
+        selected = json.loads(args.reading_fields.read_bytes())
+        readings = selected_readings(args.root.glob("aws-raw-*"), selected)
+        if not readings["records"]:
+            raise ValueError("no verified readings for selected fields")
+        args.output.write_text(json.dumps(readings, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+        raise SystemExit(0)
     if bool(args.entity) != bool(args.observed):
         parser.error("--entity and --observed must be supplied together")
     snapshot = build(args.root.glob("aws-raw-*"), args.entity, args.observed)

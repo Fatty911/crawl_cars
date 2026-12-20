@@ -6043,7 +6043,7 @@ const CarsCore = (() => {
         if (filter.operator === "range") {
           var observations = numericObservations(column, row[column]);
           if ((column===AMPLIFIER && row[AUDIT]?.notes.get(column)?.audio?.separate) ||
-              (column==="扬声器数量" && row[AUDIT]?.notes.get(column)?.namedOptions)) {
+              (row[AUDIT]?.notes.get(column)?.namedOptions && !flagged(row[AUDIT].notes.get(column)))) {
             return observations.some(n=>withinNumericBounds([n],filter));
           }
           if (column === DRIVING_ASSIST_TOPS_COLUMN && splitDisplaySegments(row[column]).every(function (part) {
@@ -7598,6 +7598,108 @@ const CarsCore = (() => {
 
   // Keep camera totals, exterior and cabin counts separate. A mix of counts in
   // one legacy feed is not independent votes or proof of an optional package.
+  // The wide archive sometimes retained every value offered for the series.
+  // Resolve only against a separately captured reading for this exact, unique SKU.
+  var DIRECT_COUNTS=new Set(["摄像头数量","车内摄像头数量","车外摄像头数量","超声波雷达数量",
+    "毫米波雷达数量","激光雷达数量","扬声器数量"]);
+  function trimTerm(field, value) {
+    var text=String(value || "").trim().replace(/^(?:●|○|◯|标配|选配|选装)\s*/,"");
+    if (field==="备胎") {
+      if (/^(?:无|无备胎)$/.test(text)) { return "无备胎"; }
+      if (/^(?:仅)?补胎工具$/.test(text)) { return "仅补胎工具"; }
+      return /^(?:非?全尺寸)(?:备胎)?$/.test(text) ? text.replace(/备胎$/,"") : "";
+    }
+    var number=/^(0|[1-9]\d?)(?:\.0+)?\s*(个|颗|只|喇叭|扬声器)?$/.exec(text);
+    if (!number || Number(number[1])>=80 ||
+        (field!=="扬声器数量" && /只|喇叭|扬声器/.test(number[2]))) { return ""; }
+    return number[1];
+  }
+
+  function trimReading(field, data, source) {
+    if (!Array.isArray(data) || data.length!==3 || !/^aws-raw-20\d{6}T\d{6}Z$/.test(data[0]) ||
+        typeof data[1]!=="string" || !Array.isArray(data[2]) || data[2].length>10) { return null; }
+    var [tag,standard,optional]=data, terms=[standard,...optional];
+    if (new Set(terms).size!==terms.length || !terms.every(v=>v && typeof v==="string" && trimTerm(field,v)===v)) { return null; }
+    return {source,tag,standard,optional};
+  }
+
+  function reconcileTrimReading(row, column, note, readings) {
+    if (!flagged(note) || note.official || note.alternatives || !readings.length) { return; }
+    note.trimReadings=readings;
+    var field=column.replace(/\(个\)$/,"");
+    var primary=new Set(readings.map(r=>r.standard)), optional=new Set(readings.flatMap(r=>r.optional));
+    // A repair kit adds detail to "no spare". Neither implies a full-size or temporary spare.
+    if (field==="备胎" && primary.has("仅补胎工具")) { primary.delete("无备胎"); }
+    if (primary.size!==1) { return; }
+    var standard=primary.values().next().value;
+    if (optional.has(standard)) { return; }
+    var allowed=new Set([standard,...optional]), providers=new Map();
+    for (var fact of note.facts) {
+      var raw=String(fact.text || "").trim();
+      // A bullet on its own can refer to the selected "no spare" subitem.
+      // It does not assert that the vehicle carries a wheel.
+      if (raw==="●" && field==="备胎" && ["易车","来源未细分"].includes(fact.source)) { continue; }
+      var terms=raw.split(/\s+[／/]\s+/);
+      for (var part of terms) {
+        var term=trimTerm(field,part);
+        if (!term) { return; }
+        if (field==="备胎" && term==="无备胎" && standard==="仅补胎工具") { term=standard; }
+        if (/^(?:○|◯|选[配装])/.test(part) && !optional.has(term)) { return; }
+        if (/^(?:●|标配)/.test(part) && term!==standard) { return; }
+        if (!providers.has(fact.source)) { providers.set(fact.source,new Set()); }
+        providers.get(fact.source).add(term);
+      }
+    }
+    if (!providers.size) { return; }
+    for (var [source,terms] of providers) {
+      // Never outvote a different singleton, or transfer a grade to an
+      // unrelated reading. Unknown-source alternatives must all be covered.
+      if (!terms.has(standard)) { return; }
+      if (Array.from(terms).every(v=>allowed.has(v))) { continue; }
+      var sameSource=readings.some(r=>r.source===source);
+      var corroborated=Array.from(providers).some(([provider,values])=>
+        provider!=="来源未细分" && values.size===1 && values.has(standard) &&
+        readings.some(r=>r.source===provider));
+      if (!sameSource && !corroborated) { return; }
+    }
+    var values=[standard,...optional];
+    note.resolution={kind:"trim",previous:row[column],priorStatus:note.status,value:values.join("|")};
+    note.status="车款原始配置已核对";
+    note.namedOptions=field!=="备胎" && optional.size>0;
+    note.presentation=optional.size ? ["● "+standard,...Array.from(optional,v=>"○ "+v)] : [standard];
+    row[column]=values.join("|");
+  }
+
+  function applyTrimReadings(rows) {
+    var archive=state.equipmentSnapshot?.trimReadings || {}, market=state.marketFeed || {};
+    var owners=indexMarketLinks(rows,row=>row[SKU_SOURCE_LINKS] || [],
+      key=>archive.records?.[key] || market[key]?.trimReadings);
+    var candidates=new Map();
+    owners.forEach(function (owner,key) {
+      if (!owner) { return; }
+      var row=rows[owner.index], saved=archive.records?.[key] || {}, live=market[key]?.trimReadings || {};
+      for (var field of new Set([...Object.keys(saved),...Object.keys(live)])) {
+        if (!DIRECT_COUNTS.has(field) && field!=="备胎") { continue; }
+        var column=SENSOR_COUNT_FIELDS.includes(field) ? field+"(个)" : field;
+        var note=row[AUDIT].notes.get(column);
+        if (!flagged(note)) { continue; }
+        var prior=trimReading(field,saved[field],owner.source);
+        if (prior && !/^[a-f0-9]{64}$/.test(archive.manifests?.[prior.tag] || "")) { prior=null; }
+        var latest=trimReading(field,live[field],owner.source);
+        if (live[field] && !latest) { continue; }
+        if (latest && prior && latest.tag===prior.tag &&
+            (latest.standard!==prior.standard || latest.optional.join("|")!==prior.optional.join("|"))) { continue; }
+        var current=latest && (!prior || latest.tag>=prior.tag) ? latest : prior;
+        if (!current) { continue; }
+        var facts=row[EQUIPMENT_FACTS]?.get(field) || [];
+        if (facts.some(f=>f.source===owner.source && f.tag.slice(-16)>current.tag.slice(-16))) { continue; }
+        if (!candidates.has(note)) { candidates.set(note,{row,column,readings:[]}); }
+        candidates.get(note).readings.push(current);
+      }
+    });
+    candidates.forEach(({row,column,readings},note)=>reconcileTrimReading(row,column,note,readings));
+  }
+
   function reconcileCount(row,field,fresh,snapshot) {
     var notes=row[AUDIT].notes, canonical=field==="摄像头数量" ? field : field+"(个)";
     var legacy=notes.get(field), current=notes.get(canonical);
@@ -7656,6 +7758,7 @@ const CarsCore = (() => {
     if (confirmed && (!stated || version.includes("●"+stated))) {
       consolidated.status=covered ? "车款分项已核实" : "已核对车款，保留历史多值";
       consolidated.presentation=version.map(s=>s[0]+" "+s.slice(1));
+      consolidated.namedOptions=version.some(s=>s.startsWith("○"));
       if (!covered) { consolidated.comparison="车款配置与归档多值交叉核对\n"+sourceLines.join("\n"); }
       row[canonical]=version.map(s=>s.slice(1)).join("|");
     } else {
@@ -8789,7 +8892,7 @@ const CarsCore = (() => {
     var evidence = row[AUDIT];
     if (!evidence || !evidence.notes.size) { return; }
     evidence.notes.forEach(function (note, column) {
-      var adopted=note.resolution?.kind==="official";
+      var adopted=["official","trim"].includes(note.resolution?.kind);
       if (!flagged(note) && !adopted) { return; }
       var block = document.createElement("div");
       block.className = "fact-evidence";
@@ -8816,9 +8919,14 @@ const CarsCore = (() => {
       // Detailed citations stay in the audit record. Only conflicting values belong here.
       var lines = new Set(note.facts.map(function (f) {
         var text=f.text || f.raw;
-        if (ONLY_MARK.test(text)) { text=flagSymbol(text)==="○" ? "选配" : "标配"; }
+        if (column==="备胎" && text==="●") { text="仅有配置符号"; }
+        else if (ONLY_MARK.test(text)) { text=flagSymbol(text)==="○" ? "选配" : "标配"; }
         return f.source + "：" + text;
       }));
+      (note.trimReadings || []).forEach(function (r) {
+        var primary=r.standard==="无备胎" ? r.standard : "● "+r.standard;
+        lines.add(r.source+"车款配置："+[primary,...r.optional.map(v=>"○ "+v)].join(" / "));
+      });
       if (!lines.size) { (note.presentation || []).forEach(s=>lines.add(s)); }
       if (note.official?.value) { lines = new Set(["官网：" + note.official.value,...lines]); }
       (note.alternatives || []).forEach(ref=>lines.add("官网："+ref.value));
@@ -11651,6 +11759,7 @@ const CarsCore = (() => {
     state.rows.forEach(auditChoiceGrades);
     navigationEvidence(state.rows);
     state.rows.forEach(reconcileDifferences);
+    applyTrimReadings(state.rows);
     var cityCondition = (state.config.conditions || []).find(function (condition) {
       return condition.id === "city_navigation";
     });
