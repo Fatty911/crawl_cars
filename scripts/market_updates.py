@@ -112,6 +112,20 @@ def _reading(field, text):
 SENSOR_COLUMNS = ("摄像头数量", "毫米波雷达数量", "超声波雷达数量")
 
 
+def unambiguous_guide_price(raw):
+    """Accept repeated representations of one positive MSRP without rounding."""
+    if not isinstance(raw, str) or len(raw) > 256:
+        return None
+    amounts = set()
+    for item in raw.split("|"):
+        match = re.fullmatch(r"([1-9][0-9]{0,3})(?:\.([0-9]+))?万", item.strip())
+        if not match:
+            return None
+        fraction = (match[2] or "").rstrip("0")
+        amounts.add(match[1] + ("." + fraction if fraction else "") + "万")
+    return next(iter(amounts)) if len(amounts) == 1 else None
+
+
 def unknown_sensor_choices(row):
     """Describe only a demonstrably unselected list. Never treat its labels as readings."""
     result = {}
@@ -203,12 +217,13 @@ def update(history, bundle, tag):
         if key.startswith("懂车帝|"):
             choices = unknown_sensor_choices(row)
             title = row.get("车型名称")
-            price = row.get("官方指导价") or row.get("价格")
-            if (choices and isinstance(title, str) and 1 <= len(title) <= 128
-                    and isinstance(price, str) and re.fullmatch(r"[1-9]\d{0,3}(?:\.\d+)?万", price)):
+            price = unambiguous_guide_price(row.get("官方指导价") or row.get("价格"))
+            if choices and isinstance(title, str) and 1 <= len(title) <= 128 and price:
                 record = [tag, title, price, choices]
                 prior = history.get(key, {}).get("unselected")
-                if prior and prior[0] == tag and prior != record:
+                if prior and prior[0] == tag and (len(prior) != 4 or prior[1] != title
+                                                  or unambiguous_guide_price(prior[2]) != price
+                                                  or prior[3] != choices):
                     raise ValueError("inconsistent unselected counts in same AWS batch")
                 if not prior or tag > prior[0]:
                     history.setdefault(key, {})["unselected"] = record

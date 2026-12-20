@@ -88,6 +88,53 @@ def autohome_compute(data):
 SENSOR_FIELDS = ("摄像头数量", "毫米波雷达数量", "超声波雷达数量")
 
 
+def historical_trim_tables(samples, targets):
+    """Project only named, explicitly selected numeric subitems from a year response."""
+    fields = {"摄像头数量": "个", "车内摄像头数量": "个", "车外摄像头数量": "个",
+              "毫米波雷达数量": "个", "超声波雷达数量": "个", "激光雷达数量": "个", "扬声器数量": "喇叭"}
+    seen, output = set(), []
+    for sample in samples:
+        series_id, year = sample["id"], sample["year"]
+        target = targets[series_id]
+        if (sample.get("status") != 200 or sample.get("error") or not re.fullmatch("20[0-9]{2}", year)
+                or not re.fullmatch(r"[1-9][0-9]{0,9}", series_id)
+                or sample["actual"] != target["series"] or sample["series"] != target["series"]
+                or str(target["car_id"]) != series_id or target["target_type"] != "current"
+                or not re.fullmatch("[0-9a-f]{64}", sample["sha256"])
+                or not 0 < sample["found"] == len(sample["trims"]) <= 30):
+            raise ValueError("incomplete or inconsistent historical response")
+        table = dict(brand=target["brand"], series=target["series"], seriesId=series_id, year=year,
+                     checked=sample["at"], sha256=sample["sha256"], trims=[])
+        for uid, name, price, entries in sample["trims"]:
+            if (not re.fullmatch("[1-9][0-9]{0,11}", uid) or uid in seen
+                    or not name.startswith(year + "款 ") or not 1 < len(name) < 120
+                    or not re.fullmatch(r"[1-9][0-9]{0,3}(?:\.[0-9]+)?万", price)):
+                raise ValueError("ambiguous trim identity")
+            seen.add(uid)
+            counts, present = {}, set()
+            for field, _, parts in entries:
+                if field not in fields or not parts:
+                    continue
+                if field in present:
+                    raise ValueError("repeated historical count")
+                present.add(field)
+                grades = [[], []]
+                for label, mark in parts:
+                    if mark in {"-", "—", "－"}:
+                        continue
+                    number = re.fullmatch(r"([1-9]|[1-7]\d)" + fields[field], str(label))
+                    if not number or mark not in {"●", "○"}:
+                        break
+                    grades[int(mark == "○")].append(number[1])
+                else:
+                    primary, optional = grades
+                    if len(primary) == 1 and len(set(primary + optional)) == 1 + len(optional):
+                        counts[field] = primary + optional
+            table["trims"].append(dict(id=uid, name=name, price=price, counts=counts))
+        output.append(table)
+    return output
+
+
 def archived_sensor_counts(root, wanted):
     """Read the tracked AutoHome table columns as JSON, never as executable JS."""
     manifest = json.loads((root / "target_manifest.json").read_bytes())
@@ -211,7 +258,15 @@ if __name__ == "__main__":
     parser.add_argument("--entity", type=Path)
     parser.add_argument("--observed", help="UTC observation timestamp of the public entity response")
     parser.add_argument("--autohome-ids", type=Path, help="extract only archived counts for these AutoHome trim IDs")
+    parser.add_argument("--historical-tables", type=Path, help="project verified per-year AutoHome subitems")
     args = parser.parse_args()
+    if args.historical_tables:
+        if args.autohome_ids or args.entity or args.observed or args.reading_fields:
+            parser.error("use a single evidence source")
+        data = historical_trim_tables(json.loads(args.historical_tables.read_bytes()),
+                                      json.loads((args.root / "target_manifest.json").read_bytes()))
+        args.output.write_text(json.dumps(data, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+        raise SystemExit(0)
     if args.autohome_ids:
         if args.entity or args.observed or args.reading_fields:
             parser.error("use a single evidence source")

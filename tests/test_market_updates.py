@@ -60,6 +60,57 @@ def test_unselected_numeric_labels_are_not_specs_and_mixed_selections_are_not_bl
     assert typed["毫米波雷达数量"] == "3|○ 5"
 
 
+def test_equal_msrp_encodings_bind_one_observation_but_distinct_prices_do_not(tmp_path):
+    from scripts.market_updates import unambiguous_guide_price, update
+
+    assert unambiguous_guide_price("186.8万|186.80万") == "186.8万"
+    assert unambiguous_guide_price("10.000万|10万") == "10万"
+    for malformed in ["0万", "01万", "10万起", "10万|10.0001万", "10万|", "10万|待查", "10万|20万",
+                      "1.2万|12万", "请咨询", 12]:
+        assert unambiguous_guide_price(malformed) is None
+    tag = "aws-raw-20261214T081921Z"
+    raw = tmp_path / "dcd.json"
+    car = {"品牌": "示例", "车系": "测试", "年款": "2024", "车型名称": "GT",
+           "摄像头数量": "待查", "摄像头数量 - 2": "待查", "摄像头数量 - 5": "待查"}
+    raw.write_text(json.dumps([{**car, "懂车帝车型ID": "111", "官方指导价": "199.8万|199.80万"},
+                               {**car, "懂车帝车型ID": "222", "官方指导价": "199.8万|199.81万"}]), "utf8")
+    pack(tmp_path / tag, tag, "b"*40, {"dongchedi": raw})
+    history = {}
+    update(history, tmp_path / tag, tag)
+    key = "懂车帝|111|示例|测试|2024"
+    assert history[key]["unselected"] == [tag, "GT", "199.8万", {"摄像头数量": ["2", "5"]}]
+    assert not history.get("懂车帝|222|示例|测试|2024", {}).get("unselected")
+    history[key]["unselected"][2] = "199.80万"
+    update(history, tmp_path / tag, tag)
+    history[key]["unselected"][2] = "199.81万"
+    with pytest.raises(ValueError, match="inconsistent unselected"):
+        update(history, tmp_path / tag, tag)
+
+
+def test_year_tables_bind_complete_responses_and_preserve_grades_and_sensor_scopes():
+    from scripts.build_equipment_snapshot import historical_trim_tables
+
+    index = {"900": dict(brand="测试", series="甲", car_id="900", target_type="current")}
+    record = dict(id="900", series="甲", actual="甲", year="2024", sha256="a"*64,
+                  at=1797716210, status=200, found=1,
+                  trims=[["345", "2024款 Max", "21.30万", [
+                      ["摄像头数量", None, [["5个", "●"], ["7个", "○"]]],
+                      ["车外摄像头数量", None, [["4个", "●"]]],
+                      ["车内摄像头数量", None, []],
+                      ["毫米波雷达数量", None, [["3个", "○"]]],
+                      ["扬声器数量", None, [["14喇叭", "○"], ["8喇叭", "●"]]],
+                      ["超声波雷达数量", None, [["12个", "●"], ["6个", "●"]]],
+                  ]]])
+    table, = historical_trim_tables([record], index)
+    assert table["trims"][0]["counts"] == {"摄像头数量": ["5", "7"], "车外摄像头数量": ["4"],
+                                         "扬声器数量": ["8", "14"]}
+    for changes in [dict(found=2), dict(actual="乙"), dict(status=403), dict(sha256="invalid"), dict(year="2025")]:
+        with pytest.raises(ValueError):
+            historical_trim_tables([{**record, **changes}], index)
+    with pytest.raises(ValueError):
+        historical_trim_tables([record, record], index)
+
+
 def test_unknown_list_manifest_requires_verified_unique_dongchedi_identity(tmp_path):
     from scripts.build_equipment_snapshot import selected_readings
     from scripts.market_updates import update
