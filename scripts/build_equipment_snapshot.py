@@ -88,6 +88,21 @@ def autohome_compute(data):
 SENSOR_FIELDS = ("摄像头数量", "毫米波雷达数量", "超声波雷达数量")
 
 
+def trim_anchors(entries):
+    """Keep only single-valued identity checks; no inference from model names."""
+    values = {}
+    for name, raw, _ in entries:
+        if not isinstance(raw, str):
+            continue
+        if name == "长*宽*高(mm)" and re.fullmatch(r"[1-9]\d{3}\*[1-9]\d{3}\*[1-9]\d{3}", raw):
+            values.setdefault("长(mm)", set()).add(raw.split("*")[0])
+        elif name in ("轴距(mm)", "整备质量(kg)") and re.fullmatch(r"[1-9]\d{2,3}", raw):
+            values.setdefault(name, set()).add(raw)
+        elif name == "能源类型" and raw in {"汽油", "柴油", "油电混合", "纯电动", "增程式", "插电式混合动力"}:
+            values.setdefault(name, set()).add(raw)
+    return {k: next(iter(v)) for k, v in values.items() if len(v) == 1}
+
+
 def historical_trim_tables(samples, targets):
     """Project only named, explicitly selected numeric subitems from a year response."""
     fields = {"摄像头数量": "个", "车内摄像头数量": "个", "车外摄像头数量": "个",
@@ -130,7 +145,11 @@ def historical_trim_tables(samples, targets):
                     primary, optional = grades
                     if len(primary) == 1 and len(set(primary + optional)) == 1 + len(optional):
                         counts[field] = primary + optional
-            table["trims"].append(dict(id=uid, name=name, price=price, counts=counts))
+            trim = dict(id=uid, name=name, price=price, counts=counts)
+            anchors = trim_anchors(entries)
+            if anchors:
+                trim["anchors"] = anchors
+            table["trims"].append(trim)
         output.append(table)
     return output
 
