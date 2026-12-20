@@ -191,6 +191,25 @@ def trim_readings(row):
     return result
 
 
+def declared_range_cycles(row):
+    """Keep separately labelled pure-electric ranges from one source response."""
+    cycles = {}
+    for key, raw in row.items():
+        match = re.fullmatch(r"(CLTC|WLTC|WLTP|NEDC|EPA|工信部)纯电续航(?:里程)?(?:\(km\)|\[km\]|_km_)?",
+                             key, flags=re.I)
+        if not match or raw in (None, "", "-", "待查"):
+            continue
+        number = re.fullmatch(r"([1-9][0-9]{0,3})(?:\.([0-9]+))?\s*(?:km|公里)?", str(raw).strip(), re.I)
+        if not number:
+            return {}
+        fraction = (number[2] or "").rstrip("0")
+        value = number[1] + ("." + fraction if fraction else "")
+        cycle = match[1].upper()
+        if value == "999" or cycles.setdefault(cycle, value) != value:
+            return {}
+    return cycles if len(set(cycles.values())) >= 2 else {}
+
+
 def autohome_trim_identity(row, year, tag, digest):
     """Bind named count observations to the version, not just the series or price."""
     title = row.get("车型名称")
@@ -245,7 +264,8 @@ def update(history, bundle, tag):
                 if not prior or tag > prior[0]:
                     history.setdefault(key, {})["unselected"] = record
         readings_for_trim = trim_readings(row)
-        if key.startswith("汽车之家|") and any(field in readings_for_trim for field in TRIM_COUNTS):
+        cycles = declared_range_cycles(row) if key.startswith("汽车之家|") else {}
+        if key.startswith("汽车之家|") and (cycles or any(field in readings_for_trim for field in TRIM_COUNTS)):
             identity = autohome_trim_identity(row, key.rsplit("|", 1)[1], tag,
                                               manifest["assets"]["autohome"]["sha256"])
             if identity:
@@ -254,6 +274,13 @@ def update(history, bundle, tag):
                     raise ValueError("inconsistent AutoHome trim identity in same AWS batch")
                 if not prior or tag > prior[0]:
                     history.setdefault(key, {})["trimIdentity"] = identity
+                if cycles and row.get("能源类型") in ("纯电动", "增程式", "插电式混合动力"):
+                    record = [identity, row["能源类型"], cycles]
+                    saved = history[key].get("rangeCycles")
+                    if saved and saved[0][0] == tag and saved != record:
+                        raise ValueError("inconsistent range cycles in same AWS batch")
+                    if not saved or tag > saved[0][0]:
+                        history[key]["rangeCycles"] = record
         for field, (standard, optional) in readings_for_trim.items():
             readings = history.setdefault(key, {}).setdefault("trimReadings", {})
             record = [tag, standard, optional]
