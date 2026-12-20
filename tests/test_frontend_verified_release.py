@@ -28,6 +28,49 @@ def test_frontend_and_verified_cnb_deployments_share_serial_pages_group():
     assert mirror["needs"] == verified["jobs"]["deploy"]["needs"] == "resolve_release"
 
 
+def test_redeploy_restores_daily_manufacturer_status_before_github_upload():
+    config = yaml.safe_load((ROOT / ".github/workflows/cnb-pages.yml").read_text(encoding="utf8"))
+    steps = config["jobs"]["deploy"]["steps"]
+    recover = next(i for i, s in enumerate(steps) if s.get("with", {}).get("path") == ".oem-state/previous.json")
+    assert steps[recover]["uses"].startswith("actions/cache/restore@")
+    assert steps[recover]["with"]["restore-keys"] == "oem-status-v1-"
+    overlay = next(i for i, s in enumerate(steps) if "--restore-oem" in s.get("run", ""))
+    upload = next(i for i, s in enumerate(steps) if "upload-pages-artifact@" in s.get("uses", ""))
+    assert recover < overlay < upload
+    assert not any("--restore-oem" in s.get("run", "") for s in workflow_steps())
+
+
+def test_optional_feed_is_never_refetched_retimestamped_or_overwritten(tmp_path):
+    from scripts.overlay_pages_frontend import restore_oem_feed
+    from scripts.prepare_cnb_pages import FRONTEND_OPTIONAL_ASSETS
+
+    site = tmp_path / "site"
+    (site / "data").mkdir(parents=True)
+    manifest = site / "data/manifest.json"
+    manifest.write_bytes(b"{}")
+    source = tmp_path / ".oem-state/previous.json"
+    source.parent.mkdir()
+    target = site / "oem-verified.json"
+    assert target.name in FRONTEND_OPTIONAL_ASSETS
+    now = 1797730792
+    feed = {"version": 1, "checked": now, "pending": {"tesla": "access_on_hold"},
+            "documents": [{"id": "star", "url": "https://www.sgmw.com.cn/carDetail?id=289",
+                           "sha256": "a" * 64, "rules": []}]}
+    assert not restore_oem_feed(site, tmp_path, now=now)
+    for invalid in (b"{}", b"bad", json.dumps(dict(feed, checked=now+301)).encode(),
+                    json.dumps(dict(feed, checked=now-7*86400-1)).encode(), b"a" * 256001):
+        source.write_bytes(invalid)
+        assert not restore_oem_feed(site, tmp_path, now=now)
+        assert not target.exists()
+    source.write_text(json.dumps(feed), encoding="utf8")
+    assert restore_oem_feed(site, tmp_path, now=now+3600)
+    assert source.read_bytes() == target.read_bytes()
+    target.write_bytes(b"existing")
+    assert not restore_oem_feed(site, tmp_path, now=now)
+    assert target.read_bytes() == b"existing"
+    assert manifest.read_bytes() == b"{}"
+
+
 def test_frontend_requires_verified_release_before_overlay_and_deploy():
     steps = workflow_steps()
     prepare = next(step for step in steps if step["name"] == "准备静态站点")["run"]

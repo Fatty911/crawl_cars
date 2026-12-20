@@ -8,6 +8,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 import sys
 from pathlib import Path
 
@@ -61,6 +62,42 @@ def _protected_manifest_paths(manifest_bytes: bytes | None) -> set[str]:
     return {safe_path(ref).as_posix() for ref, _ in manifest_assets(files)}
 
 
+def restore_oem_feed(site: Path, repo: Path, *, now: int) -> bool:
+    """Stage the last daily public document feed without refreshing or repacking it."""
+    name = "oem-verified.json"
+    source = repo / ".oem-state" / "previous.json"
+    target = site / name
+    if (source.parent.is_symlink() or source.is_symlink() or not source.is_file()
+            or source.stat().st_size > 256_000 or target.is_symlink() or target.exists()
+            or name in _protected_manifest_paths((site / "data/manifest.json").read_bytes())):
+        return False
+    data = source.read_bytes()
+    try:
+        feed = json.loads(data)
+    except (ValueError, RecursionError):
+        return False
+    if (not isinstance(feed, dict) or set(feed) != {"version", "checked", "documents", "pending"}
+            or feed["version"] != 1 or type(feed["checked"]) is not int
+            or not -300 <= now - feed["checked"] <= 7 * 86400
+            or not isinstance(feed["pending"], dict)
+            or not isinstance(feed["documents"], list) or len(feed["documents"]) > 5):
+        return False
+    seen = set()
+    for doc in feed["documents"]:
+        if (not isinstance(doc, dict) or set(doc) != {"id", "url", "sha256", "rules"}
+                or not isinstance(doc["id"], str) or doc["id"] not in {"star", "starS", "benz", "toyota", "tesla"}
+                or doc["id"] in seen or not isinstance(doc["url"], str) or not doc["url"].startswith("https://")
+                or not isinstance(doc["sha256"], str) or not re.fullmatch("[0-9a-f]{64}", doc["sha256"])
+                or not isinstance(doc["rules"], list) or len(doc["rules"]) > 32):
+            return False
+        seen.add(doc["id"])
+    # The browser validates each document against its existing URL and field allowlist.
+    # Preserve checked and pending verbatim. A cache hit cannot renew a result.
+    with target.open("xb") as stream:
+        stream.write(data)
+    return True
+
+
 def overlay_frontend(site: Path, manifest_path: Path | None = None, repo: Path = ROOT, frontend_updated: str = "") -> None:
     """Copy docs/** UI files without mutating data/ or manifest-checksummed assets."""
     docs_dir = repo / "docs"
@@ -111,8 +148,11 @@ def main() -> int:
     parser.add_argument("--site", required=True, type=Path)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--frontend-updated", default="")
+    parser.add_argument("--restore-oem", action="store_true")
     args = parser.parse_args()
     overlay_frontend(args.site, manifest_path=args.manifest, frontend_updated=args.frontend_updated)
+    if args.restore_oem:
+        print("Restored daily manufacturer feed:", restore_oem_feed(args.site, ROOT, now=int(time.time())))
     return 0
 
 
