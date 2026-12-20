@@ -125,8 +125,15 @@ jobs:
           key: oem-trim-tables-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: oem-trim-tables-v1-
 
+      - name: Restore independent manufacturer verification for GitHub Pages
+        uses: actions/cache/restore@main
+        with:
+          path: .oem-state/previous.json
+          key: oem-status-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: oem-status-v1-
+
       - name: Use reviewed frontend while retaining the complete verified data
-        run: python scripts/overlay_pages_frontend.py --site cnb-site --manifest release/manifest.json
+        run: python scripts/overlay_pages_frontend.py --site cnb-site --manifest release/manifest.json --restore-oem
 
       - name: Configure Pages
         uses: actions/configure-pages@main
