@@ -1,0 +1,8 @@
+#!/usr/bin/env sh
+set -eu
+
+# Only a checkout without the private reviewer uses this hook.
+root="$(git rev-parse --show-toplevel)"
+python3 -I -B "$root/scripts/codex_mesh.py" handoff >&2
+echo 'MESH_REVIEW_REQUIRED: send the private candidate to a managed checkout. No commit was created.' >&2
+exit 1

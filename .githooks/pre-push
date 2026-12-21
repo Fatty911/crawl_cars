@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+set -eu
+root="$(git rev-parse --show-toplevel)"
+python3 -I -B "$root/scripts/codex_mesh.py" require-managed

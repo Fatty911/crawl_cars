@@ -128,7 +128,7 @@ def validation_commands() -> list[list[str]]:
     return [
         ["git", "diff-tree", "--check", "--root", "HEAD"],
         [sys.executable, "scripts/validate_syntax.py", "--commit", "HEAD"],
-        ["node", "--test", "tests/pages_ui.test.js"],
+        ["node", "--test", "tests/pages_ui.test.js", "tests/oem_edge.test.mjs"],
         [sys.executable, "-m", "pytest", "tests"],
     ]
 
@@ -141,6 +141,10 @@ def deliver(
     run_checks: bool = True,
 ) -> str:
     root = root.resolve()
+    if root == repository_root():
+        if not run_checks:
+            raise GateError("production delivery always requires the full validation suite")
+        run_command(root, [sys.executable, "-I", "-B", "scripts/codex_mesh.py", "require-managed"])
     head = current_head(root)
     started_at = int(time.time())
     try:
@@ -158,7 +162,10 @@ def deliver(
             for command in validation_commands():
                 run_command(root, command)
 
-        run_command(root, ["git", "push", remote, f"HEAD:refs/heads/{branch}"])
+        ensure_clean(root)
+        if current_head(root) != head:
+            raise GateError("HEAD changed during validation")
+        run_command(root, ["git", "push", remote, f"{head}:refs/heads/{branch}"])
         published_head = remote_head(root, remote, branch)
         if published_head != head:
             raise GateError(
