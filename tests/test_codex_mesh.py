@@ -179,3 +179,29 @@ def test_refuses_an_in_tree_or_overwritten_patch(pair, tmp_path):
     with pytest.raises(FileExistsError):
         mesh.export(sender, existing)
     assert existing.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("code", [0, 2])
+def test_router_diagnostics_survive_redirected_parent(tmp_path, code):
+    """Run a real grandchild and capture the wrapper's output without a console."""
+    snippet = (
+        "import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); "
+        "from scripts.codex_mesh import run_router; "
+        "run_router([sys.executable, '-I', '-c', sys.argv[2]], Path.cwd())"
+    )
+    child = (
+        "import sys; sys.stdout.buffer.write(b'first'); sys.stdout.buffer.flush(); "
+        "sys.stderr.buffer.write(b'second'); sys.exit(" + str(code) + ")"
+    )
+    with (tmp_path / "log").open("xb") as sink:
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", snippet, str(ROOT), child],
+            cwd=tmp_path, stdout=sink, stderr=subprocess.STDOUT, timeout=20,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    data = (tmp_path / "log").read_bytes()
+    assert data.startswith(b"firstsecond")
+    if code:
+        assert result.returncode != 0 and b"independent review did not complete" in data
+    else:
+        assert result.returncode == 0 and data == b"firstsecond"

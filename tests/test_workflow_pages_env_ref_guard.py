@@ -482,9 +482,17 @@ def test_no_github_pages_job_can_run_off_the_default_branch(path):
     text = path.read_text(encoding="utf-8")
     risky = non_default_ref_events(text)
     if not risky:
-        # 触发口只会把 run 放在默认分支上（schedule / workflow_run / 带 branches:[main] 过滤的 push）⇒ 无此风险
-        # 注意 workflow_dispatch 已从这份名单里去掉：它的 ref 由人选，见 non_default_ref_events 的 v2.3 说明。
-        pytest.skip("该 workflow 的触发口不会产生非默认分支 ref：%s" % sorted(triggers(text)))
+        # Even a default-branch-only workflow needs a positive assertion and
+        # a negative control: a new dispatch trigger must change its risk.
+        events = triggers(text)
+        assert events and set(events) <= set(DEFAULT_BRANCH_ONLY_EVENTS) | {"push"}
+        if "push" in events:
+            push = events["push"]
+            assert push.get("branches") in (["main"], "main")
+            assert not any(key in push for key in ("tags", "branches-ignore", "tags-ignore"))
+        assert not unmodeled_triggers(text)
+        probe = yaml.safe_dump({"on": dict(events, workflow_dispatch={})})
+        assert non_default_ref_events(probe) == {"dispatch_branch", "dispatch_ref"}
     offenders = {}
     for name, cond in pages_jobs(text):
         bad = sorted(e for e in risky if event_offends(cond, e))

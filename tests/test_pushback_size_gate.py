@@ -6,10 +6,7 @@
 **对已跟踪文件无效**（Git 基本行为），于是每轮 `git add data` 都会把它们重新提交，
 仓库体积不可逆地膨胀。
 
-测试守三件事：
-1. 回推 stage 用**显式白名单**而不是 `git add data`；
-2. 白名单里不包含任何已知的 MB 级历史产物；
-3. 体积闸真的能撤出大文件（用临时 git 仓库做真实 git 行为验证）。
+CNB 只验收，AWS 原始制品不回推到 Git。Git 的 5 MiB 限制与独立制品上限分别验证。
 """
 
 from __future__ import annotations
@@ -27,75 +24,65 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 Cnb = ROOT / ".cnb.yml"
 
-SIZE_LIMIT = 5 * 1024 * 1024  # 与 .cnb.yml 里的 5242880 保持一致
-
-
-def pushback_scripts() -> list[tuple[str, str]]:
-    """取出所有「回推增量状态」stage 的 script（api_trigger 与半月 crontab 各一份）。"""
-    main = (yaml.safe_load(Cnb.read_text(encoding="utf-8")) or {})["main"]
-    out = []
-    for key, job in main.items():
-        if not isinstance(job, list) or not job or not isinstance(job[0], dict):
-            continue
-        for stage in job[0].get("stages") or []:
-            if stage.get("name") == "回推增量状态":
-                out.append((str(key), stage.get("script") or ""))
-    return out
+SIZE_LIMIT = 5 * 1024 * 1024
 
 
 class PushbackWhitelistTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.scripts = pushback_scripts()
-        if not self.scripts:
-            self.skipTest("未找到回推增量状态 stage")
+    def test_cnb_accepts_both_artifacts_without_writing(self) -> None:
+        from aws_delivery_contract import verify_acceptance
 
-    def test_pushback_stage_exists(self) -> None:
-        self.assertGreaterEqual(len(self.scripts), 2, "回推 stage 应在两个 job 里各有一份")
+        config = yaml.safe_load(Cnb.read_text(encoding="utf-8"))
+        self.assertEqual(verify_acceptance(config), [])
+        for stage in config["main"]["api_trigger"][0]["stages"]:
+            original = stage["script"]
+            stage["script"] += "\ngit add data"
+            self.assertTrue(verify_acceptance(config))
+            stage["script"] = original
 
     def test_uses_whitelist_not_whole_data_dir(self) -> None:
-        for key, script in self.scripts:
-            with self.subTest(job=key):
-                self.assertNotIn(
-                    'git add "$d"',
-                    script,
-                    "回推不得整目录 git add data（已跟踪的 MB 级历史产物会被反复提交）",
-                )
-                self.assertNotIn(
-                    'for d in crawl_state docs/analysis data',
-                    script,
-                    "回推不得用整目录循环 add data",
-                )
+        import re
+        from scripts.validate_storage_policy import ALLOWED_DATA
+
+        tracked = subprocess.check_output(
+            ["git", "-C", str(ROOT), "ls-files", "-z", "--", "data"]
+        ).decode("utf-8").split("\0")[:-1]
+        self.assertEqual(set(tracked), ALLOWED_DATA)
+        self.assertEqual(ALLOWED_DATA, {
+            "data/dealer_prices.json", "data/progress.json",
+            "data/dongchedi_series_list.json", "data/diff_20260706.csv",
+        })
+        broad_add = re.compile(r"""\bgit\s+add\b[^\n;&|]*?\s["']?(?:\./)?data(?:/\*?)?["']?(?=\s|[;&|]|$)""")
+        for command in ('git add data', 'git add -- "data/"', 'git add -f ./data/*'):
+            self.assertRegex(command, broad_add)
+        for workflow in (ROOT / ".github/workflows").glob("*.y*ml"):
+            with self.subTest(workflow=workflow.name):
+                self.assertNotRegex(workflow.read_text(encoding="utf-8"), broad_add)
 
     def test_whitelist_only_contains_small_artifacts(self) -> None:
-        # 白名单允许出现的具体文件（报价 / 断点 / 报告）
-        allowed = {
-            "data/dealer_prices.json",
-            "data/progress.json",
-            "data/dongchedi_series_list.json",
-            "crawl_state",
-            "docs/analysis",
-            "pages-audit-report.json",
-        }
-        for key, script in self.scripts:
-            with self.subTest(job=key):
-                # 提取所有 git add -f <path> 的参数
-                import re
-                added = set(re.findall(r"git add -f (\S+)", script))
-                self.assertTrue(added, "白名单为空，回推会退化成整目录 add")
-                unexpected = {
-                    p for p in added
-                    if p not in allowed and p.rstrip("/") not in allowed
-                }
-                self.assertEqual(
-                    unexpected, set(),
-                    f"白名单出现未授权条目：{unexpected}",
-                )
+        from scripts.validate_storage_policy import ALLOWED_DATA
 
-    def test_size_gate_present(self) -> None:
-        for key, script in self.scripts:
-            with self.subTest(job=key):
-                self.assertIn("5242880", script, "缺少 5MB 体积闸阈值")
-                self.assertIn("git reset", script, "体积闸必须能把大文件撤出暂存区")
+        for name in ALLOWED_DATA:
+            with self.subTest(name=name):
+                size = int(subprocess.check_output(
+                    ["git", "-C", str(ROOT), "cat-file", "-s", ":" + name]
+                ))
+                self.assertGreater(size, 0)
+                self.assertLessEqual(size, SIZE_LIMIT)
+
+    def test_aws_source_asset_rejects_oversize_before_decoding(self) -> None:
+        from unittest.mock import patch
+        from scripts import aws_raw_bundle as raw
+
+        self.assertEqual(raw.MAX_ASSET_BYTES, 200 * 1024 * 1024)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "rows.json"
+            path.write_text(json.dumps([{"车系": "样本", "车型名称": "样本A"}]), encoding="utf-8")
+            size = path.stat().st_size
+            with patch.object(raw, "MAX_ASSET_BYTES", size):
+                self.assertEqual(raw.inspect_asset(path, "yiche")["rows"], 1)
+                path.write_bytes(path.read_bytes() + b" ")
+                with self.assertRaisesRegex(ValueError, "invalid size"):
+                    raw.inspect_asset(path, "yiche")
 
 
 class SizeGateBehaviourTests(unittest.TestCase):

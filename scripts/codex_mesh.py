@@ -157,6 +157,16 @@ def receive(root, path, sha256, base, tree, stage):
     return {**result, "authority": binding, "state": "REVIEW_REQUIRED"}
 
 
+def run_router(command, root):
+    """Explicitly relay both streams even when the parent has no Windows console."""
+    result = subprocess.run(command, cwd=root, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, check=False)
+    if result.stdout:
+        sys.stdout.buffer.write(result.stdout)
+        sys.stdout.buffer.flush()
+    require(result.returncode == 0, "independent review did not complete")
+
+
 def review(root, evidence, goal, output):
     """Submit from a managed Codex session; the installed router authenticates the actor."""
     binding = authority(root)
@@ -183,14 +193,13 @@ def review(root, evidence, goal, output):
     require(tool == "codex" and provider in ("openai", "openai-codex") and model and effort,
             "use a verified Codex controller for this Codex handoff")
     require(snapshot(root) == prior and authority(root) == binding, "candidate or authority changed")
-    result = subprocess.run(
+    run_router(
         [sys.executable, "-B", str(scripts / "review_router.py"),
          "--diff-repo", str(root), "--main-family", "openai",
          "--main-model", f"{provider}/{model}", "--main-effort", effort,
          "--main-evidence", str(evidence.resolve()), "--goal", goal,
          "--max-tokens", "32000", "--output", str(output.resolve())],
-        cwd=root, check=False)
-    require(result.returncode == 0, "independent review did not complete")
+        root)
     require(snapshot(root) == prior and authority(root) == binding,
             "candidate or authority changed during review")
     return {**prior, "state": "ROUTER_RETURNED", "commit_hook_required": True}
