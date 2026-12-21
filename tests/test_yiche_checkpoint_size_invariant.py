@@ -193,75 +193,31 @@ def test_identity_gate_still_rejects_foreign_producer(tmp_path, monkeypatch) -> 
         )
 
 
-def _stage_dicts(node):
-    """结构遍历收所有 stages 阶段对象：.cnb.yml 的层级是 main.<事件>[0].stages，
-    按单层 dict 去摸会一条都摸不到（我第一版就这么漏空了，必须递归）。"""
-    out = []
-    if isinstance(node, dict):
-        for key, value in node.items():
-            if key == "stages" and isinstance(value, list):
-                out.extend([s for s in value if isinstance(s, dict)])
-            else:
-                out.extend(_stage_dicts(value))
-    elif isinstance(node, list):
-        for item in node:
-            out.extend(_stage_dicts(item))
-    return out
+def test_private_resume_rejects_lost_or_unbound_checkpoint(tmp_path):
+    import pytest
+    from scripts.collect_aws_yiche import PLAN, resume_arguments
+    plan = {"discover": False, "crawler_sha256": "a" * 64}
+    path = tmp_path / "attempt-one" / "checkpoint.json"
+    path.parent.mkdir()
+    (tmp_path / PLAN).write_text(json.dumps(plan))
+    with pytest.raises(ValueError, match="regular"):
+        resume_arguments(path, plan)
+    path.write_text(json.dumps({"resume_state": {"pending": []}}))
+    with pytest.raises(ValueError, match="no pending"):
+        resume_arguments(path, plan)
+    with pytest.raises(ValueError, match="another collection plan"):
+        resume_arguments(path, {**plan, "crawler_sha256": "b" * 64})
 
 
-def _stage_script(stage):
-    """CNB 的 stage.script 是 {run: 多行脚本}，不是 list——按 list 迭代只会拿到键名，
-    于是「读了个空」被当成「没找到闸」（红着的绿灯）。"""
-    script = stage.get("script")
-    if isinstance(script, dict):
-        script = script.get("run") or ""
-    elif isinstance(script, list):
-        script = "\n".join(str(item) for item in script)
-    return str(script or "")
-
-
-def test_pushback_size_gate_fails_the_stage_when_resume_state_is_dropped() -> None:
-    """撤出续跑状态必须变红：静默撤出等于静默把每轮进度归零。"""
-    import yaml
-
-    cfg = yaml.safe_load((ROOT / ".cnb.yml").read_text(encoding="utf-8"))
-    offenders = []
-    gated = []
-    for stage in _stage_dicts(cfg):
-        script = _stage_script(stage)
-        if "5242880" not in script:
-            continue
-        name = str(stage.get("name"))
-        gated.append(name)
-        # 只认会被 shell 真正执行的行：注释里的字符串不算机制（防文本摆放糊弄）
-        live = "\n".join(l for l in script.splitlines() if not l.strip().startswith("#"))
-        if "RESUME_STATE_DROPPED" not in live:
-            offenders.append("%s：体积闸撤出文件却没有任何点名" % name)
-            continue
-        if "exit 1" not in live:
-            offenders.append("%s：点名了撤出但没有非零出口（阶段仍会报绿）" % name)
-            continue
-        if "git commit" in live and live.index("git commit") > live.index("exit 1"):
-            offenders.append("%s：exit 1 早于 git commit，会把正常增量一起挡掉" % name)
-    assert gated, (
-        "读数没在任何阶段里看到 5MB 体积闸——解析器或阶段结构坏了，"
-        "这条判据此刻是红着的绿灯，不许当验收用")
-    assert not offenders, (
-        "体积闸共 %d 处（%s），以下各处静默吞掉续跑状态：%s"
-        % (len(gated), "、".join(gated), "；".join(offenders)))
-
-
-def test_cnb_yml_keeps_literals_required_by_existing_tests() -> None:
-    """本单不许为了让断点瘦身而打死既有断言：tests/test_yiche_crawler.py:823-834 读的是
-    .github/workflows/crawl-yiche.yml（不是 .cnb.yml），两处接线都得保住。"""
-    gh = (ROOT / ".github" / "workflows" / "crawl-yiche.yml").read_text(encoding="utf-8")
-    for literal in ("yiche-checkpoint-", "yiche_checkpoint.json", "--resume-source-crawler-sha256"):
-        assert literal in gh, (
-            ".github/workflows/crawl-yiche.yml 里 %r 被删掉了，"
-            "tests/test_yiche_crawler.py:823-834 会因此变红；瘦身断点不得以牺牲既有测试为代价"
-            % literal)
-    cnb = (ROOT / ".cnb.yml").read_text(encoding="utf-8")
-    for literal in ("--resume-checkpoint", "crawl_state/yiche_frontier.json"):
-        assert literal in cnb, (
-            ".cnb.yml 里 %r 被删掉了：续跑接线本身被拆，断点会更彻底地丢（这不是修法）"
-            % literal)
+def test_resume_binds_bytes_and_crawler_to_the_same_plan(tmp_path):
+    from scripts.collect_aws_yiche import PLAN, resume_arguments
+    plan = {"discover": False, "crawler_sha256": "a" * 64}
+    path = tmp_path / "attempt-one" / "checkpoint.json"
+    path.parent.mkdir()
+    (tmp_path / PLAN).write_text(json.dumps(plan))
+    path.write_text(json.dumps({"resume_state": {"pending": ["source"]}}))
+    digest, flags = resume_arguments(path, plan)
+    assert flags == ["--resume-checkpoint", str(path),
+                     "--resume-source-checkpoint-sha256", hashlib.sha256(path.read_bytes()).hexdigest(),
+                     "--resume-source-crawler-sha256", plan["crawler_sha256"]]
+    assert digest == hashlib.sha256(path.read_bytes()).hexdigest()

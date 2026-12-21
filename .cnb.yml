@@ -252,7 +252,8 @@ main:
             maxTurns: 150
             systemPrompt: |
               你是代码审查员。审查PR：车系身份完整、报价字段分离、merge门禁、测试断言同步。
-              给出 PASS 或 FAIL 及理由。
+              只读评审，不得修改源码、测试、凭据或发布状态。给出 PASS 或 FAIL 及理由。
+              本条评论不能替代正式的独立签名评审或提交门禁。
             userPrompt: 审查本次 PR 的代码变更。
         # 原稿在此挂 CF/Codeberg 部署（且部署无数据的 docs/）——GitHub 的 deploy-frontend.yml 不由 PR 触发，
         # PR 部署会用空数据覆盖生产站点，故移除；发布统一走 crontab 数据链（site/ 含数据）。

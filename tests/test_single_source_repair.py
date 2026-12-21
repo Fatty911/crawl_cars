@@ -784,7 +784,10 @@ class SingleSourceRepairTests(unittest.TestCase):
         # 鸿蒙智行 (4 rows) vs AITO问界 (8 rows) -> series-scoped pair
         gaps = diagnose_brand_alias_gaps(rows)
         hongmeng = [g for g in gaps if g["brand"] == "鸿蒙智行" and g["series"] == "问界m8"]
-        self.assertTrue(any(g["target_brand"] == "aito问界" for g in hongmeng), gaps)
+        # 两种输入均由生产映射归一为同一品牌，不能保留原始拼写或跨车系扩展。
+        self.assertEqual(len(hongmeng), 1, gaps)
+        self.assertEqual(hongmeng[0]["target_brand"], "问界")
+        self.assertEqual((hongmeng[0]["source_rows"], hongmeng[0]["target_rows"]), (4, 8))
         # 荣威+飞凡R7 (4) vs 飞凡汽车+飞凡R7 (4): equal rows -> conservative skip;
         # 荣威+荣威R7 must never be aliased to another brand
         for g in gaps:

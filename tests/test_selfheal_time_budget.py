@@ -65,24 +65,13 @@ def _npc_stages(job, bucket):
     return out
 
 
-def test_no_chain_loses_its_repair_entry():
-    """反退化：不能靠"把修复段从某条链里删掉"来让份额算得过。
-
-    不加这一条，路①有个**偷懒实现**：报价链干脆不要 failStages ⇒ 份额 0%、判据变绿，
-    但"报错自动触发 NPC 修复"的覆盖面从 6/6 掉到 5/6 —— 那是把目标改小，不是修好。
-    """
-    per_chain = []
-    for key, job in _jobs():
-        has_any_stage = bool(job.get("stages") or job.get("failStages"))
-        repairs = _npc_stages(job, "failStages")
-        if has_any_stage and key not in ("$",):
-            per_chain.append((key, len(repairs)))
-    assert per_chain, "一条链都没认到 ⇒ 读数无效，不许判过"
-    empty = [k for k, n in per_chain if n == 0]
-    assert not empty, (
-        "这些链的 failStages 里已经没有 npc:go 修复段：%s ⇒ 份额是算得过了，但覆盖面缩水（不许用删段过关）" % empty)
-
-
+def test_no_active_source_chain_loses_its_repair_entry():
+    jobs = dict(_jobs())
+    assert set(jobs) == {"push", "pull_request", "issue.open", "api_trigger"}
+    for name in ("push", "pull_request", "issue.open"):
+        assert _npc_stages(jobs[name], "failStages")
+    assert not jobs["api_trigger"].get("failStages")
+    assert not _npc_stages(jobs["api_trigger"], "stages")
 def test_every_npc_go_stage_declares_both_budgets():
 
     """`timeout` 管墙上时间、`maxTurns` 管轮数——只有一个就是另一半失控。"""
@@ -103,36 +92,23 @@ def test_every_npc_go_stage_declares_both_budgets():
 
 
 def test_repair_chain_has_time_left_for_the_guard_stages():
-    """自愈链的 npc:go 时间总和不能吃掉整个 job：要给验证/评审/最终门禁留下份额。"""
-    offenders = []
-    evaluated = 0
-    for key, job in _jobs():
-        job_t = _seconds(job.get("timeout"))
-        repairs = _npc_stages(job, "failStages")
-        if not job_t or not repairs:
+    # The 35% repair reserve applied to the former combined crawl jobs.
+    # Source-only CI has explicit repair and delivery deadlines; API acceptance has no agent.
+    checked = []
+    for name, job in _jobs():
+        if name == "api_trigger":
+            assert _seconds(job["timeout"]) == 900
+            assert not job.get("failStages")
             continue
-        unbounded = [s.get("name") for s in repairs if not _seconds(s.get("timeout"))]
-        if unbounded:
-            # 没有 timeout 就读不出"占了多少份额" ⇒ 这一格必须算**读不到**，不许当成 0% 蒙过（判绿的必要条件是能算）
-            offenders.append("%s：自愈链 npc:go 段没有 timeout（%s）⇒ 份额无法评估，不许判过"
-                             % (key, ", ".join(str(x) for x in unbounded[:3])))
-            evaluated += 1
-            continue
-        evaluated += 1
-        need = sum(_seconds(s.get("timeout")) or 0 for s in repairs)
-        share = need / float(job_t)
-        guards_present = any(any(g in str(s.get("name") or "") for g in GUARD_STAGES)
-                             for s in (job.get("failStages") or []) if isinstance(s, dict))
-        if share > MAX_REPAIR_SHARE:
-            offenders.append("%s：自愈链 npc:go 合计 %ds = job timeout %ds 的 %.0f%%（上限 %.0f%%%s）"
-                             % (key, need, job_t, share * 100, MAX_REPAIR_SHARE * 100,
-                                "" if guards_present else "，且该链没有验证/评审/门禁段"))
-    assert evaluated, (
-        "一条自愈链都没能评估（要么没有 failStages，要么 job 没声明 timeout）⇒ 这是『读不到』不是『通过』")
-    assert not offenders, (
-        "修复段时间预算越界或不可评估，修复即使成功也没时间跑完守卫段 ⇒ 第 3a 项永远不能结案：%s" % offenders[:6])
-
-
+        repair, = _npc_stages(job, "failStages")
+        proof = job["failStages"][-1]
+        assert "check_delivery_artifacts.py" in proof["script"]
+        assert 0 < _seconds(repair["timeout"]) <= 90 * 60
+        assert 0 < _seconds(proof["timeout"]) <= 10 * 60
+        cap = _seconds(job.get("timeout")) or 240 * 60
+        assert _seconds(repair["timeout"]) + _seconds(proof["timeout"]) < cap
+        checked.append(name)
+    assert sorted(checked) == ["issue.open", "pull_request", "push"]
 def test_red_sample_missing_timeout_is_caught():
     """红样自校：把 timeout 全摘掉，第一条必须变红（证明它不是永远绿的空判据）。"""
     import copy

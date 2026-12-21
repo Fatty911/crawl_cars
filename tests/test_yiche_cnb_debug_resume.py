@@ -1,48 +1,68 @@
+"""Yiche debug limits and resumption at the AWS collector boundary."""
+import hashlib
+import json
 import os
-from pathlib import Path
-import re
-import subprocess
+from types import SimpleNamespace
 
 import pytest
-import yaml
 
-ROOT=Path(__file__).resolve().parents[1]
-doc=yaml.safe_load((ROOT/'.cnb.yml').read_text(encoding='utf-8'))
-STAGES=[s['script'] for pipelines in doc['main'].values() if isinstance(pipelines,list)
-        for pipeline in pipelines for s in pipeline.get('stages',[]) if s.get('name')=='爬取-易车']
-assert len(STAGES)==2
+from scripts import collect_aws_yiche as yiche
 
 
-def run_actual_args(tmp_path, script, debug, resume):
-    output=tmp_path/'actual-args.txt'
-    prefix='set -e\npython() { printf "%s\\n" "$@" > "$ARG_OUTPUT"; }\n'
-    prefix+='set -- --resume-checkpoint checked\n' if resume else 'set --\n'
-    env=dict(os.environ,DEBUG_MODE=str(debug).lower(),ARG_OUTPUT=str(output),RUN_TIME='60',YICHE_REMAINING='30')
-    subprocess.run(['sh','-c',prefix+script],env=env,check=True,capture_output=True,text=True)
-    return output.read_text().splitlines()
+def args(limit):
+    return SimpleNamespace(series=["https://car.yiche.com/example/peizhi/"], discover=False,
+                           max_series=limit, max_rows=limit, target_manifest=None,
+                           runtime_seconds=120, resume_from=None)
 
 
-@pytest.mark.parametrize('stage',STAGES)
-@pytest.mark.parametrize('debug,resume',[(True,True),(True,False),(False,True),(False,False)])
-def test_actual_main_args_obey_resume_and_debug_limits(tmp_path,stage,debug,resume):
-    generation='YICHE_EXTRA_ARGS=""'+stage.split('YICHE_EXTRA_ARGS=""',1)[1].split('rc=0',1)[0]
-    main=re.search(r'python scripts/crawl_yiche.py --time-limit.*?> /tmp/yiche-main.log 2>&1 \|\| rc=\$\?',stage,re.S).group()
-    main=main.replace('> /tmp/yiche-main.log 2>&1','')
-    args=run_actual_args(tmp_path,generation+'rc=0\n'+main,debug,resume)
+def capture_collection(tmp_path, monkeypatch, options):
+    runs = []
+
+    def run(command, **kwargs):
+        runs.append((command, kwargs))
+        raise RuntimeError("captured before network")
+
+    monkeypatch.setattr(yiche.subprocess, "run", run)
+    before = os.umask(0o077)
+    try:
+        with pytest.raises(RuntimeError, match="captured before network"):
+            yiche.collect(options, tmp_path)
+    finally:
+        os.umask(before)
+    (command, kwargs), = runs
+    if len(options.series) > 1 and not options.resume_from:
+        assert kwargs["check"] is False
+        assert 20 <= int(command[command.index("--time-limit")+1]) <= 100
+    else:
+        assert kwargs["check"] is True
+        assert command[command.index("--time-limit")+1] == "100"
+    return command
+
+
+@pytest.mark.parametrize("limit", [1, 20, 30, 120])
+@pytest.mark.parametrize("resume", [False, True])
+def test_actual_main_args_obey_resume_and_debug_limits(tmp_path, monkeypatch, limit, resume):
+    options = args(limit)
+    first = capture_collection(tmp_path / "before", monkeypatch, options)
+    assert first[first.index("--max-series")+1] == str(limit)
+    assert "--resume-checkpoint" not in first
+    assert first[first.index("--url")+1] == options.series[0]
     if resume:
-        assert args[args.index('--max-series')+1]=='0'
-        assert '--resume-checkpoint' in args
-        assert ('--resume-smoke-targets' in args)==debug
-        if debug: assert args[args.index('--resume-smoke-targets')+1]=='20'
-    elif debug:
-        assert args[args.index('--max-series',args.index('--max-series')+1)+1]=='20'
+        checkpoint = next((tmp_path / "before").glob("attempt-*")) / "checkpoint.json"
+        checkpoint.write_text(json.dumps({"resume_state": {"pending": options.series}}))
+        options.resume_from = checkpoint
+        resumed = capture_collection(tmp_path / "after", monkeypatch, options)
+        assert resumed[resumed.index("--resume-checkpoint")+1] == str(checkpoint)
+        assert resumed[resumed.index("--resume-source-checkpoint-sha256")+1] == hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+        assert resumed[resumed.index("--resume-smoke-targets")+1] == str(limit)
+        assert "--max-series" not in resumed and "--url" not in resumed
 
 
-@pytest.mark.parametrize('stage',STAGES)
-@pytest.mark.parametrize('debug',[True,False])
-def test_actual_fallback_keeps_debug_cap_without_resume(tmp_path,stage,debug):
-    fallback='YICHE_FALLBACK_ARGS=""'+stage.split('YICHE_FALLBACK_ARGS=""',1)[1].split('|| echo "易车 重爬仍失败，继续"',1)[0]
-    args=run_actual_args(tmp_path,fallback,debug,False)
-    positions=[i for i,value in enumerate(args) if value=='--max-series']
-    assert args[positions[-1]+1]==('20' if debug else '0')
-    assert '--resume-checkpoint' not in args
+@pytest.mark.parametrize("limit", [1, 20, 30, 120])
+def test_actual_fallback_keeps_debug_cap_without_resume(tmp_path, monkeypatch, limit):
+    options = args(limit)
+    options.series.append("https://car.yiche.com/second/peizhi/")
+    cmd = capture_collection(tmp_path, monkeypatch, options)
+    assert cmd[cmd.index("--max-series")+1] == "1"
+    assert "--resume-checkpoint" not in cmd
+    assert int(cmd[cmd.index("--item-timeout")+1]) <= 45

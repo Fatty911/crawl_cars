@@ -147,12 +147,19 @@ def test_pull_request_chain_actually_verifies_code():
     )
 
 
-def test_every_chain_can_trigger_repair_on_error():
-    """四条链的 job 都要有 `failStages`（报错即拉起 NPC 修复）。写在 prompt/注释里的字不算。"""
-    missing = [c for c in ("push", "pull_request", "api_trigger", "crontab")
-               if not any(isinstance(job, dict) and ("failStages" in job or "fail_stages" in job)
-                          for job in _jobs(c))]
-    assert not missing, (
-        f"这些链的 job 级没有 failStages：{missing}（现状实测只有 api_trigger/crontab 两条有 ⇒ 2/4）；"
-        "负责人要求'工作流报错时自动触发 npc 免费模型修复错误'，四条链都得接上"
-    )
+def test_only_source_workflows_have_repair_on_error():
+    for key, section in [("push", MAIN), ("pull_request", MAIN), ("issue.open", DOLLAR)]:
+        jobs = _jobs(key, section)
+        assert jobs
+        for job in jobs:
+            repair = job["failStages"]
+            assert any(stage.get("type") == "npc:go" for stage in repair)
+            assert "check_delivery_artifacts.py" in _stage_script(repair[-1])
+    acceptance, = _jobs("api_trigger")
+    assert not acceptance.get("failStages")
+    raw, pages = acceptance["stages"]
+    assert "AWS_RAW_PRODUCER_COMMIT" in raw["script"]
+    assert "native raw mirror size/SHA mismatch" in raw["script"]
+    assert "AWS_RAW_MANIFEST_SHA256" in pages["script"]
+    assert "--require-immutable" in pages["script"]
+    assert not _jobs("crontab")

@@ -113,48 +113,26 @@ def test_pipeline_limit_does_not_exceed_the_measured_platform_cap():
 
 
 def test_declared_job_timeout_matches_the_same_ruler():
-    """爬取链的 job `timeout` 必须 ≤ 实测上限，且与分配器同一把尺子（不许一处 4h 一处 10h）。"""
-    limit = _const("PIPELINE_LIMIT_SECONDS")
-    bad = []
-    seen = 0
-    for key, job in _jobs(CRAWL_JOB_KEYS):
-        seen += 1
-        jt = _seconds(job.get("timeout"))
-        if not jt:
-            bad.append("%s：job 没有声明 timeout" % key)
-            continue
-        if jt > PLATFORM_MAX_PIPELINE_SECONDS:
-            bad.append("%s：job timeout=%ds > 实测上限 %ds" % (key, jt, PLATFORM_MAX_PIPELINE_SECONDS))
-        if limit and abs(jt - limit) > 300:
-            bad.append("%s：job timeout=%ds 与 PIPELINE_LIMIT_SECONDS=%ds 差 %ds（>300s ⇒ 两处尺子不一致）"
-                       % (key, jt, limit, abs(jt - limit)))
-    assert seen, "一条爬取链都没认到 ⇒ 读数无效"
-    assert not bad, "时间账声明与平台实际上限不同尺：%s" % bad
+    acceptance, = MAIN["api_trigger"]
+    assert _seconds(acceptance["timeout"]) == 15 * 60
+    assert 0 < _seconds(acceptance["timeout"]) <= PLATFORM_MAX_PIPELINE_SECONDS
+    assert not any(str(key).startswith("crontab") for key in MAIN)
 
 
 def test_crawl_stage_timeouts_are_within_the_job():
-    """stage timeout 超过 job 的部分是**虚构额度**：等于没写，还会骗过"预算已覆盖"的自检。"""
-    offenders = []
-    checked = 0
-    for key, job in _jobs(CRAWL_JOB_KEYS):
-        jt = _seconds(job.get("timeout"))
-        if not jt:
-            continue
-        for s in _stages(job):
-            name = str(s.get("name") or "")
-            if not any(w in name for w in CRAWL_STAGE_WORDS):
-                continue
-            checked += 1
-            st = _seconds(s.get("timeout"))
-            if not st:
-                offenders.append("%s/%s：没有 stage timeout" % (key, name))
-            elif st > jt:
-                offenders.append("%s/%s：stage timeout=%ds > job timeout=%ds（超出部分不可用）"
-                                 % (key, name, st, jt))
-    assert checked, "一个爬取段都没认到 ⇒ 读数无效"
-    assert not offenders, "爬取段 timeout 超过 job 预算（两份拷贝都要改）：%s" % offenders
-
-
+    from scripts.aws_crawl_pipeline import CNB_ACCEPTANCE_STAGES
+    job, = MAIN["api_trigger"]
+    assert tuple(s["name"] for s in job["stages"]) == CNB_ACCEPTANCE_STAGES
+    assert not job.get("failStages")
+    for stage in job["stages"]:
+        assert stage.get("type") != "npc:go"
+        assert "git push" not in stage["script"]
+        if "timeout" in stage:
+            assert 0 < _seconds(stage["timeout"]) <= _seconds(job["timeout"])
+    workflow = yaml.safe_load((ROOT / ".github/workflows/remerge-and-publish.yml").read_text(encoding="utf-8"))
+    processing, = [j for j in workflow["jobs"].values()
+                   if any("aws_raw_bundle.py" in s.get("run", "") for s in j.get("steps", []))]
+    assert 0 < processing["timeout-minutes"] <= 90
 def test_one_round_can_reach_publish_inside_the_cap():
     """**这才是目的的实质**：一轮必须在平台上限内跑到发布段（否则断点永不回灌、Pages 永不刷新）。"""
     limit = _const("PIPELINE_LIMIT_SECONDS") or 0

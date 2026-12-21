@@ -4,7 +4,12 @@ import yaml
 
 def test_pages_consumers_share_canonical_group_without_canceling_active_deploy():
     root = Path(__file__).parents[1] / '.github/workflows'
-    canonical = yaml.safe_load((root / 'cnb-pages.yml').read_text(encoding='utf-8'))['concurrency']
+    deployments = yaml.safe_load((root / 'cnb-pages.yml').read_text(encoding='utf-8'))
+    canonical = deployments['jobs']['deploy'].get('concurrency', deployments.get('concurrency'))
+    assert canonical['group'] == 'pages'
+    cloudflare = deployments['jobs']['deploy_cloudflare']['concurrency']
+    assert cloudflare['group'] != canonical['group']
+    assert cloudflare['cancel-in-progress'] is False
     assert canonical['cancel-in-progress'] is False
     count = 0
     for name in ('cnb-pages.yml', 'deploy-pages.yml', 'deploy-frontend.yml', 'frontend-deploy.yml', 'pages-deploy.yml'):

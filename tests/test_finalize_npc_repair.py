@@ -206,65 +206,57 @@ def test_finalize_uses_special_token_clean_push_url_and_only_validated_paths(rep
     assert "--only" in commit and commit[-1] == "scripts/task.py"
 
 
-def test_both_fail_chains_use_shared_safe_order_and_distinct_models():
+def test_current_source_failures_keep_diagnostics_and_independent_review():
     root = Path(__file__).resolve().parents[1]
     config = yaml.safe_load((root / ".cnb.yml").read_text(encoding="utf-8"))
-    chain = config["main"]["api_trigger"][0]["failStages"]
-    assert chain == config["main"]["crontab: 5 8 1,16 * *"][0]["failStages"]
-    names = [stage["name"] for stage in chain]
-    assert names.index("备份受保护文件及固定安全检查器") < names.index("AI-修复-第1轮")
-    assert names.index("验证-实际pytest及Node和语法") < names.index("NPC审核前免费额度复查") < names.index("审查-GLM只读交叉评审")
-    models = [stage["options"]["model"] for stage in chain if stage.get("type") == "npc:go"]
-    assert models == ["deepseek-v4.1-flash", "glm-5.3-flash"]
-    for stage in chain:
-        if stage.get("type") == "npc:go" or stage["name"].startswith("最终门禁"):
-            assert stage["if"] == '[ "$NPC_BUDGET_STATE" = "RUN" ]'
-    quota = next(stage for stage in chain if stage["name"] == "NPC免费额度前置门禁")
-    review_quota = next(stage for stage in chain if stage["name"] == "NPC审核前免费额度复查")
-    assert review_quota["script"] == quota["script"]
-    assert review_quota["exports"] == quota["exports"]
-    assert review_quota["if"] == '[ "$NPC_BUDGET_STATE" = "RUN" ]'
-    assert next(stage for stage in chain if stage["name"] == "AI-修复-第1轮")["options"]["maxTurns"] == 120
-    assert quota["exports"] == {"budget_state": "NPC_BUDGET_STATE"}
-    assert '--unpaid-budget-confirmed --reserve-milli 50000' in quota["script"]
-    assert '[ "$rc" -eq 20 ]' in quota["script"]
-    assert 'CNB_AUTOFIX_TOKEN' in quota["script"]
-    assert "重触发-自动重跑" not in names
+    main = config["main"]
+    assert "failStages" not in main["api_trigger"][0]
+    chain = main["push"][0]["failStages"]
+    assert chain == main["pull_request"][0]["failStages"] == config["$"]["issue.open"][0]["failStages"]
+    diagnose, fix, proof = chain
+    assert "_fail_context_.md" in diagnose["script"]
+    assert fix["type"] == "npc:go" and fix["options"]["maxTurns"] == 120
+    assert "check_delivery_artifacts.py" in proof["script"]
+    reviewer, = [s for s in main["pull_request"][0]["stages"] if s.get("type") == "npc:go"]
+    assert reviewer["options"]["model"].split("-")[0] != fix["options"]["model"].split("-")[0]
+    assert "不得 git commit" in fix["options"]["systemPrompt"]
 
 
-@pytest.mark.parametrize("code,reason,expected_code,state", [
-    (0, "READY_FREE_ONLY", 0, "RUN"),
-    (20, "FREE_QUOTA_EXHAUSTED", 0, "FREE_QUOTA_EXHAUSTED"),
-    (21, "FREE_BUDGET_INSUFFICIENT", 21, None),
-    (30, "AUTHENTICATION_FAILED", 30, None),
+@pytest.mark.parametrize("code,reason", [
+    (0, "READY_FREE_ONLY"), (20, "FREE_QUOTA_EXHAUSTED"),
+    (21, "FREE_BUDGET_INSUFFICIENT"), (30, "AUTHENTICATION_FAILED"),
 ])
-def test_quota_stage_real_shell_preserves_distinct_exit_states(tmp_path, code, reason, expected_code, state):
-    root = Path(__file__).resolve().parents[1]
-    config = yaml.safe_load((root / ".cnb.yml").read_text(encoding="utf-8"))
-    quota = next(stage for stage in config["main"]["api_trigger"][0]["failStages"]
-                 if stage["name"] == "NPC免费额度前置门禁")
-    mock = tmp_path / "scripts/check_npc_free_quota.py"
-    mock.parent.mkdir()
-    mock.write_text("import json,os,sys\nfrom pathlib import Path\n"
-        "dest = sys.argv[sys.argv.index('--report-json')+1]\n"
-        "Path(dest).write_text(json.dumps({'reason':os.environ['MOCK_REASON']}))\n"
-        "assert os.environ['CNB_TOKEN'] == 'special-test-token'\n"
-        "raise SystemExit(int(os.environ['MOCK_CODE']))\n", encoding="utf-8")
-    import sys
-    script = quota["script"].replace("/tmp/cars-npc-quota.json", (tmp_path / "quota.json").as_posix())
-    script = script.replace("python ", '"' + Path(sys.executable).as_posix() + '" ')
-    environment = dict(os.environ, RETRY_COUNT="0", MOCK_CODE=str(code), MOCK_REASON=reason,
-                       CNB_TOKEN="limited-token", CNB_AUTOFIX_TOKEN="special-test-token")
-    shell = shutil.which("bash")
-    if not shell:
-        pytest.skip("requires bash for the CNB shell integration test")
-    process = subprocess.run([shell, "-c", script], cwd=tmp_path,
-                             env=environment, text=True, capture_output=True)
-    assert process.returncode == expected_code, process.stdout + process.stderr
-    if state:
-        assert "##[set-output budget_state=" + state + "]" in process.stdout
+def test_quota_cli_preserves_distinct_exit_states(tmp_path, monkeypatch, capsys, code, reason):
+    from scripts import check_npc_free_quota as quota
+    report = tmp_path / "quota.json"
+    monkeypatch.delenv("NPC_PAID_BUDGET_BOUND", raising=False)
+    monkeypatch.setenv("CNB_TOKEN", "no-credential-fixture")
+
+    def offline(org, reserve, **kwargs):
+        assert org == "fixture" and reserve == 50000
+        assert kwargs["unpaid_budget_confirmed"] is True
+        return quota.report(reason, npc_allowed=code == 0)
+
+    monkeypatch.setattr(quota, "check_quota", offline)
+    result = quota.main(["--root-org", "fixture", "--unpaid-budget-confirmed",
+                         "--reserve-milli", "50000", "--report-json", str(report)])
+    assert result == code
+    state = json.loads(report.read_text(encoding="utf-8"))
+    assert state["npc_allowed"] is (code == 0)
+    assert state["reason"] == reason and not state["generation_attempted"]
+    assert "no-credential-fixture" not in capsys.readouterr().out + report.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_unknown_and_missing_verdict_cannot_be_consumed(repo, missing):
+    root, state = repo
+    proposal(root, state)
+    report = root / "_review_result_.md"
+    if missing:
+        report.unlink()
+        with pytest.raises(FileNotFoundError):
+            repair.approved_changes(root, state)
     else:
-        assert reason in process.stdout
-        assert "set-output budget_state=RUN" not in process.stdout
-        assert "set-output budget_state=FREE_QUOTA_EXHAUSTED" not in process.stdout
-    assert "special-test-token" not in process.stdout + process.stderr
+        report.write_text("VERDICT: UNKNOWN\n")
+        with pytest.raises(ValueError, match="exactly"):
+            repair.approved_changes(root, state)

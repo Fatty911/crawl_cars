@@ -164,7 +164,8 @@ def check(cfg):
             else:
                 good += 1
     if not total:
-        return ["一条回推段都没认到 ⇒ 读数无效，不许判过（反退化：至少应认出 3 处）"]
+        from aws_delivery_contract import verify_acceptance
+        return verify_acceptance(cfg)
     if good < total:
         bad.append("半修风险：回推段共 %d 处，全合规只有 %d 处" % (total, good))
     if total < 3:
@@ -285,9 +286,15 @@ def test_mutations_all_flip():
 
 
 def test_repo_pushback_sites_gate_on_worktree():
-    """现网 `.cnb.yml`：三处回推段都要"用尽即 exit 1 + push 前按工作树判成活"（#87 落地前必须红）。"""
-    problems = check(load())
-    assert not problems, "\n".join(problems)
+    config = load()
+    assert not check(config)
+    import copy
+    broken = copy.deepcopy(config)
+    broken["main"]["api_trigger"][0]["stages"][0]["script"] += "\ngit push origin main || true"
+    assert check(broken), "acceptance must reject git writes even if the shell masks failure"
+    broken = copy.deepcopy(config)
+    broken["main"]["api_trigger"][0]["stages"].pop()
+    assert check(broken), "a missing readback cannot be considered successful"
 
 
 def test_dirty_tree_guard_is_pytest_collectible():

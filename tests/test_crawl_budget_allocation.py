@@ -239,76 +239,57 @@ class DealerBudgetTests(unittest.TestCase):
 
 
 class WorkflowWiringTests(unittest.TestCase):
-    """`.cnb.yml` 必须真的接上分配器，而不是只在仓库里躺着一个脚本。"""
+    """The AWS plan now feeds bounded, isolated collectors instead of CNB shell jobs."""
 
-    def setUp(self) -> None:
-        self.text = CRAWL_WORKFLOW.read_text(encoding="utf-8")
+    def test_all_sources_have_bounded_commands(self):
+        import json
+        import tempfile
+        from scripts import aws_crawl_pipeline as pipeline
 
-    def test_no_hardcoded_time_limit_remains(self) -> None:
-        # 三源硬编码 2700 已被--time-limit 2700 取代；
-        # 任何残留都会让「预算分配」变成只对部分源生效。
-        self.assertNotIn("--time-limit 2700", self.text)
+        self.assertEqual(set(pipeline.SOURCES), {"autohome", "dongchedi", "yiche"})
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "targets.json"
+            urls = ["https://car.yiche.com/test/peizhi/"]
+            target.write_text(json.dumps(dict.fromkeys(urls, {})), encoding="utf8")
+            for source, (module, _, _) in pipeline.SOURCES.items():
+                for maximum in (20, 30, 120):
+                    with self.subTest(source=source, maximum=maximum):
+                        args = pipeline.collector_command(
+                            source, {"row_limit": maximum, "runtime_seconds": 125}, target,
+                            Path(folder), {"probe_ip": "192.0.2.1", "probe_port": 23})
+                        self.assertEqual(args[1:3], ["-m", module])
+                        self.assertEqual(args[args.index("--runtime-seconds")+1], "125")
+                        self.assertEqual(args[args.index("--probe-port")+1], "23")
+                        flag = "--max-rows" if source == "yiche" else "--max-trims"
+                        self.assertEqual(args[args.index(flag)+1], str(maximum))
+                        if source == "yiche":
+                            self.assertEqual(args[args.index("--max-series")+1], "1")
+                            self.assertEqual(args[args.index("--series")+1], urls[0])
+                        else:
+                            self.assertEqual(args[args.index("--targets")+1], str(target))
 
-    def test_budget_allocator_stage_present(self) -> None:
-        self.assertIn("分配爬取时间预算", self.text)
-        self.assertIn("scripts/allocate_crawl_budget.py", self.text)
+    def test_dealer_budget_is_separate(self):
+        from scripts import aws_crawl_pipeline as pipeline
+        self.assertNotIn("dealer", pipeline.SOURCES)
+        with self.assertRaises(KeyError):
+            pipeline.collector_command("dealer", {}, None, None, {"probe_ip": "192.0.2.1"})
 
-    def test_every_crawl_stage_sources_budget_env(self) -> None:
-        # 基础属性链的三个爬取 stage（汽车之家/懂车帝/易车）
-        # 在 api_trigger 与半月 crontab 两个 job 里各出现一次 → 2× 3 = 6 次 source。
-        # 经销商报价已拆成独立链路（失败域隔离），它有自己的 --time-limit 1500，
-        # 不再从分配器取预算，所以不计入这里。
-        self.assertEqual(
-            self.text.count(". /tmp/cnb-crawl-budget.env"),
-            6,
-            "基础属性链的三源各自在 api_trigger 与半月 crontab 里 source 一次",
-        )
+    def test_concurrent_jobs_cannot_consume_the_same_budget(self):
+        import inspect
+        from scripts import aws_crawl_pipeline as pipeline
+        source = inspect.getsource(pipeline.execute)
+        self.assertLess(source.index("fcntl.flock("), source.index("collector_command("))
+        self.assertIn("LOCK_NB", source)
 
-    def test_every_env_var_read_by_crawlers_is_produced_somewhere(self) -> None:
-        # 反向守卫：分配器 env 里的每个键都必须在 .cnb.yml 里被真正消费，
-        # 防止「分配器发了预算但stage 没读」这种静默失效。
-        for key in (
-            "AUTOHOME_STEP1_TIME_LIMIT",
-            "DONGCHEDI_STEP1_TIME_LIMIT",
-            "DONGCHEDI_STEP2_TIME_LIMIT",
-            "YICHE_TIME_LIMIT",
-        ):
-            self.assertIn(key, self.text, f"{key} 在 .cnb.yml 里没有任何消费方")
-
-    def test_dealer_budget_not_in_shared_allocator(self) -> None:
-        # 报价已拆成独立链路（用户裁定：报价失败不许拖住基础属性），
-        # 它不再与三源共享 120min 总预算，自带 --time-limit 1500。
-        # 因此主链里不该再出现 DEALER_TIME_LIMIT——出现即说明有人把报价并回了主链。
-        dealer_job_marker = '"crontab: 37 8 * * 0"'
-        self.assertIn(dealer_job_marker, self.text, "报价独立链路 job 不见了")
-        main_chain_text = self.text.split(dealer_job_marker, 1)[0]
-        self.assertNotIn(
-            "DEALER_TIME_LIMIT",
-            main_chain_text,
-            "DEALER_TIME_LIMIT 出现在报价独立链路之外 —— 报价可能被并回主链了",
-        )
-
-    def test_dead_debug_variables_are_gone(self) -> None:
-        # MR/BN_MR/MO_MR/TE_MR/UN_MR/UN_SL/TB_B/TB_Z 全仓无人 os.getenv 读取，
-        # 留着只会让人误以为 debug 生效。
-        # 只看真实赋值行：注释里可以提到这些名字（说明它们被删了）。
-        import re
-
-        assignments = re.findall(r"^\s*(?!#)\s*([A-Z_][A-Z_0-9]*)\s*=", self.text, re.MULTILINE)
-        assigned = set(assignments)
-        for dead in ("MR", "BN_MR", "MO_MR", "TE_MR", "UN_MR", "UN_SL", "TB", "TB_B", "TB_Z"):
-            self.assertNotIn(dead, assigned, f"死变量 {dead} 仍在 .cnb.yml 里被赋值")
-
-    def test_debug_mode_passes_real_limit_flags(self) -> None:
-        # 真正生效的 debug 开关是 --debug-limit / --max-cars / --max-series。
-        self.assertIn("--debug-limit 20", self.text)
-        self.assertIn("AH_MAX_CARS=20", self.text)
-        self.assertIn("--max-series 20", self.text)
-
-    def test_failstages_retry_also_uses_budget(self) -> None:
-        # 重跑体此前连 debug 分支都没有，必然再超时一次。
-        self.assertGreaterEqual(self.text.count("DCD_DEBUG_ARGS"), 4)
-
+    def test_retries_reuse_frozen_plan(self):
+        import hashlib
+        import json
+        from scripts import aws_crawl_pipeline as pipeline
+        payload = json.dumps({"targets": [1, 2]}, separators=(",", ":"))
+        digest = hashlib.sha256(payload.encode()).hexdigest()
+        self.assertEqual(pipeline.frozen_target_payload({"payload": payload, "sha256": digest}), payload.encode())
+        with self.assertRaises(pipeline.PipelineError):
+            pipeline.frozen_target_payload({"payload": payload, "sha256": hashlib.sha256(b"other").hexdigest()})
 
 if __name__ == "__main__":
     unittest.main()

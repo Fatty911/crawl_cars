@@ -95,17 +95,17 @@ jobs:
           TAG="$BASELINE_RELEASE"
           if [ -z "$TAG" ]; then
             TAG=$(python scripts/download_verified_release.py --repo "$GITHUB_REPOSITORY" \
-              --no-legacy --print-tag)
+              --require-immutable --no-legacy --print-tag)
           fi
           [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
           echo "release=$TAG"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           rm -rf src-data && mkdir -p src-data
           python scripts/download_verified_release.py --repo "$GITHUB_REPOSITORY" \
-            --tag "$TAG" --no-legacy --dir src-data/verified-release
+            --tag "$TAG" --no-legacy --require-immutable --dir src-data/verified-release
           python scripts/prepare_cnb_pages.py \
             --archive src-data/verified-release/verified-site.zip \
-            --manifest src-data/verified-release/manifest.json --site src-data/published-site
+            --manifest src-data/verified-release/manifest.json --site src-data/published-site --minimum-baseline-rows 10000
           SRC=src-data/merged_published.json
           FILT=src-data/filtered_cars_published.json
           cp src-data/published-site/data/latest.json "$SRC"

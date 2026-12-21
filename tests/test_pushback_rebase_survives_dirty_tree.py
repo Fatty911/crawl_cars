@@ -122,7 +122,8 @@ def check(cfg):
     if total_stages and dirty_safe < total_stages:
         bad.append("半修风险：回推段共 %d 处，脏树可成活只有 %d 处" % (total_stages, dirty_safe))
     if not total_stages:
-        bad.append("一条回推段都没认到 ⇒ 读数无效，不许判过")
+        from aws_delivery_contract import verify_acceptance
+        bad.extend(verify_acceptance(cfg))
     return bad
 
 
@@ -231,3 +232,16 @@ def test_dirty_tree_selftest_bidirectional():
 def test_dirty_tree_repo_sites_all_dirty_safe():
     problems = check(load())
     assert not problems, "\n".join(problems)
+
+
+def test_delivery_refuses_a_dirty_source_tree(tmp_path):
+    import subprocess
+    import pytest
+    from scripts import codex_delivery_gate as delivery
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    path = tmp_path / "untracked"
+    path.write_text("pending")
+    with pytest.raises(delivery.GateError, match="not clean"):
+        delivery.ensure_clean(tmp_path)
+    assert path.read_text() == "pending"

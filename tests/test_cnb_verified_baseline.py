@@ -1,99 +1,75 @@
+"""The remerge workflow now owns the baseline; CNB only accepts the resulting artifacts."""
+import hashlib
 import json
 from pathlib import Path
-import shutil
-import subprocess
-import sys
+import zipfile
 
 import pytest
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
-SPECS = {
-    "crawl-sim": ("filteredJson", 20, "array", "/tmp/cnb-baseline/baseline.json"),
-    "crawl_cars": ("latestJson", 10000, "array", "/tmp/cnb-baseline/latest.json"),
-    "crawl_laptops": ("latestJson", 50, "items", "baseline/laptops-latest.json"),
-    "crawl_ac": ("latestJson", 50, "items", "baseline/ac-latest.json"),
-    "crawl_phones": ("latestJson", 1, "array", "/tmp/phones-pages-baseline.json"),
-    "crawl_vps_promotions": ("price_history", 1, "history", "site/data/price_history.json"),
-}
-
-# CNB checks out all projects as /workspace. Identify the exact repository
-# referenced by the workflow, rather than weakening its repository-specific gate.
-WORKFLOW_TEXT = (ROOT / ".cnb.yml").read_text(encoding="utf-8")
-REPO_NAMES = [name for name in SPECS if f"Fatty911/{name}" in WORKFLOW_TEXT]
-assert len(REPO_NAMES) == 1, "workflow must identify exactly one supported repository"
-REPO_NAME = REPO_NAMES[0]
+from scripts import download_verified_release as download, prepare_cnb_pages as pages
 
 
-def baseline_stages():
-    workflow = yaml.safe_load((ROOT / ".cnb.yml").read_text(encoding="utf-8"))
-    stages = []
-    for pipelines in workflow["main"].values():
-        if not isinstance(pipelines, list):
-            continue
-        for pipeline in pipelines:
-            for stage in pipeline.get("stages", []):
-                if stage["name"] in ("获取线上发布基线", "下载线上发布数据（车系ID 来源）"):
-                    stages.append(stage)
-    return stages
+def fetch_step():
+    path = Path(__file__).resolve().parents[1] / ".github/workflows/remerge-and-publish.yml"
+    steps = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["remerge-and-publish"]["steps"]
+    fetch, = (step for step in steps if step.get("id") == "fetch")
+    return fetch["run"]
 
 
 def test_all_baseline_entrypoints_require_latest_complete_immutable_release():
-    stages = baseline_stages()
-    assert len(stages) == (3 if REPO_NAME == "crawl_cars" else 2)
-    for stage in stages:
-        script = stage["script"]
-        assert "download_verified_release.py --repo Fatty911/" + REPO_NAME + " --no-legacy" in script
-        assert script.index("download_verified_release.py") < script.index("prepare_cnb_pages.py") < script.index("shutil.copyfile")
-        assert "--manifest /tmp/cnb-verified-baseline-assets/manifest.json" in script
-        assert "curl " not in script and "docs/data/latest.json" not in script
-        assert "|| true" not in script
-        shell = shutil.which("bash")
-        if shell:
-            subprocess.run([shell, "-n", "-c", script], check=True)
+    script = fetch_step()
+    assert script.startswith("set -euo pipefail")
+    assert script.count("download_verified_release.py") == 2
+    assert script.count("--no-legacy") == script.count("--require-immutable") == 2
+    assert 'TAG="$BASELINE_RELEASE"' in script
+    assert '--tag "$TAG"' in script
+    assert script.index("--print-tag") < script.index('--tag "$TAG"') < script.index("prepare_cnb_pages.py")
+    assert "--manifest src-data/verified-release/manifest.json" in script
+    assert script.index("--minimum-baseline-rows 10000") < script.index("cp src-data/published-site/data/latest.json")
+    assert "curl " not in script and "docs/data" not in script and "|| true" not in script
 
 
-def exercise_baseline(tmp_path, count):
-    key, minimum, shape, target_name = SPECS[REPO_NAME]
-    rows = [{"identity": str(i), "source_id": str(i), "atomic_source_names": ["fixture"], "商品": "真实保留字段"}
-            for i in range(count)]
-    payload = {"items": rows, "generated_at": "2026-01-01T00:00:00Z"} if shape == "items" else rows
-    verified = tmp_path / "verified"
-    data = verified / "data"
-    data.mkdir(parents=True)
-    selected = data / ("price_history.json" if shape == "history" else "complete.json")
-    encoded = json.dumps(payload, ensure_ascii=False, indent=1).encode("utf-8")
-    selected.write_bytes(encoded)
-    files = {"latestJson": "data/complete.json", "filteredJson": "data/complete.json"}
-    if REPO_NAME == "crawl-sim":
-        # The in-display subset must never substitute for the full raw baseline.
-        files["latestJson"] = "data/shown-only.json"
-        (data / "shown-only.json").write_text("[]")
-    (data / "manifest.json").write_text(json.dumps({"files": files}), encoding="utf-8")
-    if shape == "history":
-        (tmp_path / "state").mkdir()
-        (tmp_path / "state/history.json").write_text('[{"identity":"stale-state"}]')
-    stage = baseline_stages()[0]
-    script = stage["script"].split("python - <<'PY'\n", 1)[1].split("\nPY", 1)[0]
-    script = script.replace("/tmp/cnb-verified-baseline-site", verified.as_posix())
-    target = tmp_path / "baseline-output.json"
-    script = script.replace(target_name, target.as_posix())
-    process = subprocess.run([sys.executable, "-c", script], cwd=tmp_path, text=True, capture_output=True)
-    return process, target, encoded
+@pytest.mark.parametrize("bad", ["mutable", "duplicate", "no_digest", "wrong_tag"])
+def test_corrupt_or_mutable_release_is_rejected(bad):
+    release = {"immutable": True, "tag_name": "cnb-data-20261221",
+               "assets": [{"name": n, "digest": "sha256:" + "a" * 64, "size": 100, "state": "uploaded"}
+                          for n in ("manifest.json", "verified-site.zip")]}
+    assert download.require_immutable(release) is release
+    if bad == "mutable":
+        release["immutable"] = False
+    elif bad == "duplicate":
+        release["assets"].append(release["assets"][0])
+    elif bad == "wrong_tag":
+        release["tag_name"] = "data-latest"
+    else:
+        release["assets"][0].pop("digest")
+    with pytest.raises(ValueError):
+        download.require_immutable(release)
+
+
+def build_site(tmp_path, count):
+    data = json.dumps([{"identity": i, "source_id": str(i), "车型": "原始字段"}
+                       for i in range(count)], ensure_ascii=False).encode("utf-8")
+    manifest = tmp_path / "manifest.json"
+    archive = tmp_path / "verified-site.zip"
+    manifest.write_text(json.dumps({"files": {"latestJson": {
+        "path": "data/latest.json", "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}}}))
+    with zipfile.ZipFile(archive, "w") as site:
+        site.writestr("index.html", "site")
+        site.writestr("data/manifest.json", manifest.read_bytes())
+        site.writestr("data/latest.json", data)
+    return archive, manifest, data
 
 
 def test_verified_baseline_preserves_full_payload_bytes_identity_and_history_priority(tmp_path):
-    minimum = SPECS[REPO_NAME][1]
-    process, target, expected = exercise_baseline(tmp_path, minimum)
-    assert process.returncode == 0, process.stderr
-    assert target.read_bytes() == expected
-    if REPO_NAME == "crawl_vps_promotions":
-        assert (tmp_path / "state/history.json").read_bytes() == expected
+    archive, manifest, data = build_site(tmp_path, 10000)
+    pages.prepare(archive, manifest, tmp_path / "site", minimum_baseline_rows=10000)
+    assert (tmp_path / "site/data/latest.json").read_bytes() == data
 
 
-def test_empty_or_undersized_verified_baseline_fails_instead_of_using_old_data(tmp_path):
-    minimum = SPECS[REPO_NAME][1]
-    process, target, _ = exercise_baseline(tmp_path, minimum - 1)
-    assert process.returncode != 0
-    assert "verified baseline incomplete" in process.stderr
-    assert not target.exists()
+@pytest.mark.parametrize("size", [0, 9999])
+def test_empty_or_undersized_verified_baseline_fails_instead_of_using_old_data(tmp_path, size):
+    archive, manifest, _ = build_site(tmp_path, size)
+    with pytest.raises(ValueError, match="verified baseline incomplete"):
+        pages.prepare(archive, manifest, tmp_path / "site", minimum_baseline_rows=10000)
