@@ -151,6 +151,73 @@ def gap_catalogs(catalogs, today, history, *, coverage=None):
     return priorities, hot, covered
 
 
+def sku_series_key(brand, series):
+    """Catalog lookup only. Never use these aliases to merge trims."""
+    brand = canonical_brand(brand)
+    name = "".join(series.casefold().split())
+    if name == "智界s7" and brand == "鸿蒙智行":
+        brand = "智界"
+    if name in ("深蓝l06", "深蓝l07") and brand == "深蓝":
+        brand = "深蓝汽车"
+    if name == "海豹07dm" and brand == "比亚迪":
+        name = "海豹07dm-i"
+    return brand, name
+
+
+def sku_gap_summary(report):
+    """Retain missing-source counts, never import URLs or target IDs from Pages."""
+    counts, selected = report["counts"], report["selectedCounts"]
+    if (type(report["schema"]) is not int or report["schema"] != 1 or not isinstance(report["gaps"], list)
+            or not all(isinstance(row, list) and len(row) == 4 and
+                       all(type(n) is int and n >= 0 for n in row) for row in (counts, selected))
+            or any(a > b for a, b in zip(selected, counts))):
+        raise ValueError("invalid SKU link counts")
+    totals, defaults, groups = [0, 0], [0, 0], {}
+    for sku in report["gaps"]:
+        links = sku["links"]
+        if (not isinstance(links, dict) or len(links) > 1 or not links.keys() <= TARGET_FIELDS.keys()
+                or any(not isinstance(v, str) or not re.fullmatch(r"[1-9][0-9]{0,11}", v) for v in links.values())
+                or type(sku["selected"]) is not bool
+                or not all(isinstance(sku[k], str) for k in ("brand", "series", "year", "trim", "energy"))):
+            raise ValueError("invalid SKU link gap")
+        totals[len(links)] += 1
+        defaults[len(links)] += sku["selected"]
+        brand, name = sku_series_key(sku["brand"], sku["series"])
+        if not brand or not name or "-" in (brand, name):
+            continue
+        for source in TARGET_FIELDS:
+            if source in links:
+                continue
+            series = name
+            if source == "dongchedi" and (brand, name) == ("名爵", "mg07"):
+                suffix = {"纯电动": "ev", "插电式混合动力": "phev"}.get(sku["energy"])
+                if not suffix:
+                    continue
+                series += suffix
+            bucket = groups.setdefault((source, brand, series), [0, 0])
+            bucket[0] += sku["selected"]
+            bucket[1] += 1
+    if totals != counts[:2] or defaults != selected[:2]:
+        raise ValueError("inconsistent SKU link counts")
+    return [[*key, *values] for key, values in sorted(groups.items())]
+
+
+def sku_gap_order(catalog, summary):
+    """Resolve only unique matches in the approved source-local catalog."""
+    source = catalog["source"]
+    index = {}
+    for item in catalog["targets"]:
+        target = item["target"]
+        key = sku_series_key(*peer_key(source, target))
+        index[key] = None if key in index else target_identity(source, target)
+    result = {}
+    for provider, brand, name, selected, total in summary:
+        sid = index.get((brand, name))
+        if source == provider and sid:
+            result[sid] = (selected, total)
+    return result
+
+
 def share_peer_ranks(catalogs, today):
     """Propagate fresh sales/heat ranks across unambiguous normalized brand/series peers."""
     groups = {}
@@ -175,7 +242,8 @@ def share_peer_ranks(catalogs, today):
     return propagated
 
 
-def plan(document, today, trim_budget, *, max_budget=30, max_series=30, gap_order=None, peer_ranks=None):
+def plan(document, today, trim_budget, *, max_budget=30, max_series=30, gap_order=None, peer_ranks=None,
+         sku_gaps=None):
     if type(max_budget) is not int or not 1 <= max_budget <= 120:
         raise ValueError("max_budget must be 1 to 120")
     if type(max_series) is not int or not 1 <= max_series <= 30:
@@ -233,6 +301,8 @@ def plan(document, today, trim_budget, *, max_budget=30, max_series=30, gap_orde
         # The age lane must not send a recently fetched ranked car around
         # the hot lane cooldown. A verified new/gap signal can refresh sooner.
         minimum = CADENCE["hot"] if lane == "oldest" and row["ranks"] else CADENCE[lane]
+        if sku_gaps and row["id"] in sku_gaps:
+            minimum = max(minimum, CADENCE["new_gap"])
         return days is None or days >= minimum
 
     oldest_rows = sorted(candidates, key=oldest)
@@ -265,8 +335,22 @@ def plan(document, today, trim_budget, *, max_budget=30, max_series=30, gap_orde
                                     and due(row, "new_gap") and not gap_order[row["id"]][0]),
                                    key=lambda row: (*gap_order[row["id"]], *oldest(row)))
         budgets = {"hot": 0, "oldest": 0, "new_gap": trim_budget}
+        if sku_gaps:
+            def by_sku(row):
+                selected, total = sku_gaps[row["id"]]
+                return (not selected, *oldest(row)[:2], -selected, -total, int(row["id"]))
+
+            # Reserve room for normal series catch-up. Reuse spare capacity
+            # when either queue is short. Keep the same per-source limits.
+            ordinary = queues["new_gap"]
+            links = sorted((r for r in candidates if r["id"] in sku_gaps and due(r, "new_gap")), key=by_sku)
+            queues["new_gap"] = [r for r in links if sku_gaps[r["id"]][0]]
+            allocate("new_gap", trim_budget)
+            queues["new_gap"] = links
+            allocate("new_gap", max(0, (trim_budget + 1) // 2 - used["new_gap"]))
+            queues["new_gap"] = ordinary + links
     for lane in ("new_gap", "hot", "oldest"):
-        allocate(lane, budgets[lane])
+        allocate(lane, budgets[lane] - used[lane])
     remaining = trim_budget - sum(used.values())
     overflow_lanes = ("hot", "new_gap", "oldest") if gap_order is not None else ("oldest", "new_gap", "hot")
     for lane in overflow_lanes:

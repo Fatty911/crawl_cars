@@ -1476,7 +1476,8 @@ const CarsCore = (() => {
         var candidate = skuSourceId(row["易车车型ID"]) || skuSourceId(row["车款ID"]);
         // A declared pair must pass its catalogue checks before joining an independent legacy record.
         if (candidate && (state.config.verifiedCatalogSkuPairs || []).some(function (pair) {
-          return pair.yicheId === candidate && pair.brand === row["品牌"] && pair.yicheSeries === row["车系"];
+          return pair.yicheId === candidate && (pair.yicheBrand || pair.brand) === row["品牌"] &&
+            pair.yicheSeries === row["车系"];
         })) {
           var link = skuSourceLinks(row).find(function (item) { return item.source === "易车"; });
           return link ? link.id : "";
@@ -3204,6 +3205,17 @@ const CarsCore = (() => {
     });
   }
 
+  // The Oct 15 archive (cnb-data-20261015T041723Z-cnb-6as-1k4ujn7mr,
+  // data/latest.json) still contains the independent 易车 row for these mixed IDs.
+  // Bind a generic ID only after the native Autohome peer also passes matches().
+  function archivedYicheObservation(row, pair) {
+    return pair.archivedYicheName && row["数据来源"] === "汽车之家+易车" &&
+      row["易车上市状态"] === "approved" && row["上市时间"] === pair.listingDate &&
+      skuSourceId(row["车款ID"]) === pair.yicheId && pair.yicheId !== pair.autohomeId &&
+      !["车系ID","车款ID_汽车之家","汽车之家车款ID","易车车型ID","车款ID_易车","易车车型链接"]
+        .some(key=>isObservedColumnSegment(row[key])) && !skuSourceLinks(row).length;
+  }
+
   function attachVerifiedSkuPairs(rows, find, union) {
     var pairs = (state.config.verifiedEvSkuPairs || []).concat(state.config.verifiedCatalogSkuPairs || []);
     var canonicalNames = new Map();
@@ -3254,14 +3266,23 @@ const CarsCore = (() => {
           sources.indexOf("懂车帝") !== -1 && links.length === 2 &&
           links.some(function (link) { return link.source === "懂车帝" && link.id === pair.existingDongchediId; });
         var scopedLegacy = yiche && links.length === 1 && matchesLegacyYicheQuote(row, pair);
-        var identityMatches = (knownDual || scopedLegacy || direct && (!needsDualScope || links.length === 1)) &&
-          row["品牌"] === pair.brand && row["车系"] === series && modelYear(row) === pair.modelYear &&
+        var archived = yiche && archivedYicheObservation(row, pair);
+        var pairedHome = provider === "懂车帝" && pair.dongchediWithAutohome &&
+          sources.length === 2 && sources.includes("汽车之家") && sources.includes(provider) &&
+          links.length === 2 && links.some(link=>link.source==="汽车之家" && link.id===pair.autohomeId);
+        var pairedDcd = yiche && pair.yicheWithDongchedi && String(row["车系ID"])===pair.dongchediSeriesId &&
+          sources.length === 2 && sources.includes("懂车帝") && sources.includes(provider) &&
+          links.length === 2 && links.some(link=>link.source==="懂车帝" && link.id===pair.dongchediId);
+        var mixedOnly = provider === "懂车帝" && pair.dongchediWithAutohome || yiche && pair.yicheWithDongchedi;
+        var identityMatches = (knownDual || scopedLegacy || archived || pairedHome || pairedDcd ||
+          direct && !mixedOnly && (!needsDualScope || links.length === 1)) &&
+          row["品牌"] === (yiche && pair.yicheBrand || pair.brand) && row["车系"] === series && modelYear(row) === pair.modelYear &&
           (yiche || String(row["车系ID"]) === expectedSeries) &&
-          String(row["车型名称"]).trim() === expectedName &&
+          String(row["车型名称"]).trim() === (yiche && !archived && pair.archivedYicheName || expectedName) &&
           (scopedLegacy || listingYearMonth(row["上市时间"]) === listingYearMonth(pair.listingMonth)) &&
           prices.length === 1 && prices[0] === pair.msrp &&
           (energy === pair.energy || (provider === "懂车帝" && !energy)) &&
-          links.some(function (link) { return link.source === provider && link.id === expectedId; });
+          (archived || links.some(function (link) { return link.source === provider && link.id === expectedId; }));
         if (!identityMatches) { return false; }
         var specifications = [["座位数(个)", pair.seats], ["轴距(mm)", pair.wheelbaseMm], ["电动机总功率(kW)", pair.motorKw]];
         var sparseDongchedi = provider === "懂车帝" && pair.dongchediSparseSpec === true;
@@ -3272,7 +3293,7 @@ const CarsCore = (() => {
             ((sparseDongchedi && readings && !readings.length) ||
               withinNumericBounds(readings, { min: entry[1], max: entry[1] }));
         })) { return false; }
-        if (!pair.yicheName) { return true; }
+        if (!pair.yicheName && !pair.rangeKm) { return true; }
         if (pair.engineModel) {
           var enginePower = numericObservations("最大功率(kW)", row["最大功率(kW)"]);
           return pair.energy === "汽油" && declaredSpecs.length === 2 &&
@@ -3291,7 +3312,11 @@ const CarsCore = (() => {
           !readings[0].standard && Number(readings[0].number) === pair.rangeKm;
         var rawRange = stripSourceSegmentPrefix(row["纯电续航(km)"]);
         // This catalog records a bare zero where the archived SKU had no range observation.
-        var sparseRange = sparseDongchedi && (!rawRange || /^0(?:\.0+)?$/.test(rawRange));
+        var sparseRange = sparseDongchedi && (!rawRange || /^0(?:\.0+)?$/.test(rawRange)) &&
+          ["纯电续航(CLTC)", "CLTC纯电续航(km)", "纯电续航里程(km)"].every(function (field) {
+            var other = stripSourceSegmentPrefix(row[field]);
+            return !isObservedColumnSegment(other) || /^0(?:\.0+)?$/.test(other) || Number(other) === pair.rangeKm;
+          });
         return declaredSpecs.length === specifications.length && (unlabelledMatch || sparseRange ||
           cltc.length > 0 && cltc.every(function (item) { return Number(item.number) === pair.rangeKm; }));
       }
@@ -3315,6 +3340,7 @@ const CarsCore = (() => {
       var anchor = leftRoots[0];
       var roots = [anchor];
       var canonicalSeries = "";
+      var archivedIndex;
       [
         { provider: "易车", indexes: byYicheId.get(pair.yicheId), series: pair.yicheSeries },
         { provider: "懂车帝", indexes: byDongchediId.get(pair.dongchediId), series: pair.dongchediSeries }
@@ -3334,18 +3360,29 @@ const CarsCore = (() => {
           });
         });
         if (!compatible) { return; }
+        if (side.provider === "易车" && archivedYicheObservation(rows[right[0]], pair)) {
+          var bound = Object.assign({}, rows[right[0]], {"车款ID_易车": pair.yicheId});
+          if (right.length !== 1 || rightMembers.length !== 1 || side.indexes.length !== 1 ||
+              members.get(String(anchor)).some(i => skuProviderIds(rows[i])[2]) ||
+              !skuSourceLinks(bound).some(link => link.source === "易车" && link.id === pair.yicheId)) { return; }
+          archivedIndex = right[0];
+        }
         canonicalSeries = canonicalSeries || side.series;
         roots.push(other);
       });
       if (roots.length < 2) { return; }
       proposed.push({ roots: roots, rows: roots.flatMap(function (root) { return members.get(String(root)); }),
-        series: pair.canonicalSeries || canonicalSeries });
+        archivedIndex, brand: pair.yicheBrand && pair.brand, series: pair.canonicalSeries || canonicalSeries });
       roots.forEach(function (key) { uses.set(key, (uses.get(key) || 0) + 1); });
     });
     proposed.forEach(function (pair) {
       if (pair.roots.some(function (root) { return uses.get(root) !== 1; })) { return; }
+      if (pair.archivedIndex !== undefined) {
+        var prior = rows[pair.archivedIndex];
+        rows[pair.archivedIndex] = Object.assign({},prior,{"车款ID_易车":skuSourceId(prior["车款ID"])});
+      }
       pair.roots.slice(1).forEach(function (root) { union(pair.roots[0], root, true); });
-      pair.rows.forEach(function (i) { canonicalNames.set(rows[i], pair.series); });
+      pair.rows.forEach(function (i) { canonicalNames.set(rows[i], pair); });
     });
     return canonicalNames;
   }
@@ -3579,10 +3616,15 @@ const CarsCore = (() => {
       clusters = clusters.concat(clusterSkuRows(coarse[key]));
     });
     var evidenceColumns = typedEquipmentColumns();
+    // A sparse 懂车帝 待查 must not mask another source's heat pump marker.
+    evidenceColumns.add(strictEquipmentKey("热泵空调"));
     return clusters.map(function (items) {
       var merged = mergeSkuCluster(items, evidenceColumns);
-      var verifiedSeries = canonicalNames.get(items[0]);
-      if (verifiedSeries) { merged["车系"] = verifiedSeries; }
+      var verified = canonicalNames.get(items[0]);
+      if (verified) {
+        merged["车系"] = verified.series;
+        if (verified.brand) { merged["品牌"] = verified.brand; }
+      }
       return merged;
     });
   }
@@ -10191,6 +10233,47 @@ const CarsCore = (() => {
     }
   }
 
+  // A combined battery listing has no unique counterpart. Link to the
+  // separately identified variants without adding either to SKU_SOURCE_LINKS.
+  function batteryVariantReferences(details, row, links) {
+    if (links.length !== 1 || links[0].source !== "汽车之家") { return; }
+    var rule = reviewedRules("batteryVariantReferences").find(item =>
+      item.autohomeId === links[0].id && matchesTrimScope(row, item) && row["车型名称"] === item.name);
+    if (!rule || row["电池类型"] !== "三元锂电池 / 三元锂+磷酸铁锂电池") { return; }
+    function sameSpec(item) {
+      return item["车系"] === rule.series && modelYear(item) === rule.year && skuEnergy(item) === "纯电动" &&
+        item["官方指导价"] === rule.price && item["上市时间"] === rule.month &&
+        String(item["电动机总功率(kW)"]) === "215" && ["705","CLTC:705"].includes(String(item["纯电续航(km)"]));
+    }
+    if (!sameSpec(row)) { return; }
+    var list = document.createElement("ul");
+    list.className = "sku-variant-links";
+    for (var variant of rule.variants) {
+      var peers = state.rows.filter(item => variant.names.includes(item["车型名称"]) && sameSpec(item) &&
+        (item["品牌"] === rule.brand || item["品牌"] === "鸿蒙智行") &&
+        String(item["电池类型"]).replace(/电池/g, "").split("+").sort().join("+") ===
+          variant.battery.split("+").sort().join("+"));
+      var choices = peers.flatMap(item => item[SKU_SOURCE_LINKS] || []);
+      for (var source of ["懂车帝", "易车"]) {
+        var found = choices.filter(link => link.source === source);
+        if (found.length !== 1 || found[0].id !== variant[source]) { continue; }
+        var li = document.createElement("li"), link = document.createElement("a");
+        link.href = found[0].url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = variant.battery + " · " + source;
+        li.appendChild(link);
+        list.appendChild(li);
+      }
+    }
+    if (list.children.length) {
+      var note = document.createElement("small");
+      note.textContent = "汽车之家合列两种电池。以下按版本列出，仅供对照。";
+      details.appendChild(note);
+      details.appendChild(list);
+    }
+  }
+
   function skuDetails(row, title) {
     var details = document.createElement("details");
     details.className = "sku-details";
@@ -10234,6 +10317,7 @@ const CarsCore = (() => {
         list.appendChild(unavailable);
       }
       details.appendChild(list);
+      batteryVariantReferences(details, row, links);
       evidenceDetails(details, row);
     });
     return details;

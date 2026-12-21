@@ -8256,3 +8256,101 @@ test("numeric subitem evidence is scoped to a single linked SKU and overrides a 
   assert.equal(h.formatTableCellDisplayText(k,a[k],a),"● 760\n○ 1750");
   assert.equal(h.formatTableCellDisplayText(k,b[k],b),"-");
 });
+
+function expandedSkuList(h, item, className = "sku-source-links") {
+  const details = h.skuDetails(item, item.车型名称);
+  details.open = true;
+  details.dispatch("toggle");
+  const list = details.children.find(el => el.className === className);
+  return list ? descendants(list).filter(el => el.tagName === "A").map(el => el.href).sort() : [];
+}
+
+test("pinned zero-range rows keep the actual range, heat pump and both trim links in either order", () => {
+  const {hooks:h} = catalogueApp();
+  const base = {品牌:"方程豹", 车系:"方程S", 年款:"2026", 官方指导价:"18.99万"};
+  const home = {...base, 数据来源:"仅汽车之家", 车型名称:"方程S 2026款 730KM云辇C后驱版",
+    车系ID:"8596", 车款ID_汽车之家:"77573", 车款ID:"77573", 上市时间:"2026-09-16",
+    "轴距(mm)":"2960", "座位数(个)":"5", "电动机总功率(kW)":"245", 热泵空调:"●",
+    能源类型:"纯电动", "纯电续航(km)":"CLTC:730"};
+  const dcd = {...base, 数据来源:"仅懂车帝", 车型名称:"730KM 云辇C后驱版",
+    车系ID:"26082", 懂车帝车型ID:"260070", 上市时间:"2026.09", 热泵空调:"待查", "纯电续航(km)":"0"};
+  for (const inputs of [[home, dcd], [dcd, home]]) {
+    h.initializeRows(inputs);
+    assert.equal(h.state.rows.length, 1);
+    const [merged] = h.state.rows;
+    assert.equal(merged["纯电续航(km)"], "CLTC:730");
+    assert.equal(h.conditionMatches(merged, h.state.config.conditions.find(c => c.id === "bev_heat_pump")), true);
+    assert.deepEqual(expandedSkuList(h, merged), ["https://car.autohome.com.cn/config/spec/77573.html",
+      "https://www.dongchedi.com/auto/params-carIds-260070"]);
+  }
+  assert.equal(dcd["纯电续航(km)"], "0");
+  for (const change of [{年款:"2027"}, {官方指导价:"19.99万"}, {车型名称:"730KM 云辇A后驱版"},
+      {上市时间:"2026.08"}, {懂车帝车型ID:"260071"}, {"纯电续航(km)":"CLTC:700"},
+      {"纯电续航里程(km)":"900"}, {能源类型:"汽油"}, {"电动机总功率(kW)":"300"}]) {
+    h.initializeRows([home, {...dcd, ...change}]);
+    assert.equal(h.state.rows.length, 2, JSON.stringify(change));
+  }
+});
+
+test("mixed archive ID becomes an 易车 link only for the verified Seal trim and its native peer", () => {
+  const {hooks:h} = catalogueApp();
+  h.state.yicheSkuSlugs = {"比亚迪|海豹07DM-i":"haibao07"};
+  const base = {品牌:"比亚迪", 车系:"海豹07DM-i", 车型名称:"海豹07 DM-i 2026款 DM-i 1.5T 230km 旗舰型",
+    年款:"2026", 官方指导价:"18.68万", 上市时间:"2025-09-15", 能源类型:"插电混合",
+    "纯电续航(km)":"CLTC:230 / WLTC:180", "轴距(mm)":"2900", "座位数(个)":"5", "电动机总功率(kW)":"200"};
+  const home = {...base, 数据来源:"仅汽车之家", 车款ID:"74335", 车款ID_汽车之家:"74335", 车系ID:"7822"};
+  const mixed = {...base, 数据来源:"汽车之家+易车", 易车上市状态:"approved", 车款ID:"183444"};
+  h.initializeRows([mixed]);
+  assert.deepEqual(expandedSkuList(h, h.state.rows[0]), []);
+  h.initializeRows([mixed, home]);
+  assert.equal(h.state.rows.length, 1);
+  assert.deepEqual(expandedSkuList(h, h.state.rows[0]), ["https://car.autohome.com.cn/config/spec/74335.html",
+    "https://car.yiche.com/haibao07/m183444/peizhi/"]);
+  assert.equal(mixed.车款ID_易车, undefined);
+  for (const change of [{车款ID:"183439"}, {上市时间:"2025-09-16"}, {易车上市状态:"unknown"},
+      {车系ID:"7822"}, {官方指导价:"16.98万"}, {"轴距(mm)":"3000"}]) {
+    h.initializeRows([home, {...mixed, ...change}]);
+    assert.equal(h.state.rows.flatMap(item => expandedSkuList(h, item)).length, 1, JSON.stringify(change));
+  }
+});
+
+test("智界 Max battery references remain separate from direct links and never cross radar versions", () => {
+  const {hooks:h} = catalogueApp();
+  const base = {品牌:"智界", 车系:"智界S7", 年款:"2026", 官方指导价:"23.98万", 上市时间:"2026-03",
+    能源类型:"纯电动", "纯电续航(km)":"CLTC:705", "电动机总功率(kW)":"215"};
+  const home = {...base, 数据来源:"仅汽车之家", 车款ID:"76928", 车型名称:"智界S7 2026款 Max (896线激光雷达）",
+    电池类型:"三元锂电池 / 三元锂+磷酸铁锂电池"};
+  const dcd = {...base, 数据来源:"仅懂车帝", 懂车帝车型ID:"257138",
+    车型名称:"Max 三元锂(896线激光雷达)", 电池类型:"三元锂电池"};
+  for (const change of [{}, {懂车帝车型ID:"250552"}, {车型名称:"Max 三元锂(192线激光雷达)"}, {电池类型:"磷酸铁锂电池"}]) {
+    h.initializeRows([home, {...dcd, ...change}]);
+    const item = h.state.rows.find(r => r.车款ID === "76928");
+    assert.deepEqual(expandedSkuList(h, item), ["https://car.autohome.com.cn/config/spec/76928.html"]);
+    assert.deepEqual(expandedSkuList(h, item, "sku-variant-links"), Object.keys(change).length ? [] :
+      ["https://www.dongchedi.com/auto/params-carIds-257138"]);
+  }
+});
+
+test("Lynk and Exeed aliases require both native IDs on the mixed row", () => {
+  const {hooks:h} = catalogueApp();
+  h.state.yicheSkuSlugs = {"星途|星途ES":"xingtu-es"};
+  for (const id of ["78003", "77008", "78005"]) {
+    const p = h.state.config.verifiedCatalogSkuPairs.find(pair => pair.autohomeId === id);
+    const base = {品牌:p.brand, 车系:p.autohomeSeries, 年款:p.modelYear, 官方指导价:p.msrp + "万",
+      上市时间:p.listingMonth, 能源类型:p.energy, "座位数(个)":"5", "轴距(mm)":String(p.wheelbaseMm),
+      "电动机总功率(kW)":String(p.motorKw), "纯电续航(km)":"CLTC:" + p.rangeKm};
+    const home = {...base, 数据来源:"仅汽车之家", 车系ID:p.autohomeSeriesId,
+      车款ID:id, 车款ID_汽车之家:id, 车型名称:p.autohomeName};
+    const mixed = p.yicheId ?
+      {...base, 数据来源:"懂车帝+易车", 车系ID:"8965", 车型名称:p.yicheName, 车款ID_易车:"190187", 懂车帝车型ID:"260172"} :
+      {...home, 数据来源:"汽车之家+懂车帝", 车型名称:p.dongchediName, 懂车帝车型ID:p.dongchediId};
+    h.initializeRows([home, mixed]);
+    assert.equal(h.state.rows.length, 1);
+    assert.equal(expandedSkuList(h, h.state.rows[0]).length, p.yicheId ? 3 : 2);
+    for (const change of [{懂车帝车型ID:"999999"}, {车型名称:p.dongchediName + " 改款"},
+          p.yicheId ? {车款ID_易车:"999999"} : {车款ID:"999999", 车款ID_汽车之家:"999999"}]) {
+      h.initializeRows([home, {...mixed, ...change}]);
+      assert.equal(h.state.rows.length, 2, JSON.stringify(change));
+    }
+  }
+});

@@ -43,6 +43,7 @@ CNB_ACCEPTANCE_STAGES = ("验收AWS原始镜像（不爬取、不自驱修复）
 PROCESSED_RELEASE = r"cnb-data-[0-9]{8}-remerged-verified-r[1-9][0-9]*a[1-9][0-9]*"
 MAX_PAGE_ASSET_BYTES = 512 * 1024 * 1024
 MAX_PAGE_READBACK_BYTES = 2 * 1024 * 1024 * 1024
+SKU_LINK_ASSET = "data/sku-link-gaps.json"
 SOURCES = {
     "autohome": ("scripts.collect_aws_autohome", "autohome-source.json", "scripts/test_autohome.py"),
     "dongchedi": ("scripts.refresh_aws_dongchedi", "dongchedi-source.json", "scripts/crawl_dongchedi.py"),
@@ -56,6 +57,7 @@ REQUIRED_SOURCES = {
     "scripts/collect_aws_yiche.py", "scripts/test_autohome.py", "scripts/crawl_dongchedi.py",
     "scripts/crawl_yiche.py", "crawl_state/__init__.py", "crawl_state/registry.py",
     "requirements.txt", ".github/workflows/" + WORKFLOW,
+    "scripts/verify_pages_rendered_data.js", "scripts/sku_link_gaps.js",
     "config/filter_conditions.json", "docs/filter_conditions.json", "docs/app.js",
     "config/source_identity_evidence.json",
 }
@@ -390,7 +392,7 @@ def page_get(url, consume):
         raise Pending("Pages readback unavailable; cursor was not advanced") from None
 
 
-def verify_page_data(manifest, base, get_page):
+def verify_page_data(manifest, base, get_page, *, sku_feedback=None):
     """Read back what Pages actually serves, including the filtered snapshot."""
     files = manifest.get("files")
     if not isinstance(files, dict):
@@ -401,10 +403,13 @@ def verify_page_data(manifest, base, get_page):
             if not metadata:
                 continue
             entry = (metadata.get("sha256"), metadata.get("size"))
-            if name in expected and expected[name] != entry:
+            if name in expected and (expected[name] != entry or name == SKU_LINK_ASSET):
                 raise ValueError("conflicting asset descriptors")
             expected[name] = entry
         references = []
+        # Older immutable releases predate the rendered-link measurement.
+        if SKU_LINK_ASSET in expected:
+            references.append(SKU_LINK_ASSET)
         for field in ("latestJsonChunks", "filteredJsonChunks"):
             chunks = files.get(field)
             if chunks is None:
@@ -432,6 +437,8 @@ def verify_page_data(manifest, base, get_page):
                 raise ValueError("missing exact asset digest")
             if type(size) is not int or not 0 < size <= MAX_PAGE_ASSET_BYTES:
                 raise ValueError("invalid asset byte bound")
+            if name == SKU_LINK_ASSET and size > 8 * 1024 * 1024:
+                raise ValueError("oversized SKU feedback")
             total += size
             if total > MAX_PAGE_READBACK_BYTES:
                 raise ValueError("data readback exceeds total byte budget")
@@ -441,7 +448,8 @@ def verify_page_data(manifest, base, get_page):
     for name, entry in assets.items():
         try:
             url = base + quote(name, safe="/")
-            if isinstance(get_page, PageReader):
+            capture = name == SKU_LINK_ASSET and sku_feedback is not None
+            if isinstance(get_page, PageReader) and not capture:
                 actual = get_page.asset_digest(url, entry["size"])
             else:
                 payload = get_page(url, entry["size"])
@@ -452,6 +460,16 @@ def verify_page_data(manifest, base, get_page):
             raise Pending("Pages data asset is not yet available") from error
         if actual != entry["sha256"]:
             raise Pending("Pages data asset bytes differ from the verified manifest: " + name)
+        if capture:
+            try:
+                report = json.loads(payload)
+                summary = priority.sku_gap_summary(report)
+                if len(json.dumps({"dispatch": {"sku_links": {"gaps": summary}}},
+                                  ensure_ascii=False, indent=2).encode()) > 384 * 1024:
+                    raise ValueError("SKU summary exceeds the private journal budget")
+            except (KeyError, TypeError, ValueError, RecursionError) as error:
+                raise Pending("invalid Pages SKU link feedback") from error
+            sku_feedback.update(counts=report["counts"], selected_counts=report["selectedCounts"], gaps=summary)
     return assets
 
 
@@ -601,7 +619,7 @@ def _ensure_cycle_start(directory, schedule, ctx):
 def maintenance_only(stats):
     # A short top-sellers list can be exhausted in a single batch even when
     # most unambiguously shared series have never been observed twice.
-    return bool(stats and stats["prior_rows"] and stats["hot"] >= 10
+    return bool(stats and not stats.get("sku_gap_targets") and stats["prior_rows"] and stats["hot"] >= 10
                 and stats["covered"] * 5 >= stats["hot"] * 4
                 and stats.get("shared", 0) >= stats["hot"]
                 and stats.get("shared_covered", 0) * 5 >= stats["shared"] * 4)
@@ -862,8 +880,11 @@ def advance_processing(state, plan, actions, save, get_page=page_get, *, readbac
     ):
         raise Pending("Pages input baseline differs from the durable dispatch")
     processed_tag, processed_sha = verified_archive(actions, manifest, payload)
-    assets = verify_page_data(manifest, process["pages_base"], get_page)
+    feedback = {}
+    assets = verify_page_data(manifest, process["pages_base"], get_page, sku_feedback=feedback)
     health = get_page(process["pages_base"] + "index.html", 1024 * 1024)
+    if feedback:
+        dispatch["sku_links"] = feedback
     dispatch.update(status="accepted", conclusion="success", pages_manifest_sha256=processed_sha,
                     processed_release=processed_tag, row_count=manifest["rowCount"],
                     filtered_row_count=manifest["filteredRowCount"],
@@ -1169,7 +1190,7 @@ def refresh_priority_rankings(plan, directory, period, repo):
         print("Autohome ranking refresh failed; keep any verified saved signals", file=sys.stderr)
 
 
-def plan_run_targets(plan, period, history, *, gap_stats=None):
+def plan_run_targets(plan, period, history, *, gap_stats=None, sku_summary=()):
     observed_on = datetime.strptime(period, "%Y%m%d").date()
     selected = {}
     catalogs = {}
@@ -1202,11 +1223,15 @@ def plan_run_targets(plan, period, history, *, gap_stats=None):
     for source, catalog in catalogs.items():
         entry = plan["targets"][source]
         max_budget = 30 if plan.get("mode", "debug") == "debug" else 120
+        sku_gaps = priority.sku_gap_order(catalog, sku_summary) if gap_stats is not None and sku_summary else {}
         targets, decision = priority.plan(catalog, observed_on, entry.get("row_limit", 30),
                                           max_budget=max_budget, gap_order=orders.get(source),
-                                          peer_ranks=shared_ranks.get(source))
+                                          peer_ranks=shared_ranks.get(source), sku_gaps=sku_gaps)
         if not targets:
             continue
+        due = {r["id"]: sku_gaps[r["id"]] for r in decision["selected"] if r["id"] in sku_gaps}
+        if due:
+            gap_stats.setdefault("sku_gap_targets", {})[source] = due
         # The payload string preserves Yiche's queue order when the journal sorts its keys.
         payload = json.dumps(targets, ensure_ascii=False, indent=2) + "\n"
         encoded = payload.encode()
@@ -1532,7 +1557,12 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT, finish_
             if state.get("complete") and not state.get("quarantined"):
                 atomic_json(directory / (state["tag"] + ".receipt.json"), state)
             refresh_priority_rankings(plan, directory, today, repo)
-            targets = plan_run_targets(plan, today, history, gap_stats=gap_stats)
+            prior = state.get("dispatch", {})
+            summary = ()
+            if (gap_stats is not None and state.get("complete") and not state.get("quarantined")
+                    and prior.get("status") == "accepted"):
+                summary = prior.get("sku_links", {}).get("gaps", ())
+            targets = plan_run_targets(plan, today, history, gap_stats=gap_stats, sku_summary=summary)
             if maintenance_only(gap_stats):
                 # Slow down only after both ranked and overall shared-series
                 # coverage reach the target from recent accepted observations.

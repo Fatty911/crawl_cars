@@ -35,7 +35,7 @@ class FakeElement {
   set textContent(v) { this._textContent = String(v); this.children = []; }
   appendChild(c) { this.children.push(c); return c; }
   removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); return c; }
-  addEventListener() {}
+  addEventListener(type, handler) { this.listeners[type] = handler; }
   removeEventListener() {}
   setAttribute(k, v) { this.attributes[k] = String(v); }
   getAttribute(k) { return this.attributes[k] == null ? null : String(this.attributes[k]); }
@@ -94,6 +94,7 @@ function loadAppHooks() {
       getFilteredRows: getFilteredRows,
       normEnumValue: normEnumValue,
       mergeYicheSkuSlugs,
+      skuDetails, modelYear, skuEnergy, rowIsOnSale, currentYearMonthKey,
       renderValue: formatTableCellDisplayText,
       evidenceFor: (row,key)=>row[EQUIPMENT_FACTS]?.get(key),
       sources: row=>row[SKU_SOURCE_LINKS] || skuSourceLinks(row),
@@ -137,6 +138,13 @@ hooks.state.marketFeed=readConfig("data/market-observations.json",[])[0];
 hooks.state.equipmentSnapshot=readConfig("equipment-snapshot.json",require("../docs/equipment-snapshot.json"));
 hooks.state.trimFeeds=[readConfig("oem-trims.json",null),readConfig("oem-trims-live.json",null)];
 hooks.initializeRows(rows);
+if (process.argv[4] === "--sku-links") {
+  const report = require("./sku_link_gaps.js").measure(hooks, process.argv[5]);
+  fs.writeFileSync(path.join(site, "data/sku-link-gaps.json"), JSON.stringify(report));
+  const { counts, selectedCounts, previous } = report;
+  process.stdout.write(JSON.stringify({ counts, selectedCounts, previous }) + "\n");
+  process.exit(0);
+}
 const relations=require("./attribute_relations.js");
 const audit=relations.inspect(hooks.state.rows,hooks.navigation);
 relations.checkPreservation(audit,rows,hooks.state.rows,hooks.sources,hooks.state.config.columnAliases || {},hooks.navigation);
