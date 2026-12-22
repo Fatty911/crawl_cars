@@ -457,3 +457,257 @@ def test_kia_joins_declared_version_ids_and_rejects_ambiguous_mappings():
     version["OriginalPrice"] = None
     with pytest.raises(ValueError):
         parse([model])
+def test_extract_dimensions_doors_drag_accel_and_combined_outputs():
+    assert tables.extract("长（mm）", "4886") == {"长(mm)": "4886"}
+    assert tables.extract("宽度 (mm)", "1900") == {"宽(mm)": "1900"}
+    assert tables.extract("高度 (mm)", "1450") == {"高(mm)": "1450"}
+    assert tables.extract("车身结构", "5门5座掀背车") == {"车门数(个)": "5", "座位数(个)": "5"}
+    assert tables.extract("风阻系数(Cd)", "0.21") == {"风阻系数(Cd)": "0.21"}
+    assert tables.extract("零百加速(s)", "5.9") == {"百公里加速(s)": "5.9"}
+    assert tables.extract("轴距(mm)/虚拟轴距(mm)", "3100/2580～3250") == {"轴距(mm)": "3100"}
+    assert tables.extract("最大输出总功率(kW)/总扭矩(Nm)", "250/475") == {
+        "电动机总功率(kW)": "250", "电动机总扭矩(N·m)": "475"
+    }
+    assert tables.extract("直流快充时间（分钟）（SOC10%-80%）", "11.8") == {
+        "快充电量(%)": "10-80", "快充时间[min]": "11.8"
+    }
+
+
+def test_hima_broadcasts_list_list_two_without_broadcasting_unaligned_mc_col():
+    page = _hima_page(("智界新S7Max", "智界新S7Ultra")).decode().replace(
+        "尚界H5参数配置-鸿蒙智行官网", "智界新S7参数配置表-鸿蒙智行官网"
+    ).replace(
+        '<div class="line"><div class="line-head">轴距（mm）</div><div class="list"><div class="mc-col-1">2840</div><div class="mc-col-1">2840</div></div></div>',
+        '<div class="line"><div class="line-head">轴距（mm）</div><div class="list"><div class="list-list-two">2950</div></div></div>',
+    )
+    doc = tables.hima_table("zhijie", "s7", page.encode())
+    assert [t["values"]["轴距(mm)"] for t in doc["trims"]] == ["2950", "2950"]
+    assert all("整备质量(kg)" not in t["values"] for t in doc["trims"])
+
+
+def test_im_galaxy_byd_and_zeekr_adapters_parse_valid_and_reject_promo_or_bad():
+    # IM Motors
+    tiptap = {
+        "type": "doc",
+        "content": [{"type": "table", "content": [
+            {"type": "tableRow", "content": [
+                {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "只看差异配置"}]},
+                {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "L7 MAX 超长续航版"}]},
+                {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "L7 MAX 旗舰版"}]},
+            ]},
+            {"type": "tableRow", "content": [
+                {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "全国统一零售价（元）"}]},
+                {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "299,900"}]},
+                {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "389,900"}]},
+            ]},
+            {"type": "tableRow", "content": [
+                {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "长*宽*高(mm)"}]},
+                {"type": "tableCell", "attrs": {"colspan": 2}, "content": [{"type": "text", "text": "5108*1960*1485"}]},
+            ]},
+            {"type": "tableRow", "content": [
+                {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "风阻系数(Cd)"}]},
+                {"type": "tableCell", "attrs": {"colspan": 2}, "content": [{"type": "text", "text": "0.21"}]},
+            ]},
+        ]}],
+    }
+    im_raw = json.dumps({"data": {"blocks": {"value": json.dumps(tiptap)}}}).encode()
+    im_doc = tables.im_table("l7", im_raw)
+    assert im_doc["series"] == "智己L7" and im_doc["trims"][0]["price"] == "29.99"
+    assert im_doc["trims"][1]["values"]["风阻系数(Cd)"] == "0.21"
+    with pytest.raises(ValueError):
+        tables.im_table("evil", im_raw)
+
+    # Geely Galaxy: requires official 上市指导价, refuses promo-only 限时先享指导价
+    gal_cfg = {
+        "fixedHeader": [
+            {"key": "model", "name": "车型版本", "data": ["150km 悦享版", "150km 启航版"]},
+            {"name": "上市指导价", "data": ["97,800", "103,800"]},
+            {"key": "price", "name": "限时先享指导价", "data": ["89,800", "95,800"]},
+        ],
+        "configuration": [{"name": "基本参数", "data": [
+            {"name": "长*宽*高（mm）", "data": ["4918*1905*1495", ""]},
+            {"name": "整备质量（kg）", "data": ["1720", "1740"]},
+        ]}],
+    }
+    gal_html = f"<title>吉利银河A7 EM</title><script>window.configJson = {json.dumps(gal_cfg, ensure_ascii=False)};</script>".encode()
+    gal_doc = tables.galaxy_table("A7", gal_html)
+    assert gal_doc["series"] == "银河A7" and gal_doc["trims"][0]["price"] == "9.78"
+    assert gal_doc["trims"][1]["values"]["长(mm)"] == "4918"
+    promo_only = gal_html.replace("上市指导价".encode(), "限时指导价".encode())
+    with pytest.raises(ValueError):
+        tables.galaxy_table("A7", promo_only)
+    assert tables.galaxy_menu(b'<a href="https://www.galaxy-geely.com/YHTT"></a><a href="https://www.galaxy-geely.com/policy"></a>') == ["YHTT"]
+
+    # BYD
+    byd_menu_raw = json.dumps({"code": 0, "data": [
+        {"id": "10056", "name": "2027款海豹06EV", "salesNetworkId": "3"},
+        {"id": "bad", "name": "无效", "salesNetworkId": "3"},
+    ]}).encode()
+    assert tables.byd_menu(byd_menu_raw) == [("10056", "2027款海豹06EV", "3")]
+    byd_raw = json.dumps({"code": 0, "data": {"configs": [{"name": "基本", "value": [
+        {"name": "车型", "value": ["630智享型", "630旗舰型"]},
+        {"name": "建议零售价（元）", "value": ["132,900", "155,900"]},
+        {"name": "长×宽×高(mm)", "value": ["4870*1890*1495", "4870*1890*1495"]},
+        {"name": "轴距(mm)", "value": ["2820", "2820"]},
+        {"name": "整备质量（kg）", "value": ["1795", "1795"]},
+    ]}]}}).encode()
+    byd_doc = tables.byd_table("10056", "2027款海豹06EV", byd_raw)
+    assert byd_doc["series"] == "海豹06EV" and byd_doc["trims"][1]["price"] == "15.59"
+    assert byd_doc["trims"][1]["year"] == "2027" and byd_doc["trims"][1]["values"]["长(mm)"] == "4870"
+
+    # Zeekr
+    zk_raw = json.dumps({
+        "trims": [{"title": "75度后驱 Max版", "price": "¥203,900起"}],
+        "rows": [
+            {"name": "长度 (mm)", "vals": ["4858"]},
+            {"name": "宽度 (mm)", "vals": ["1900"]},
+            {"name": "高度 (mm)", "vals": ["1450"]},
+            {"name": "轴距 (mm)", "vals": ["2928"]},
+        ],
+    }).encode()
+    zk_doc = tables.zeekr_table("GMY_007__03", "5", "焕新极氪007", "2026焕新款", zk_raw)
+    assert zk_doc["series"] == "极氪007" and zk_doc["trims"][0]["price"] == "20.39"
+    assert zk_doc["trims"][0]["year"] == "2026" and zk_doc["trims"][0]["values"]["高(mm)"] == "1450"
+
+
+def test_im_table_variants_and_byd_price_label_fallbacks():
+    # IM L6 style: 版本 + 全国统一零售价(元) + 限时权益价(元)*1 (ignored)
+    l6_doc = {"type": "doc", "content": [{"type": "table", "content": [
+        {"type": "tableRow", "content": [
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "版本"}]},
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "L6 Max 标准版"}]},
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "L6 Max 长续航版"}]},
+        ]},
+        {"type": "tableRow", "content": [
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "全国统一零售价(元)"}]},
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "219,900"}]},
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "259,900"}]},
+        ]},
+        {"type": "tableRow", "content": [
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "限时权益价(元)*1"}]},
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "209,900"}]},
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "249,900"}]},
+        ]},
+        {"type": "tableRow", "content": [
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "长*宽*高(mm)"}]},
+            {"type": "tableCell", "attrs": {"colspan": 2}, "content": [{"type": "text", "text": "4937*1960*1474"}]},
+        ]},
+        {"type": "tableRow", "content": [
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "轴距(mm)"}]},
+            {"type": "tableCell", "attrs": {"colspan": 2}, "content": [{"type": "text", "text": "2950"}]},
+        ]},
+    ]}]}
+    parsed_l6 = tables.im_table("l6", json.dumps({"data": {"blocks": {"value": json.dumps(l6_doc)}}}).encode())
+    assert [t["price"] for t in parsed_l6["trims"]] == ["21.99", "25.99"]
+    assert parsed_l6["trims"][0]["values"]["长(mm)"] == "4937"
+
+    # IM LS8 style: title banner row + blank first cell in header row + 官方指导价(元)
+    ls8_doc = {"type": "doc", "content": [{"type": "table", "content": [
+        {"type": "tableRow", "content": [
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "智己LS8 超级增程"}]},
+            {"type": "tableCell", "attrs": {"colspan": 2}, "content": [{"type": "text", "text": "科技旗舰大五座"}]},
+        ]},
+        {"type": "tableRow", "content": [
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": ""}]},
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "52 Max+"}]},
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "66 Ultra"}]},
+        ]},
+        {"type": "tableRow", "content": [
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "官方指导价(元)"}]},
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "261,800"}]},
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "291,800"}]},
+        ]},
+        {"type": "tableRow", "content": [
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "整备质量(kg)"}]},
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "2500"}]},
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "2620"}]},
+        ]},
+        {"type": "tableRow", "content": [
+            {"type": "tableCell", "attrs": {"colspan": 1}, "content": [{"type": "text", "text": "轴距(mm)"}]},
+            {"type": "tableCell", "attrs": {"colspan": 2}, "content": [{"type": "text", "text": "3060"}]},
+        ]},
+    ]}]}
+    parsed_ls8 = tables.im_table("ls8", json.dumps({"data": {"blocks": {"value": json.dumps(ls8_doc)}}}).encode())
+    assert [t["name"] for t in parsed_ls8["trims"]] == ["52Max+", "66Ultra"]
+    assert [t["price"] for t in parsed_ls8["trims"]] == ["26.18", "29.18"]
+
+    # IM promo-only price must be rejected
+    promo_im = json.dumps({"data": {"blocks": {"value": json.dumps(l6_doc, ensure_ascii=False)}}}, ensure_ascii=False).replace("全国统一零售价(元)", "限时权益价(元)").encode()
+    with pytest.raises(ValueError):
+        tables.im_table("l6", promo_im)
+
+    # BYD 10061/10062 style: 指导价(元)
+    byd_guide = json.dumps({"code": 0, "data": {"configs": [{"name": "基本", "value": [
+        {"name": "车型", "value": ["775KM尊享型", "775KM旗舰型"]},
+        {"name": "指导价(元)", "value": ["149,900", "172,900"]},
+        {"name": "长×宽×高(mm)", "value": ["5080×1960×1495", "5080×1960×1495"]},
+        {"name": "整备质量(kg)", "value": ["1975", "1975"]},
+    ]}]}}, ensure_ascii=False).encode()
+    d_guide = tables.byd_table("10061", "第二代海豹07EV", byd_guide)
+    assert [t["price"] for t in d_guide["trims"]] == ["14.99", "17.29"]
+
+    # BYD 10038 style: fallback 价格
+    byd_fb = json.dumps({"code": 0, "data": {"configs": [{"name": "基本", "value": [
+        {"name": "车型", "value": ["1.5L 135KM豪华型"]},
+        {"name": "价格", "value": ["149800"]},
+        {"name": "长×宽×高(mm)", "value": ["4995×1900×1495"]},
+        {"name": "轴距(mm)", "value": ["2900"]},
+    ]}]}}).encode()
+    d_fb = tables.byd_table("10038", "2026款海豹07DM-i", byd_fb)
+    assert d_fb["trims"][0]["price"] == "14.98"
+
+    # BYD promotional price label must be rejected
+    byd_promo = byd_guide.replace("指导价(元)".encode(), "限时补贴价(元)".encode())
+    with pytest.raises(ValueError):
+        tables.byd_table("10061", "第二代海豹07EV", byd_promo)
+
+
+def test_zeekr_and_byd_provenance_and_refusal_hold():
+    # Exact dot-boundary host check for Zeekr
+    assert tables._is_zeekr_host("zeekrlife.com") is True
+    assert tables._is_zeekr_host("www.zeekrlife.com") is True
+    assert tables._is_zeekr_host("api-gw-toc.zeekrlife.com") is True
+    assert tables._is_zeekr_host("evilzeekrlife.com") is False
+    assert tables._is_zeekr_host("xzeekrlife.com") is False
+    assert tables._is_zeekr_host("zeekrlife.com.evil.invalid") is False
+
+    # Exact goodsParams URL/goodsId binding for BYD
+    assert tables._byd_params_matches("https://site-api.byd.com/domestic-official-api/goods/goodsParams?goodsId=10056", "10056") is True
+    assert tables._byd_params_matches("https://site-api.byd.com/domestic-official-api/goods/goodsParams?goodsId=10057", "10056") is False
+    assert tables._byd_params_matches("https://evil.byd.com/domestic-official-api/goods/goodsParams?goodsId=10056", "10056") is False
+    assert tables._byd_params_matches("http://site-api.byd.com/domestic-official-api/goods/goodsParams?goodsId=10056", "10056") is False
+
+    # BYD payload title binding: accept matching series, reject mismatched model body
+    base_configs = [{"name": "基本", "value": [
+        {"name": "车型", "value": ["630旗舰型"]},
+        {"name": "建议零售价(元)", "value": ["155,900"]},
+        {"name": "长×宽×高(mm)", "value": ["4870×1890×1495"]},
+        {"name": "轴距(mm)", "value": ["2820"]},
+    ]}]
+    ok_raw = json.dumps({"code": 0, "data": {"title": "2027款海豹06EV参数配置", "configs": base_configs}}, ensure_ascii=False).encode()
+    bad_raw = json.dumps({"code": 0, "data": {"title": "2027款汉EV参数配置", "configs": base_configs}}, ensure_ascii=False).encode()
+    assert tables.byd_table("10056", "2027款海豹06EV", ok_raw)["series"] == "海豹06EV"
+    with pytest.raises(ValueError):
+        tables.byd_table("10056", "2027款海豹06EV", bad_raw)
+
+    # Refresh refusal-hold vs outage-cache semantics for Zeekr
+    now = int(tables.time.time())
+    cached_doc = {"id": "zeekr:GMY_007__03", "checked": now - 60, "series": "极氪007", "title": "焕新极氪007", "url": "https://www.zeekrlife.com/config?modelYearCode=GMY_007__03&modelInfoId=5", "sha256": "a" * 64, "trims": []}
+    prev = {"version": 1, "checked": now - 60, "documents": [cached_doc], "pending": {}}
+
+    def empty_fetch(_url):
+        raise ValueError("http_404")
+
+    def refuse_403(_dl):
+        raise ValueError("http_403")
+
+    def outage_429(_dl):
+        raise ValueError("http_429")
+
+    rec_403 = tables.refresh(prev, fetch=empty_fetch, zeekr_render=refuse_403)
+    assert rec_403["pending"]["zeekr:menu"] == "http_403"
+    assert not any(d["id"].startswith("zeekr:") for d in rec_403["documents"])
+
+    rec_429 = tables.refresh(prev, fetch=empty_fetch, zeekr_render=outage_429)
+    assert rec_429["pending"]["zeekr:menu"] == "http_429"
+    assert [d["id"] for d in rec_429["documents"] if d["id"].startswith("zeekr:")] == ["zeekr:GMY_007__03"]
