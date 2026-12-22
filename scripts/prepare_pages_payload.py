@@ -91,6 +91,12 @@ VISIBLE_ABSORPTION_SCHEMA = "visible-f-v2"
 VISIBLE_APPROVED_SCHEMA = "visible-f-v3"
 VISIBLE_BSYP_SCHEMA = "visible-f-v4"
 VISIBLE_COMPLEMENTARY_BSYP_SCHEMA = "visible-f-v5"
+VISIBLE_STRICT_MODEL_SCHEMA = "visible-f-v6"
+_VISIBLE_BRAND_NORMALIZE = {
+    **BRAND_NORMALIZE,
+    "mg": "名爵",
+    "luxeed智界": "智界",
+}
 _BSYP_PRICE_PATTERN = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(?:万(?:元)?)?\s*$")
 _MODEL_TEXT_PUNCTUATION = re.compile(r"[·・,，.。/／\\()（）\-_+]")
 _EXTRA_TIER_PATTERN = re.compile(
@@ -107,6 +113,10 @@ _SERIES_POWERTRAIN_SUFFIXES = (
     "插电式混动",
     "插电混动",
     "phev",
+    "dm-i",
+    "dmi",
+    "dm",
+    "ev",
 )
 _BATTERY_FIELDS = (
     "电池能量(kWh)",
@@ -464,30 +474,36 @@ def _strict_frontend_visible_key(row: dict[str, Any]) -> str:
     return f"strict-model|{model_key}" if model_key else frontend_visible_key(row)
 
 
-def canonical_series_name(row: dict[str, Any]) -> str:
-    series = normalize_match_text(row.get("车系"))
+def _canonical_brand_and_series(row: dict[str, Any]) -> tuple[str, str]:
     brand = normalize_match_text(row.get("品牌"))
-    brand = BRAND_NORMALIZE.get(brand, brand)
+    brand = _VISIBLE_BRAND_NORMALIZE.get(brand, brand)
+    series = normalize_match_text(row.get("车系"))
+    if brand == "鸿蒙智行" and series.startswith("智界"):
+        brand = "智界"
+    elif brand == "上汽集团" and series.startswith("mg"):
+        brand = "名爵"
+    elif brand == "吉利汽车" and series.startswith("银河"):
+        brand = "吉利银河"
     if brand and series.startswith(brand):
         series = series[len(brand):]
     for suffix in _SERIES_POWERTRAIN_SUFFIXES:
         if series.endswith(suffix) and len(series) > len(suffix):
             series = series[:-len(suffix)]
             break
-    return series
+    return brand, series
+
+
+def canonical_series_name(row: dict[str, Any]) -> str:
+    return _canonical_brand_and_series(row)[1]
 
 
 def canonical_brand_series(row: dict[str, Any]) -> tuple[str, str] | None:
-    brand = normalize_match_text(row.get("品牌"))
-    brand = BRAND_NORMALIZE.get(brand, brand)
-    series = canonical_series_name(row)
+    brand, series = _canonical_brand_and_series(row)
     return (brand, series) if brand and series else None
 
 
 def canonical_series_year_key(row: dict[str, Any]) -> str:
-    brand = normalize_match_text(row.get("品牌"))
-    brand = BRAND_NORMALIZE.get(brand, brand)
-    series = canonical_series_name(row)
+    brand, series = _canonical_brand_and_series(row)
     year = model_year(row)
     if not brand or not series or year is None:
         return ""
@@ -512,6 +528,15 @@ def _energy_signature(row: dict[str, Any]) -> set[str]:
         values.add("48v_mild_hybrid")
     elif "油混" in compact or "油电" in compact or "混合动力" in compact or "混动" in compact or "hev" in compact:
         values.add("oil_hybrid")
+    if not values and not str(row.get("能源类型") or "").strip():
+        series_text = str(row.get("车系", "") or "").lower()
+        series_compact = normalize_match_text(series_text)
+        if "增程" in series_compact:
+            values.add("range_extender")
+        elif "插电" in series_compact or "插混" in series_compact or "phev" in series_compact or "dmi" in series_compact or "dmp" in series_compact:
+            values.add("plug_in_hybrid")
+        elif "纯电" in series_compact or re.search(r"(?:^|[^a-z])ev(?:$|[^a-z])", series_text):
+            values.add("battery_electric")
     if not values and "汽油" in compact:
         values.add("gasoline")
     if not values and "柴油" in compact:
@@ -628,6 +653,16 @@ def _porsche_drive_badge(row: dict[str, Any]) -> set[str]:
     if "保时捷" not in brand_series or "carrera" not in name:
         return set()
     return {"4"} if re.search(r"\bcarrera\s+4(?:\s|$)", name) else {"base"}
+
+
+def _named_battery_chemistry(row: dict[str, Any]) -> frozenset[str]:
+    name = str(row.get("车型名称", "") or "")
+    found = set()
+    if "三元锂" in name:
+        found.add("nmc")
+    if "磷酸铁锂" in name:
+        found.add("lfp")
+    return frozenset(found)
 
 
 def _named_grade_signature(row: dict[str, Any]) -> set[str]:
@@ -790,6 +825,10 @@ def visible_component_conflict_reason(left: dict[str, Any], right: dict[str, Any
     ):
         if left_values and right_values and left_values.isdisjoint(right_values):
             return label
+    left_chem = _named_battery_chemistry(left)
+    right_chem = _named_battery_chemistry(right)
+    if left_chem and right_chem and left_chem != right_chem:
+        return "battery_chemistry_mismatch"
     left_body = _body_signature(left)
     right_body = _body_signature(right)
     for dimension in ("structure", "shape"):
@@ -1442,16 +1481,8 @@ def _absorption_edge(
     left: dict[str, Any],
     right: dict[str, Any],
 ) -> tuple[float, list[str], bool] | None:
-    left_brand = BRAND_NORMALIZE.get(
-        normalize_match_text(left["row"].get("品牌")),
-        normalize_match_text(left["row"].get("品牌")),
-    )
-    right_brand = BRAND_NORMALIZE.get(
-        normalize_match_text(right["row"].get("品牌")),
-        normalize_match_text(right["row"].get("品牌")),
-    )
-    left_series = canonical_series_name(left["row"])
-    right_series = canonical_series_name(right["row"])
+    left_brand, left_series = _canonical_brand_and_series(left["row"])
+    right_brand, right_series = _canonical_brand_and_series(right["row"])
     shared_commercial_series = bool(
         left_series
         and left_series == right_series
@@ -2100,6 +2131,28 @@ def _annotate_complementary_bsyp_components(
                 if not _unit_name_overlap(u_unit, v_unit):
                     continue
                 sc, rs = _best_node_pair(u_unit, v_unit)
+                if not (u_unit["sources"] & v_unit["sources"]):
+                    has_better_rival = False
+                    for s_idx, p_idx in ((u_idx, v_idx), (v_idx, u_idx)):
+                        if len(units[s_idx]["sources"]) != 1:
+                            continue
+                        for r_idx in bucket_uidxs:
+                            if r_idx == s_idx or r_idx == p_idx:
+                                continue
+                            if not (units[r_idx]["sources"] & units[p_idx]["sources"]):
+                                continue
+                            if units[r_idx]["sources"] & units[s_idx]["sources"]:
+                                continue
+                            if _raw_component_conflict_reason(units[s_idx]["node_idxs"] + units[r_idx]["node_idxs"], nodes, annotated):
+                                continue
+                            rival_sc, _ = _best_node_pair(units[s_idx], units[r_idx])
+                            if rival_sc >= sc - 0.08 + 1e-12:
+                                has_better_rival = True
+                                break
+                        if has_better_rival:
+                            break
+                    if has_better_rival:
+                        continue
                 edge_info[(u_idx, v_idx)] = (sc, rs)
                 neighbors.setdefault(u_idx, []).append((v_idx, sc))
                 neighbors.setdefault(v_idx, []).append((u_idx, sc))
@@ -2235,6 +2288,156 @@ def _annotate_complementary_bsyp_components(
     return annotated, {k: v for k, v in stats.items() if v}
 
 
+def _annotate_strict_model_components(
+    rows: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Link collapsed exact-name cross-source nodes skipped by Passes 4-5."""
+    annotated = [dict(row) for row in rows]
+    nodes = _frontend_nodes(annotated, key_function=_strict_frontend_visible_key)
+    series_multi_nodes: dict[str, list[int]] = {}
+    for index, node in enumerate(nodes):
+        row = node["row"]
+        sy_key = canonical_series_year_key(row)
+        if sy_key and (str(row.get(VISIBLE_COMPONENT_ID, "") or "").strip() or len(node["sources"]) > 1):
+            series_multi_nodes.setdefault(sy_key, []).append(index)
+
+    accepted = 0
+    assigned_rows = 0
+    two_source = 0
+    three_source = 0
+    for index, node in enumerate(nodes):
+        if len(node["indexes"]) < 2 or len(node["sources"]) < 2:
+            continue
+        node_rows = [annotated[i] for i in node["indexes"]]
+        if any(str(r.get(VISIBLE_COMPONENT_ID, "") or "").strip() for r in node_rows):
+            continue
+        _exact_ids, id_conflict = _unit_exact_provider_ids(node_rows)
+        if id_conflict:
+            continue
+        bs_values = {canonical_brand_series(r) for r in node_rows}
+        years = {model_year(r) for r in node_rows}
+        prices = {_bsyp_price_key(r) for r in node_rows}
+        if (
+            len(bs_values) != 1
+            or None in bs_values
+            or len(years) != 1
+            or None in years
+            or len(prices) != 1
+            or "" in prices
+        ):
+            continue
+        if _raw_component_conflict_reason([index], nodes, annotated):
+            continue
+        row_sources = [set(atomic_source_names(r.get("数据来源"))) for r in node_rows]
+        row_exact_ids = [_unit_exact_provider_ids([r])[0] for r in node_rows]
+        union_sources = node["sources"]
+        union_exact_keys = set(_exact_ids)
+        if not all(
+            row_sources[pos] < union_sources or set(row_exact_ids[pos]) < union_exact_keys
+            for pos in range(len(node_rows))
+        ):
+            continue
+        overlap_rejected = False
+        for left in range(len(node_rows)):
+            for right in range(left + 1, len(node_rows)):
+                overlap = row_sources[left] & row_sources[right]
+                if not overlap:
+                    continue
+                if len(row_sources[left]) == 1 and len(row_sources[right]) == 1:
+                    shared_provider = next(iter(overlap))
+                    left_id = row_exact_ids[left].get(shared_provider)
+                    right_id = row_exact_ids[right].get(shared_provider)
+                    if not (left_id and right_id and left_id == right_id):
+                        overlap_rejected = True
+                        break
+            if overlap_rejected:
+                break
+        if overlap_rejected:
+            continue
+        sy_key = canonical_series_year_key(node["row"])
+        node_model_ids = {mid for r in node_rows for mid in _model_ids(r)}
+        node_raw_ids = {rid for r in node_rows for rid in _raw_car_id(r)}
+        external_conflict = False
+        for other_index in series_multi_nodes.get(sy_key, ()):
+            if other_index == index:
+                continue
+            other_node = nodes[other_index]
+            if not (node["sources"] & other_node["sources"]):
+                continue
+            other_rows = [annotated[i] for i in other_node["indexes"]]
+            other_model_ids = {mid for r in other_rows for mid in _model_ids(r)}
+            other_raw_ids = {rid for r in other_rows for rid in _raw_car_id(r)}
+            if (node_model_ids & other_model_ids) or (node_raw_ids & other_raw_ids):
+                external_conflict = True
+                break
+        if external_conflict:
+            continue
+
+        fingerprint = [
+            {
+                "sources": sorted(
+                    row_sources[pos],
+                    key=lambda source: _SOURCE_ORDER.get(source, 99),
+                ),
+                "key": node["key"],
+                "ids": _model_id_fields(row),
+            }
+            for pos, row in sorted(
+                enumerate(node_rows),
+                key=lambda item: (
+                    tuple(_SOURCE_ORDER.get(source, 99) for source in sorted(row_sources[item[0]])),
+                    str(item[1].get("车型名称", "") or ""),
+                ),
+            )
+        ]
+        digest = hashlib.sha256(
+            json.dumps(
+                fingerprint,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()[:24]
+        component_id = f"{VISIBLE_STRICT_MODEL_SCHEMA}:{digest}"
+        member_nodes = [
+            {"row": row, "sources": row_sources[pos]}
+            for pos, row in enumerate(node_rows)
+        ]
+        edges: list[tuple[int, int, float, list[str]]] = []
+        for left in range(len(member_nodes)):
+            for right in range(left + 1, len(member_nodes)):
+                if member_nodes[left]["sources"] & member_nodes[right]["sources"]:
+                    reasons = ["strict_model_subset_overlap"]
+                    score = 1.0
+                else:
+                    score, pair_reasons = _component_pair_score(member_nodes[left], member_nodes[right])
+                    reasons = [*pair_reasons, "strict_model_exact_bsyp"]
+                edges.append((left, right, score, reasons))
+        evidence = _component_evidence(
+            component_id,
+            member_nodes,
+            edges,
+            schema=VISIBLE_STRICT_MODEL_SCHEMA,
+        )
+        for row_index in node["indexes"]:
+            annotated[row_index][VISIBLE_COMPONENT_ID] = component_id
+            annotated[row_index][VISIBLE_COMPONENT_EVIDENCE] = evidence
+            assigned_rows += 1
+        accepted += 1
+        if len(node["sources"]) == 2:
+            two_source += 1
+        elif len(node["sources"]) >= 3:
+            three_source += 1
+
+    stats = {
+        "visibleFStrictModelComponents": accepted,
+        "visibleFStrictModelRows": assigned_rows,
+        "visibleFStrictModelTwoSourceComponents": two_source,
+        "visibleFStrictModelThreeSourceComponents": three_source,
+    }
+    return annotated, {k: v for k, v in stats.items() if v}
+
+
 def annotate_safe_visible_components(
     rows: list[dict[str, Any]],
     absorption_scope: set[tuple[str, str, str, str]] | None = None,
@@ -2250,13 +2453,15 @@ def annotate_safe_visible_components(
         absorption_scope=absorption_scope,
     )
     bsyped, bsyp_stats = _annotate_cross_source_bsyp_components(absorbed)
-    annotated, comp_bsyp_stats = _annotate_complementary_bsyp_components(bsyped)
+    comp_bsyped, comp_bsyp_stats = _annotate_complementary_bsyp_components(bsyped)
+    annotated, strict_stats = _annotate_strict_model_components(comp_bsyped)
     stats = dict(legacy_stats)
     stats.update(approved_stats)
     stats.update(absorption_stats)
     stats.update(bsyp_stats)
     stats.update(comp_bsyp_stats)
-    if comp_bsyp_stats:
+    stats.update(strict_stats)
+    if comp_bsyp_stats or strict_stats:
         final_components: dict[str, set[str]] = {}
         final_rows = 0
         for row in annotated:
@@ -2896,7 +3101,7 @@ def prepare_rows_with_stats(
             if status != "approved":
                 drop("droppedYicheNotApproved", row)
                 continue
-        prepared_row = {key: value for key, value in row.items() if keep_value(value)}
+        prepared_row = dict(row)
         normalize_publish_official_price(prepared_row)
         prepared_row["品牌"] = brand
         prepared_row["车型名称"] = model
@@ -2909,6 +3114,7 @@ def prepare_rows_with_stats(
         prepared,
         absorption_scope=absorption_scope,
     )
+    prepared = [{key: value for key, value in r.items() if keep_value(value)} for r in prepared]
     stats.update(component_stats)
     prepared, provenance_stats = reconcile_source_provenance(
         prepared,

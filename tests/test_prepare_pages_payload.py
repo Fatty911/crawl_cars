@@ -1047,3 +1047,85 @@ def test_prepare_rows_drops_explicit_acceleration_over_10s_and_keeps_missing_or_
     prepared, stats = MODULE.prepare_rows_with_stats(rows, 2022)
     assert [r["车型名称"] for r in prepared] == ["压线车 2026款", "缺加速车 2026款"]
     assert stats["droppedAccelerationOver10s"] == 1
+def test_strict_model_links_exact_name_dead_zone_and_blocks_conflicts():
+    ah = component_row("仅汽车之家", "银河TT 2026款 Ultra", 品牌="吉利银河", 车系="银河TT", model_id="77841", 官方指导价="19.59万", 能源类型="纯电动")
+    ah["车款ID_汽车之家"] = "77841"
+    dcd = component_row("仅懂车帝", "Ultra", 品牌="吉利银河", 车系="银河TT", 官方指导价="19.59万", 能源类型="纯电动")
+    dcd["懂车帝车型ID"] = "258719"
+    dcd.pop("车款ID", None)
+
+    ann, stats = MODULE.annotate_safe_visible_components([ah, dcd])
+    ann2, _ = MODULE.annotate_safe_visible_components(ann)
+    assert [r.get("跨源归并ID") for r in ann] == [r.get("跨源归并ID") for r in ann2]
+    assert ann[0]["跨源归并ID"].startswith("visible-f-v6:")
+    assert ann[0]["跨源归并ID"] == ann[1]["跨源归并ID"]
+    assert stats["visibleFStrictModelTwoSourceComponents"] == 1
+
+    # Conflicting provider IDs on an overlapping source must refuse linkage.
+    ah_dup_conflict = dict(ah, 车款ID="99999", 车款ID_汽车之家="99999")
+    blocked_id, _ = MODULE.annotate_safe_visible_components([ah, ah_dup_conflict, dcd])
+    assert all("跨源归并ID" not in r for r in blocked_id)
+
+    # Sparse DCD row (empty 能源类型) still links cleanly via strict-model dead zone.
+    dcd_sparse = dict(dcd, 能源类型="")
+    ann_sparse, _ = MODULE.annotate_safe_visible_components([ah, dcd_sparse])
+    assert ann_sparse[0]["跨源归并ID"].startswith("visible-f-v6:")
+    assert ann_sparse[0]["跨源归并ID"] == ann_sparse[1]["跨源归并ID"]
+
+    # Overlapping legacy multi-source + single-source exact-name pair without ID conflict links cleanly.
+    legacy = component_row("汽车之家+易车", "海豹07 DM-i 2026款 DM-i 1.5L 135km 豪华型", 品牌="比亚迪", 车系="海豹07DM-i", model_id="183437", 官方指导价="14.98万", 能源类型="插电混合")
+    legacy["易车车型ID"] = "183437"
+    fresh_ah = component_row("仅汽车之家", "海豹07 DM-i 2026款 DM-i 1.5L 135km 豪华型", 品牌="比亚迪", 车系="海豹07DM-i", model_id="73552", 官方指导价="14.98万", 能源类型="插电式混合动力")
+    fresh_ah["车款ID_汽车之家"] = "73552"
+    ann_ov, _ = MODULE.annotate_safe_visible_components([legacy, fresh_ah])
+    assert ann_ov[0]["跨源归并ID"].startswith("visible-f-v6:")
+    assert ann_ov[0]["跨源归并ID"] == ann_ov[1]["跨源归并ID"]
+
+
+def test_cross_brand_and_powertrain_suffix_aliases_never_cross_merge_energy():
+    # MG / 名爵 + EV suffix
+    mg_ah = component_row("仅汽车之家", "MG 07 2026款 纯电 650 舒享版", 品牌="名爵", 车系="MG 07", model_id="78694", 官方指导价="11.69万", 能源类型="纯电动")
+    mg_ah["车款ID_汽车之家"] = "78694"
+    mg_dcd = component_row("仅懂车帝", "650 舒享版", 品牌="MG", 车系="MG 07 EV", 官方指导价="11.69万", 能源类型="")
+    mg_dcd["懂车帝车型ID"] = "261507"
+    mg_dcd.pop("车款ID", None)
+    mg_phev = component_row("仅汽车之家", "MG 07 2026款 混动 650 舒享版", 品牌="名爵", 车系="MG 07", model_id="78695", 官方指导价="11.69万", 能源类型="插电式混合动力")
+    mg_phev["车款ID_汽车之家"] = "78695"
+    ann_mg, _ = MODULE.annotate_safe_visible_components([mg_ah, mg_dcd, mg_phev])
+    assert ann_mg[0]["跨源归并ID"] == ann_mg[1]["跨源归并ID"]
+    assert "跨源归并ID" not in ann_mg[2]
+
+    # BYD 海豹07DM-i vs 海豹07DM vs 海豹07EV (EV trims stay separate from DM-i trims)
+    seal_dmi_ah = component_row("仅汽车之家", "海豹07 2027款 DM-i 1.5T 330KM尊享型", 品牌="比亚迪", 车系="海豹07DM-i", model_id="79724", 官方指导价="13.99万", 能源类型="插电式混合动力")
+    seal_dmi_ah["车款ID_汽车之家"] = "79724"
+    seal_dmi_dcd = component_row("仅懂车帝", "DM-i 1.5T 330KM尊享型", 品牌="比亚迪", 车系="海豹07DM", 官方指导价="13.99万", 能源类型="")
+    seal_dmi_dcd["懂车帝车型ID"] = "264212"
+    seal_dmi_dcd.pop("车款ID", None)
+    seal_ev_ah = component_row("仅汽车之家", "海豹07 2027款 EV 775KM尊享型", 品牌="比亚迪", 车系="海豹07DM-i", model_id="79722", 官方指导价="14.99万", 能源类型="纯电动")
+    seal_ev_ah["车款ID_汽车之家"] = "79722"
+    seal_ev_dcd = component_row("仅懂车帝", "775KM尊享型", 品牌="比亚迪", 车系="海豹07EV", 官方指导价="14.99万", 能源类型="纯电动")
+    seal_ev_dcd["懂车帝车型ID"] = "254466"
+    seal_ev_dcd.pop("车款ID", None)
+    ann_seal, _ = MODULE.annotate_safe_visible_components([seal_dmi_ah, seal_dmi_dcd, seal_ev_ah, seal_ev_dcd])
+    assert ann_seal[0]["跨源归并ID"] == ann_seal[1]["跨源归并ID"]
+    assert ann_seal[2]["跨源归并ID"] == ann_seal[3]["跨源归并ID"]
+    assert ann_seal[0]["跨源归并ID"] != ann_seal[2]["跨源归并ID"]
+
+    # 鸿蒙智行/智界 智界S7: 1-to-2 battery-chemistry split links DCD<->YC, leaving 1 AH unlinked
+    s7_ah = component_row("仅汽车之家", "智界S7 2026款 Max (192线激光雷达）", 品牌="智界", 车系="智界S7", model_id="74143", 官方指导价="22.98万", 能源类型="纯电动")
+    s7_ah["车款ID_汽车之家"] = "74143"
+    s7_dcd_nmc = component_row("仅懂车帝", "Max 三元锂(192线激光雷达)", 品牌="智界", 车系="智界S7", 官方指导价="22.98万", 能源类型="纯电动")
+    s7_dcd_nmc["懂车帝车型ID"] = "250552"
+    s7_dcd_nmc.pop("车款ID", None)
+    s7_dcd_mix = component_row("仅懂车帝", "Max 三元锂+磷酸铁锂(192线激光雷达)", 品牌="智界", 车系="智界S7", 官方指导价="22.98万", 能源类型="纯电动")
+    s7_dcd_mix["懂车帝车型ID"] = "254765"
+    s7_dcd_mix.pop("车款ID", None)
+    s7_yc_nmc = component_row("仅易车", "26款 705km 后驱Max 三元锂(192线激光雷达)", 品牌="鸿蒙智行", 车系="智界S7", model_id="183019", 官方指导价="22.98万", 能源类型="纯电")
+    s7_yc_nmc["车款ID_易车"] = "183019"
+    s7_yc_mix = component_row("仅易车", "26款 705km 后驱Max 三元锂+磷酸铁锂(192线激光雷达)", 品牌="鸿蒙智行", 车系="智界S7", model_id="186063", 官方指导价="22.98万", 能源类型="纯电")
+    s7_yc_mix["车款ID_易车"] = "186063"
+    ann_s7, _ = MODULE.annotate_safe_visible_components([s7_ah, s7_dcd_nmc, s7_dcd_mix, s7_yc_nmc, s7_yc_mix])
+    assert "跨源归并ID" not in ann_s7[0]
+    assert ann_s7[1]["跨源归并ID"] == ann_s7[3]["跨源归并ID"]
+    assert ann_s7[2]["跨源归并ID"] == ann_s7[4]["跨源归并ID"]
+    assert ann_s7[1]["跨源归并ID"] != ann_s7[2]["跨源归并ID"]
