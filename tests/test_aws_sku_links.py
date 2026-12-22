@@ -127,3 +127,29 @@ def test_rendered_sidecar_rechecks_the_same_id_not_disappearing_rows(tmp_path):
     assert priority.sku_gap_summary(after) == []
     with pytest.raises(subprocess.CalledProcessError):
         run([sku], True)  # old manifest no longer matches the sidecar
+def test_yiche_parent_brand_and_base_series_gap_resolution():
+    catalog = {
+        "source": "yiche",
+        "targets": [
+            {"target": {"serial_id": "12256", "brand": "上汽集团·新能源", "series": "MG 07", "url": "https://car.yiche.com/mg07/peizhi/"}, "trim_cost": 4},
+            {"target": {"serial_id": "12371", "brand": "吉利汽车", "series": "银河TT", "url": "https://car.yiche.com/yinhett/peizhi/"}, "trim_cost": 4},
+            {"target": {"serial_id": "11097", "brand": "比亚迪·新能源", "series": "海豹07", "url": "https://car.yiche.com/haibao07/peizhi/"}, "trim_cost": 4},
+            {"target": {"serial_id": "10403", "brand": "LUXEED智界", "series": "智界S7", "url": "https://car.yiche.com/wenjieeh3/peizhi/"}, "trim_cost": 4},
+            {"target": {"serial_id": "1752", "brand": "上汽集团", "series": "MG7", "url": "https://car.yiche.com/mingjue7xi/peizhi/"}, "trim_cost": 4},
+        ],
+    }
+    summary = priority.sku_gap_summary(report(
+        gap("名爵", "MG 07", links={"autohome": "78606"}),
+        gap("吉利银河", "银河TT", links={"autohome": "77841"}),
+        gap("比亚迪", "海豹07DM-i", links={"autohome": "73552"}, energy="插电式混合动力"),
+        gap("比亚迪", "海豹07EV", links={"autohome": "79722"}),
+        gap("智界", "智界S7", links={"autohome": "74093"}),
+    ))
+    resolved = priority.sku_gap_order(catalog, summary)
+    assert resolved == {
+        "12256": (1, 1),
+        "12371": (1, 1),
+        "11097": (2, 2),
+        "10403": (1, 1),
+    }
+    assert "1752" not in resolved

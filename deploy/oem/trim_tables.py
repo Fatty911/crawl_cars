@@ -27,6 +27,27 @@ HIMA_BRANDS = {"zhijie": "智界", "xiangjie": "享界", "shangjie": "尚界", "
 HOLD = {401, 402, 403, 451}
 DAY = 86400
 
+IM_API = "https://www.immotors.com/website/api/portal/generalParameters/v3/getGeneralParameter?key=OfficialWebsiteVehicleKv_{}ConfigTable"
+IM_URL = "https://www.immotors.com/website/vehicle_config/{}"
+IM_MODELS = {
+    "l7": "智己L7",
+    "l6": "智己L6",
+    "ls6": "智己LS6",
+    "ls7": "智己LS7",
+    "ls8": "智己LS8",
+    "ls9m1": "智己LS9",
+}
+GALAXY = "https://www.galaxy-geely.com/"
+GALAXY_HOME = "https://galaxy.geely.com/"
+GALAXY_NON_MODELS = frozenset({
+    "app", "policy", "energy", "energyservices", "powersearch",
+    "brandworldsector", "technologysector", "businessCooperation", "businessCooperationV",
+})
+BYD_MENU = "https://cms-api.byd.com/car/byd/cn/getGoodsListForTestDriver?salesNetworkId="
+BYD_COMPARE = "https://www.byd.com/cn/parameter-comparison?goodsId={}"
+ZEEKR_CONFIG = "https://www.zeekrlife.com/config"
+ZEEKR_MODEL = "https://www.zeekrlife.com/config?modelYearCode={}&modelInfoId={}"
+
 
 def compact(value):
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(value)))
@@ -63,6 +84,21 @@ def extract(label, value):
         return dict(zip(("长(mm)", "宽(mm)", "高(mm)"), match.groups())) if match else {}
     if re.fullmatch(r"前/后轮距\(mm\)", name) and re.fullmatch(r"\d{4}/\d{4}", text):
         return dict(zip(("前轮距(mm)", "后轮距(mm)"), text.split("/")))
+    if name == "车身结构":
+        body = re.match(r"^(\d)门(\d{1,2})座", text)
+        if body and 2 <= int(body[1]) <= 6 and 1 <= int(body[2]) <= 12:
+            return {"车门数(个)": body[1], "座位数(个)": body[2]}
+    if name == "轴距(mm)/虚拟轴距(mm)":
+        wb = re.match(r"^(\d{4})/", text)
+        if wb and 1200 <= int(wb[1]) <= 6000:
+            return {"轴距(mm)": wb[1]}
+    if re.fullmatch(r"最大输出总功率\(kW\)/总扭矩\(N[·.*・]?m\)", name, re.I):
+        pair = re.fullmatch(r"(\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)", text)
+        if pair and 0 < float(pair[1]) <= 2000 and 0 < float(pair[2]) <= 4000:
+            return {"电动机总功率(kW)": pair[1], "电动机总扭矩(N·m)": pair[2]}
+    if re.fullmatch(r"风阻系数(?:\(Cd\))?", name, re.I) and re.fullmatch(r"0\.\d{2,4}", text):
+        if 0.1 <= float(text) <= 0.9:
+            return {"风阻系数(Cd)": text}
     # The manufacturer page establishes provenance, not a drive cycle.
     # Keep an unlabeled number unqualified even if the next row says CLTC.
     consumption = re.fullmatch(
@@ -113,12 +149,12 @@ def extract(label, value):
             value = re.fullmatch(r"(\d+(?:\.\d+)?)(?:/\d{3,5}(?:[~-]\d{3,5})?)?", text)
             if value and 0 < float(value[1]) <= limit:
                 return {field: value[1]}
-    if name.startswith("直流快充时间"):
-        span = re.search(r"(\d{1,2})%[-~至充]+(\d{2,3})%", name)
+    if re.match(r"^(?:直流快充时间|快充(?:充电)?(?:时间|时长))", name):
+        span = re.search(r"(?:SOC)?(\d{1,2})%[-~至充]+(\d{2,3})%", name, re.I)
         if span and 0 <= int(span[1]) < int(span[2]) <= 100:
             values = {"快充电量(%)": span[1] + "-" + span[2]}
-            duration = re.fullmatch(r"(\d+(?:\.\d+)?)(?:分钟|min)?", text)
-            if duration and ("分钟" in name + text or "min" in text):
+            duration = re.fullmatch(r"(\d+(?:\.\d+)?)(?:分钟|min)?", text, re.I)
+            if duration and ("分钟" in name + text or "min" in (name + text).lower()):
                 values["快充时间[min]"] = duration[1]
             return values
     if name in {"电池温度管理系统(低温加热、APP远程预加热)", "电池温度管理系统(低温加热)"} and text == "●":
@@ -128,16 +164,17 @@ def extract(label, value):
     if name == "电芯品牌" and re.fullmatch(r"[\u4e00-\u9fffA-Za-z0-9()]{2,30}", text):
         return {"电芯品牌": text}
     for pattern, field, units, low, high in [
-        (r"长", "长(mm)", r"毫米|mm", 2000, 7000),
-        (r"宽", "宽(mm)", r"毫米|mm", 1000, 3000),
-        (r"高", "高(mm)", r"毫米|mm", 800, 4000),
+        (r"长(?:度)?(?:\(mm\))?", "长(mm)", r"毫米|mm", 2000, 7000),
+        (r"宽(?:度)?(?:\(mm\))?", "宽(mm)", r"毫米|mm", 1000, 3000),
+        (r"高(?:度)?(?:\(mm\))?", "高(mm)", r"毫米|mm", 800, 4000),
         (r"轴距(?:\(mm\))?", "轴距(mm)", r"毫米|mm", 1200, 6000),
         (r"整备质量(?:\(kg\))?", "整备质量(kg)", r"公斤|kg", 400, 6000),
         (r"满载质量(?:\(kg\))?", "满载质量(kg)", r"公斤|kg", 500, 9000),
         (r"最小转弯半径(?:\(m\))?", "最小转弯半径(m)", r"米|m", 2, 15),
         (r"(?:动力)?电池(?:总电量|电量|能量)(?:\(kWh\))?", "电池能量(kWh)", r"千瓦时|kWh", 1, 300),
         (r"最高车速(?:\(km/h\)|km/h)?", "最高车速(km/h)", r"公里/小时|km/h", 60, 500),
-        (r"(?:0[-~]100km/h加速时间|百公里加速时间)\(s\)", "百公里加速(s)", r"秒|s", 1, 60),
+        (r"(?:0[-~]100km/h加速时间|百公里加速时间|零百加速)(?:\(s\))?", "百公里加速(s)", r"秒|s", 1, 60),
+        (r"车门数(?:\(个\))?", "车门数(个)", "门|个", 2, 6),
         (r"座位数(?:\(个\))?", "座位数(个)", "座|个", 1, 12),
         (r"接近角(?:\(°\)|\(度\))?", "接近角(°)", "°|度", 1, 90),
         (r"离去角(?:\(°\)|\(度\))?", "离去角(°)", "°|度", 1, 90),
@@ -499,12 +536,15 @@ def hima_table(brand, slug, raw, *, aito=False):
         elif sheets and cells and key:
             headers, entries = sheets[-1]
             if len(cells) != len(headers):
+                if len(nodes) == 1 and "list-list-two" in (nodes[0].get("class") or []) and cells[0]:
+                    cells = cells * len(headers)
                 # Some tables span the same exterior measurements across
                 # powertrain/seat groups. Only a unanimous figure can be used.
-                if (key not in {"轴距(mm)", "长×宽×高(mm)"} or len(cells) < 2 or len(set(cells)) != 1
+                elif (key not in {"轴距(mm)", "长×宽×高(mm)"} or len(cells) < 2 or len(set(cells)) != 1
                         or not all(re.search("[五六]座$", h) for h in headers)):
                     continue
-                cells = cells[:1] * len(headers)
+                else:
+                    cells = cells[:1] * len(headers)
             if key in entries and entries[key] != cells:
                 entries[key] = None  # conflicting duplicate label
             else:
@@ -866,7 +906,440 @@ def changan_table(slug, raw):
     return catalogue_table(series, marker, CHANGAN + slug + "/" + suffix, hashlib.sha256(raw).hexdigest(), trims)
 
 
-def refresh(previous=None, fetch=download, render=None, versions=None):
+
+def _tiptap_text(node):
+    if isinstance(node, dict):
+        kind = node.get("type")
+        if kind == "text":
+            return node.get("text", "")
+        if kind == "vehicleOption":
+            opt = (node.get("attrs") or {}).get("option")
+            return {"selected": "●", "unselect": "○", "none": "-"}.get(opt, "")
+        return "".join(_tiptap_text(child) for child in node.get("content") or ())
+    return ""
+
+
+def im_table(slug, raw):
+    require(slug in IM_MODELS)
+    envelope = json.loads(raw)
+    value = ((envelope.get("data") or {}).get("blocks") or {}).get("value")
+    require(isinstance(value, str) and value)
+    doc = json.loads(value)
+    tables = [n for n in doc.get("content") or () if isinstance(n, dict) and n.get("type") == "table"]
+    require(tables)
+    rows = []
+    for tr in tables[0].get("content") or ():
+        if not isinstance(tr, dict) or tr.get("type") != "tableRow":
+            continue
+        expanded = []
+        for cell in tr.get("content") or ():
+            span = int((cell.get("attrs") or {}).get("colspan") or 1)
+            require(1 <= span <= 24)
+            expanded.extend([compact(_tiptap_text(cell))] * span)
+        if expanded:
+            rows.append(expanded)
+    price_idx = next(
+        (i for i, r in enumerate(rows)
+         if len(r) >= 2
+         and re.match(r"^(?:全国统一零售价|官方指导价|厂商指导价|建议零售价)", r[0])
+         and not any(bad in r[0] for bad in ("限时", "权益", "补贴", "优惠", "置换", "焕新"))),
+        None,
+    )
+    require(price_idx is not None and price_idx >= 1)
+    header_idx = price_idx - 1
+    names = [n for n in rows[header_idx][1:] if n]
+    width = len(names)
+    require(0 < width <= 24 and len(set(names)) == width)
+    require(len(rows[header_idx]) == width + 1 and len(rows[price_idx]) == width + 1)
+    prices = [re.sub(r"[¥,起]", "", v) for v in rows[price_idx][1:]]
+    entries = [[] for _ in range(width)]
+    for r in rows[price_idx + 1:]:
+        if len(r) != width + 1:
+            continue
+        if any(bad in r[0] for bad in ("限时", "权益", "补贴", "优惠", "置换", "焕新")):
+            continue
+        for i in range(width):
+            entries[i].append((r[0], r[i + 1]))
+    series = IM_MODELS[slug]
+    trims = []
+    for i in range(width):
+        fields = catalogue_fields(entries[i])
+        if len(fields) < 2:
+            continue
+        drive = next((plain(v) for k, v in entries[i] if plain(k) == "驱动形式" and plain(v)), "")
+        item = dict(name=names[i], price=price(prices[i]), values=fields, year="")
+        if drive:
+            item["drive"] = drive[:16]
+        trims.append(item)
+    return catalogue_table(series, series, IM_URL.format(slug), hashlib.sha256(raw).hexdigest(), trims)
+
+
+def galaxy_menu(raw):
+    text = raw.decode("utf8", "ignore")
+    found = re.findall(r'https://www\.galaxy-geely\.com/([A-Za-z0-9_-]{2,20})(?=["\'#/?]|$)', text)
+    slugs = []
+    for slug in found:
+        if slug in GALAXY_NON_MODELS or slug in slugs:
+            continue
+        slugs.append(slug)
+        if len(slugs) >= 24:
+            break
+    require(slugs)
+    return slugs
+
+
+def galaxy_table(slug, raw):
+    require(re.fullmatch(r"[A-Za-z0-9_-]{2,20}", slug) and slug not in GALAXY_NON_MODELS)
+    html = raw.decode("utf8")
+    doc = BeautifulSoup(html, "html.parser")
+    require(doc.title)
+    title = compact(doc.title.get_text())
+    clean_title = re.sub(r"-吉利银河官网$", "", title)
+    clean_title = re.sub(r"^全新", "", clean_title)
+    year_match = re.search(r"(20\d\d)款", clean_title)
+    year = year_match[1] if year_match else ""
+    series = re.sub(r"20\d\d款", "", clean_title).strip()
+    if series.startswith("吉利银河"):
+        series = series[2:]
+    series = re.sub(r"\s*(?:EM|EV|EF|PHEV|远航家)$", "", series, flags=re.I).strip()
+    require(2 <= len(series) <= 30)
+    idx = html.find("configJson")
+    require(idx != -1)
+    m = re.search(r"(?:window\.)?configJson\s*=\s*(\{.*)", html[idx:], re.S)
+    require(m is not None)
+    cfg, _ = json.JSONDecoder().raw_decode(m.group(1))
+    fixed = cfg.get("fixedHeader")
+    require(isinstance(fixed, list) and fixed)
+    name_row = next((r for r in fixed if r.get("key") == "model" or r.get("name") in {"版型名称", "车型版本", "车型", "配置名称"}), None)
+    if name_row is None or not name_row.get("data"):
+        raise ValueError("missing model header")
+    # Never accept promotional 限时先享指导价 / 限时指导价 as official MSRP.
+    price_row = next((r for r in fixed if compact(r.get("name", "")) in {"上市指导价", "官方指导价", "厂商指导价", "建议零售价"}), None)
+    require(price_row is not None)
+    names = [compact(v) for v in name_row["data"]]
+    prices = [compact(v) for v in price_row["data"]]
+    width = len(names)
+    require(0 < width == len(prices) <= 36 and len(set(names)) == width)
+    entries = [[] for _ in range(width)]
+    for section in cfg.get("configuration") or ():
+        for row in section.get("data") or ():
+            label = plain(row.get("name", ""))
+            vals = row.get("data")
+            if not label or not isinstance(vals, list) or len(vals) != width:
+                continue
+            first = str(vals[0] if vals[0] is not None else "").strip()
+            if not first:
+                continue
+            current = first
+            for i in range(width):
+                cell = str(vals[i] if vals[i] is not None else "").strip()
+                if cell:
+                    current = cell
+                entries[i].append((label, current))
+    trims = []
+    for i in range(width):
+        fields = catalogue_fields(entries[i])
+        if len(fields) < 2:
+            continue
+        p_text = re.sub(r"[¥,起]", "", prices[i])
+        trims.append(dict(name=names[i], price=price(p_text), values=fields, year=year))
+    return catalogue_table(series, title, GALAXY + slug, hashlib.sha256(raw).hexdigest(), trims)
+
+
+def byd_menu(raw):
+    payload = json.loads(raw)
+    require(payload.get("code") == 0 and isinstance(payload.get("data"), list))
+    seen = set()
+    entries = []
+    for item in payload["data"]:
+        if not isinstance(item, dict):
+            continue
+        gid = str(item.get("id") or "").strip()
+        name = str(item.get("name") or "").strip()
+        net = str(item.get("salesNetworkId") or "").strip()
+        if not re.fullmatch(r"[1-9]\d{0,9}", gid) or not name or gid in seen:
+            continue
+        if not re.search(r"[一-鿿]", name):
+            continue
+        seen.add(gid)
+        entries.append((gid, name, net))
+    priority_prefixes = ("2027款海豹", "2026款海豹", "第二代海豹", "海豹07", "海豹06", "海豹", "汉", "唐", "秦", "宋", "海狮", "海豚", "海鸥", "夏", "元")
+    def rank(entry):
+        nm = entry[1]
+        for idx, pref in enumerate(priority_prefixes):
+            if nm.startswith(pref) or pref in nm:
+                return (idx, int(entry[0]) * -1)
+        return (len(priority_prefixes), int(entry[0]) * -1)
+    entries.sort(key=rank)
+    require(entries)
+    return entries[:20]
+
+
+def _is_zeekr_host(host):
+    host = str(host or "").lower()
+    return host == "zeekrlife.com" or host.endswith(".zeekrlife.com")
+
+
+def _byd_params_matches(url, goods_id):
+    from urllib.parse import parse_qs, urlparse
+    ru = urlparse(str(url or ""))
+    return (
+        ru.scheme == "https"
+        and ru.netloc.lower() == "site-api.byd.com"
+        and ru.path.rstrip("/").endswith("/goods/goodsParams")
+        and parse_qs(ru.query).get("goodsId") == [str(goods_id)]
+    )
+
+
+def byd_render(goods_id, browser):
+    """Capture BYD parameter-comparison page's own public goodsParams response."""
+    from urllib.parse import urlparse
+    page = browser.new_page(service_workers="block")
+    captured = []
+    denied = []
+
+    def allowed(route):
+        req = route.request
+        u = urlparse(req.url)
+        host = u.netloc.lower()
+        ok_host = host in ("www.byd.com", "site-api.byd.com", "cms-api.byd.com", "cache.bydoceanauto.com")
+        if ok_host and u.scheme == "https" and req.resource_type not in ("media", "image", "font"):
+            route.continue_()
+        else:
+            route.abort()
+
+    def on_response(resp):
+        if resp.status in HOLD | {429} and resp.request.resource_type in ("xhr", "fetch", "document"):
+            denied.append(resp.status)
+        if resp.status == 200 and _byd_params_matches(resp.url, goods_id):
+            try:
+                captured.append(resp.body())
+            except Exception:
+                pass
+
+    try:
+        page.route("**/*", allowed)
+        page.on("response", on_response)
+        url = BYD_COMPARE.format(goods_id)
+        resp = page.goto(url, timeout=22000, wait_until="domcontentloaded")
+        if resp.status != 200:
+            raise ValueError("http_" + str(resp.status))
+        require(page.url == url)
+        page.wait_for_selector(".cmp__parameter-comparison-item-body-item", timeout=14000)
+        page.wait_for_timeout(400)
+        require(page.url == url)
+        if captured:
+            return captured[0]
+        raise ValueError("no_goods_params")
+    finally:
+        page.close()
+        if denied:
+            raise ValueError("http_" + str(denied[0]))
+
+
+def byd_table(goods_id, name, raw):
+    require(re.fullmatch(r"[1-9]\d{0,9}", str(goods_id)))
+    payload = json.loads(raw)
+    data = payload.get("data") or {}
+    configs = data.get("configs")
+    require(payload.get("code") in (0, 200) and isinstance(configs, list) and configs)
+    rows = []
+    for block in configs:
+        for item in block.get("value") or ():
+            label = plain(item.get("name", ""))
+            vals = item.get("value")
+            if label and isinstance(vals, list) and vals:
+                rows.append((label, vals))
+    model_row = next((vals for label, vals in rows if label in {"车型", "车型名称"}), None)
+    explicit_price_labels = {
+        "建议零售价(元)", "官方指导价(元)", "厂商指导价(元)", "指导价(元)",
+        "建议零售价", "官方指导价", "厂商指导价", "指导价",
+    }
+    fallback_price_labels = {"价格(元)", "价格"}
+    promo_words = ("限时", "补贴", "权益", "优惠", "置换", "焕新")
+    price_pair = next(
+        ((label, vals) for label, vals in rows
+         if label in explicit_price_labels and not any(w in label for w in promo_words)),
+        None,
+    )
+    if price_pair is None:
+        price_pair = next(
+            ((label, vals) for label, vals in rows
+             if label in fallback_price_labels and not any(w in label for w in promo_words)),
+            None,
+        )
+    require(model_row is not None and price_pair is not None)
+    matched_price_label, price_row = price_pair
+    names = [compact(v) for v in model_row]
+    prices = [re.sub(r"[¥,起]", "", compact(v)) for v in price_row]
+    width = len(names)
+    require(0 < width == len(prices) <= 36 and len(set(names)) == width)
+    entries = [[] for _ in range(width)]
+    skip_labels = {"车型", "车型名称", matched_price_label} | explicit_price_labels | fallback_price_labels
+    for label, vals in rows:
+        if label in skip_labels:
+            continue
+        if len(vals) != width:
+            continue
+        for i in range(width):
+            entries[i].append((label, vals[i]))
+    year_match = re.search(r"(20\d\d)款", name)
+    year = year_match[1] if year_match else ""
+    series = re.sub(r"(?:20\d\d款|第[一二三四五六七八九十]+代|全新)", "", name).strip()
+    series = re.sub(r"智驾版$", "", series).strip()
+    require(2 <= len(series) <= 30)
+    payload_title = data.get("title")
+    if isinstance(payload_title, str) and payload_title.strip():
+        require(compact(series).casefold() in compact(payload_title).casefold())
+    trims = []
+    for i in range(width):
+        fields = catalogue_fields(entries[i])
+        if len(fields) < 2:
+            continue
+        trims.append(dict(name=names[i], price=price(prices[i]), values=fields, year=year))
+    return catalogue_table(series, name, BYD_COMPARE.format(goods_id), hashlib.sha256(raw).hexdigest(), trims)
+
+
+def zeekr_discover_and_render(browser, deadline):
+    """Read Zeekr's public /config catalogue and rendered parameter tables."""
+    from urllib.parse import parse_qs, urlparse
+    page = browser.new_page(service_workers="block")
+    models = []
+    denied = []
+
+    def allowed(route):
+        req = route.request
+        u = urlparse(req.url)
+        if _is_zeekr_host(u.netloc) and u.scheme == "https" and req.resource_type not in ("media", "image", "font"):
+            route.continue_()
+        else:
+            route.abort()
+
+    def on_response(resp):
+        if resp.status in HOLD | {429} and resp.request.resource_type in ("xhr", "fetch", "document"):
+            denied.append(resp.status)
+        ru = urlparse(resp.url)
+        if (
+            resp.status == 200
+            and ru.scheme == "https"
+            and _is_zeekr_host(ru.netloc)
+            and ru.path.endswith("/queryOnlineModelYear/list")
+        ):
+            try:
+                body = resp.json()
+                if isinstance(body.get("data"), list):
+                    models.extend(body["data"])
+            except Exception:
+                pass
+
+    results = []
+    try:
+        page.route("**/*", allowed)
+        page.on("response", on_response)
+        resp = page.goto(ZEEKR_CONFIG, timeout=22000, wait_until="domcontentloaded")
+        if resp.status != 200:
+            raise ValueError("http_" + str(resp.status))
+        page.wait_for_timeout(3500)
+        if denied:
+            raise ValueError("http_" + str(denied[0]))
+        # Prioritize 007 / 007GT / 001 / 7X so key models always run within deadline.
+        def zrank(it):
+            alias = str(it.get("modelYearAliasName") or "")
+            for idx, kw in enumerate(("007", "001", "7X", "8X", "9X", "009", "X", "MIX")):
+                if kw in alias:
+                    return (idx, str(it.get("modelInfoId") or ""))
+            return (99, str(it.get("modelInfoId") or ""))
+        unique = {}
+        for it in models:
+            code = str(it.get("modelYearCode") or "").strip()
+            mid = str(it.get("modelInfoId") or "").strip()
+            if re.fullmatch(r"[A-Za-z0-9_-]{2,32}", code) and re.fullmatch(r"[1-9]\d{0,6}", mid):
+                unique.setdefault(code, it)
+        ordered = sorted(unique.values(), key=zrank)[:10]
+        for it in ordered:
+            if time.monotonic() >= deadline or denied:
+                break
+            code = str(it["modelYearCode"]).strip()
+            mid = str(it["modelInfoId"]).strip()
+            url = ZEEKR_MODEL.format(code, mid)
+            try:
+                page.goto(url, timeout=20000, wait_until="domcontentloaded")
+                cur = urlparse(page.url)
+                qs = parse_qs(cur.query)
+                if not (
+                    cur.scheme == "https"
+                    and cur.netloc.lower() == "www.zeekrlife.com"
+                    and cur.path.rstrip("/") == "/config"
+                    and qs.get("modelYearCode") == [code]
+                    and qs.get("modelInfoId") == [mid]
+                ):
+                    continue
+                page.wait_for_selector(".parameterList-item", timeout=12000)
+                page.wait_for_timeout(300)
+                extracted = page.evaluate("""() => {
+                  const trims = [...document.querySelectorAll('.model .model-item')].map(el => ({
+                    title: el.querySelector('.title')?.innerText?.trim() || '',
+                    price: el.querySelector('.price')?.innerText?.trim() || ''
+                  }));
+                  const rows = [...document.querySelectorAll('.parameterList-item')].map(el => {
+                    const nameEl = el.querySelector('.name');
+                    const name = nameEl ? nameEl.innerText.trim() : '';
+                    const rawChildren = [...el.children].slice(1);
+                    let vals = rawChildren.map(c => c.innerText.trim());
+                    if (rawChildren.length === 1 && rawChildren[0].children.length > 0) {
+                      vals = [...rawChildren[0].children].map(c => c.innerText.trim());
+                    }
+                    return { name, vals };
+                  });
+                  return { trims, rows };
+                }""")
+                results.append((code, mid, str(it.get("modelYearAliasName") or ""), str(it.get("modelYearName") or ""), json.dumps(extracted, ensure_ascii=False).encode()))
+            except Exception:
+                continue
+    finally:
+        page.close()
+    if denied:
+        raise ValueError("http_" + str(denied[0]))
+    if not results:
+        raise ValueError("no_zeekr_models")
+    return results
+
+
+def zeekr_table(code, mid, alias, year_name, raw):
+    require(re.fullmatch(r"[A-Za-z0-9_-]{2,32}", str(code)) and re.fullmatch(r"[1-9]\d{0,6}", str(mid)))
+    data = json.loads(raw)
+    trims_meta = data.get("trims") or []
+    rows = data.get("rows") or []
+    names = [compact(t["title"]) for t in trims_meta if t.get("title")]
+    prices = [re.sub(r"[¥,起]", "", compact(t["price"])) for t in trims_meta if t.get("title")]
+    width = len(names)
+    require(0 < width == len(prices) <= 24 and len(set(names)) == width)
+    entries = [[] for _ in range(width)]
+    for row in rows:
+        label = plain(row.get("name", ""))
+        vals = row.get("vals") or []
+        if not label or not vals:
+            continue
+        if len(vals) == 1 and str(vals[0]).strip():
+            vals = vals * width
+        if len(vals) != width:
+            continue
+        for i in range(width):
+            entries[i].append((label, vals[i]))
+    year_match = re.search(r"(20\d\d)", str(year_name or "") + str(alias or ""))
+    year = year_match[1] if year_match else ""
+    series = re.sub(r"(?:20\d\d(?:焕新)?款|焕新)", "", compact(alias)).strip()
+    require(series.startswith("极氪") and len(series) <= 30)
+    trims = []
+    for i in range(width):
+        fields = catalogue_fields(entries[i])
+        if len(fields) < 2:
+            continue
+        trims.append(dict(name=names[i], price=price(prices[i]), values=fields, year=year))
+    return catalogue_table(series, compact(alias), ZEEKR_MODEL.format(code, mid), hashlib.sha256(raw).hexdigest(), trims)
+
+
+def refresh(previous=None, fetch=download, render=None, versions=None, byd_render=None, zeekr_render=None):
     now = int(time.time())
     previous = previous or {}
     pending = {}
@@ -982,6 +1455,41 @@ def refresh(previous=None, fetch=download, render=None, versions=None):
             break
         add("changan:" + slug, lambda: changan_table(slug, fetch(CHANGAN + slug + "/" + suffix)))
 
+    deadline = time.monotonic() + 25
+    for slug in IM_MODELS:
+        if time.monotonic() >= deadline or "im" in paused:
+            pending.setdefault("im:" + slug, "budget")
+            continue
+        add("im:" + slug, lambda: im_table(slug, fetch(IM_API.format(slug))))
+
+    deadline = time.monotonic() + 30
+    gal_slugs = collect("galaxy:menu", lambda: galaxy_menu(fetch(GALAXY_HOME)))
+    for slug in gal_slugs or []:
+        key = "galaxy:" + slug
+        if time.monotonic() >= deadline or "galaxy" in paused:
+            pending.setdefault(key, "budget")
+            continue
+        add(key, lambda: galaxy_table(slug, fetch(GALAXY + slug)))
+
+    if byd_render:
+        deadline = time.monotonic() + 45
+        b_menu = collect("byd:menu", lambda: byd_menu(fetch(BYD_MENU)))
+        for gid, gname, _net in b_menu or []:
+            key = "byd:" + gid
+            if time.monotonic() >= deadline or "byd" in paused:
+                pending.setdefault(key, "budget")
+                continue
+            body = collect(key, lambda: byd_render(gid))
+            if body:
+                add(key, lambda: byd_table(gid, gname, body))
+
+    if zeekr_render:
+        deadline = time.monotonic() + 40
+        z_items = collect("zeekr:menu", lambda: zeekr_render(deadline))
+        for code, mid, alias, year_name, raw_bytes in z_items or []:
+            key = "zeekr:" + code
+            add(key, lambda: zeekr_table(code, mid, alias, year_name, raw_bytes))
+
     # When discovery times out there is no per-model request to record a
     # failure. Keep only the affected catalogue's prior entries. A successful
     # menu omission, incompatible schema or access refusal is not an outage.
@@ -989,6 +1497,7 @@ def refresh(previous=None, fetch=download, render=None, versions=None):
         "mg": ("mg:menu",), "xp": ("xp:menu",),
         "aito": ("aito:menu", "aito:models"), "kia": ("kia:menu", "kia:specs"),
         "chery": ("chery:menu",), "mazda": ("mazda:compare", "mazda:models"),
+        "galaxy": ("galaxy:menu",), "byd": ("byd:menu",), "zeekr": ("zeekr:menu",),
     }
     outages = {"ReadTimeout", "ConnectTimeout", "ConnectionError", "TimeoutError",
                "Timeout", "http_429", "http_500", "http_502", "http_503", "http_504"}
@@ -1030,7 +1539,13 @@ def main():
     with sync_playwright() as driver:
         browser = driver.chromium.launch(channel="chrome", headless=True)
         try:
-            feed = refresh(prev, render=lambda code: deepal_render(code, browser), versions=kia_versions)
+            feed = refresh(
+                prev,
+                render=lambda code: deepal_render(code, browser),
+                versions=kia_versions,
+                byd_render=lambda gid: byd_render(gid, browser),
+                zeekr_render=lambda dl: zeekr_discover_and_render(browser, dl),
+            )
         finally:
             browser.close()
     print("Manufacturer tables", [(d["id"], len(d["trims"])) for d in feed["documents"]], feed["pending"])

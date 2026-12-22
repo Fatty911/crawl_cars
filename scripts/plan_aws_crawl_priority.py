@@ -44,6 +44,7 @@ BRAND_PEER_ALIASES = {
     "观致汽车": "观致", "知豆汽车": "知豆", "陆风汽车": "陆风", "爱驰汽车": "爱驰",
     "恒驰汽车": "恒驰", "恒天汽车": "恒天", "比速汽车": "比速", "领途汽车": "领途",
     "九龙汽车": "九龙", "宝腾汽车": "宝腾", "巴菲特汽车": "巴菲特", "钧天机械": "钧天汽车", "mg": "名爵",
+    "luxeed智界": "智界",
 }
 
 
@@ -155,8 +156,12 @@ def sku_series_key(brand, series):
     """Catalog lookup only. Never use these aliases to merge trims."""
     brand = canonical_brand(brand)
     name = "".join(series.casefold().split())
-    if name == "智界s7" and brand == "鸿蒙智行":
+    if brand == "鸿蒙智行" and name.startswith("智界"):
         brand = "智界"
+    elif brand == "上汽集团" and name.startswith("mg"):
+        brand = "名爵"
+    elif brand == "吉利汽车" and name.startswith("银河"):
+        brand = "吉利银河"
     if name in ("深蓝l06", "深蓝l07") and brand == "深蓝":
         brand = "深蓝汽车"
     if name == "海豹07dm" and brand == "比亚迪":
@@ -202,6 +207,13 @@ def sku_gap_summary(report):
     return [[*key, *values] for key, values in sorted(groups.items())]
 
 
+def _base_series_name(name):
+    for suffix in ("dm-i", "dmi", "dm", "ev", "phev"):
+        if name.endswith(suffix) and len(name) > len(suffix):
+            return name[:-len(suffix)]
+    return name
+
+
 def sku_gap_order(catalog, summary):
     """Resolve only unique matches in the approved source-local catalog."""
     source = catalog["source"]
@@ -212,9 +224,16 @@ def sku_gap_order(catalog, summary):
         index[key] = None if key in index else target_identity(source, target)
     result = {}
     for provider, brand, name, selected, total in summary:
+        if source != provider:
+            continue
         sid = index.get((brand, name))
-        if source == provider and sid:
-            result[sid] = (selected, total)
+        if sid is None and (brand, name) not in index and provider == "yiche":
+            base = _base_series_name(name)
+            if base != name:
+                sid = index.get((brand, base))
+        if sid:
+            prev_sel, prev_tot = result.get(sid, (0, 0))
+            result[sid] = (prev_sel + selected, prev_tot + total)
     return result
 
 
