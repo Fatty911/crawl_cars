@@ -8354,3 +8354,155 @@ test("Lynk and Exeed aliases require both native IDs on the mixed row", () => {
     }
   }
 });
+test("audit reconciliation resolves warranty typo, key synonyms, seat phrasing, tire sets, suspension spelling, drag rounding, and unknown-source dissent while preserving genuine conflicts and unlabeled range pairs", () => {
+  const {hooks:h} = catalogueApp();
+
+  // 1. Warranty typo 以官方为主 == 以官方为准
+  h.initializeRows([
+    {...row("仅懂车帝", 2026, "质保同款"), 首任车主电池组质保: "首任车主终身质保（责任免除条款以官方为主）"},
+    {...row("仅易车", 2026, "质保同款"), 首任车主电池组质保: "不限年限/不限里程（责任免除条款以官方为准）"},
+  ]);
+  assert.ok(!h.flagged(h.fieldNotes(h.state.rows[0]).get("首任车主电池组质保")));
+
+  // 2. 蓝牙/数字钥匙: 智能遥控钥匙 normalizes to 遥控钥匙 (while genuine ● vs ○ stays flagged)
+  h.initializeRows([
+    {...row("仅懂车帝", 2026, "钥匙同款"), "蓝牙/数字钥匙": "智能遥控钥匙|手机蓝牙钥匙"},
+    {...row("仅易车", 2026, "钥匙同款"), "蓝牙/数字钥匙": "遥控钥匙|蓝牙钥匙"},
+  ]);
+  assert.ok(!h.flagged(h.fieldNotes(h.state.rows[0]).get("蓝牙/数字钥匙")));
+  assert.equal(h.state.rows[0]["蓝牙/数字钥匙"], "遥控钥匙|蓝牙钥匙");
+
+  // 3. 前排座椅功能: phrasing synonym resolves, scope gap stays flagged
+  h.initializeRows([
+    {...row("仅懂车帝", 2026, "座椅同义"), 前排座椅功能: "通风(主驾驶)"},
+    {...row("仅汽车之家", 2026, "座椅同义"), 前排座椅功能: "通风(仅驾驶位)"},
+    {...row("仅懂车帝", 2026, "座椅范围"), 前排座椅功能: "通风"},
+    {...row("仅汽车之家", 2026, "座椅范围"), 前排座椅功能: "通风(仅驾驶位)"},
+  ]);
+  assert.ok(!h.flagged(h.fieldNotes(h.state.rows.find(r => r.车型名称.includes("座椅同义"))).get("前排座椅功能")));
+  assert.equal(h.fieldNotes(h.state.rows.find(r => r.车型名称.includes("座椅范围"))).get("前排座椅功能").status, "差异待核");
+
+  // 4. 胎压监测系统: bare ● + slash-joined compound matches, genuine 报警 vs 显示 stays flagged
+  h.initializeRows([
+    {...row("仅易车", 2026, "胎压一致"), 胎压监测系统: "●|胎压报警|胎压显示"},
+    {...row("仅汽车之家", 2026, "胎压一致"), 胎压监测系统: "胎压报警 / 胎压显示"},
+    {...row("仅懂车帝", 2026, "胎压冲突"), 胎压监测系统: "胎压报警"},
+    {...row("仅汽车之家", 2026, "胎压冲突"), 胎压监测系统: "胎压显示"},
+  ]);
+  const tireNote = h.fieldNotes(h.state.rows.find(r => r.车型名称.includes("胎压一致"))).get("胎压监测系统"); assert.ok(!h.flagged(tireNote), JSON.stringify(tireNote));
+  assert.equal(h.fieldNotes(h.state.rows.find(r => r.车型名称.includes("胎压冲突"))).get("胎压监测系统").status, "差异待核");
+
+  // 5. 前/后悬挂形式: spelling variants resolve, geometry differences stay flagged
+  h.initializeRows([
+    {...row("仅汽车之家", 2026, "悬架拼写"), 前悬挂形式: "双横臂螺旋弹簧独立悬架", 后悬挂形式: "多连杆非独立悬架"},
+    {...row("仅易车", 2026, "悬架拼写"), 前悬挂形式: "双横臂式独立悬架", 后悬挂形式: "多连杆式非独立悬架"},
+    {...row("仅汽车之家", 2026, "悬架差异"), 后悬挂形式: "双叉臂式独立悬架"},
+    {...row("仅易车", 2026, "悬架差异"), 后悬挂形式: "多连杆式独立悬架"},
+  ]);
+  const susSame = h.state.rows.find(r => r.车型名称.includes("悬架拼写"));
+  assert.ok(!h.flagged(h.fieldNotes(susSame).get("前悬挂形式")));
+  assert.ok(!h.flagged(h.fieldNotes(susSame).get("后悬挂形式")));
+  assert.equal(h.fieldNotes(h.state.rows.find(r => r.车型名称.includes("悬架差异"))).get("后悬挂形式").status, "差异待核");
+
+  // 6. 风阻系数(Cd): exact rounding precision resolves, real diffs stay flagged
+  h.initializeRows([
+    {...row("仅懂车帝", 2026, "风阻舍入"), "风阻系数(Cd)": "0.1925"},
+    {...row("仅易车", 2026, "风阻舍入"), "风阻系数(Cd)": "0.193"},
+    {...row("仅汽车之家", 2026, "风阻真冲突"), "风阻系数(Cd)": "0.32"},
+    {...row("仅易车", 2026, "风阻真冲突"), "风阻系数(Cd)": "0.326"},
+    {...row("仅汽车之家", 2026, "风阻同位冲突"), "风阻系数(Cd)": "0.288"},
+    {...row("仅易车", 2026, "风阻同位冲突"), "风阻系数(Cd)": "0.278"},
+  ]);
+  const dragSame = h.state.rows.find(r => r.车型名称.includes("风阻舍入"));
+  assert.equal(dragSame["风阻系数(Cd)"], "0.1925");
+  assert.equal(h.fieldNotes(dragSame).get("风阻系数(Cd)").status, "精度已核对");
+  assert.equal(h.fieldNotes(h.state.rows.find(r => r.车型名称.includes("风阻真冲突"))).get("风阻系数(Cd)").status, "冲突");
+  assert.equal(h.fieldNotes(h.state.rows.find(r => r.车型名称.includes("风阻同位冲突"))).get("风阻系数(Cd)").status, "冲突");
+
+  // 7. 纯电续航(km): unlabeled PHEV/EREV 2-value pairs MUST stay flagged until verified cycle evidence restores them
+  h.initializeRows([
+    {...row("仅汽车之家", 2026, "插混双工况"), 能源类型: "插电式混合动力", "纯电续航(km)": "201|133"},
+  ]);
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get("纯电续航(km)")));
+
+  // 8. Unanimous >=2 direct providers supersede dissenting 来源未细分 legacy fact
+  h.initializeRows([
+    {...row("汽车之家+懂车帝", 2026, "旧值覆盖"), "整备质量(kg)": "2615"},
+    {...row("仅懂车帝", 2026, "旧值覆盖"), "整备质量(kg)": "2680"},
+    {...row("仅汽车之家", 2026, "旧值覆盖"), "整备质量(kg)": "2680"},
+    {...row("汽车之家+懂车帝", 2026, "直源真冲突"), "整备质量(kg)": "2165"},
+    {...row("仅懂车帝", 2026, "直源真冲突"), "整备质量(kg)": "2165"},
+    {...row("仅汽车之家", 2026, "直源真冲突"), "整备质量(kg)": "2090"},
+  ]);
+  const legacyFixed = h.state.rows.find(r => r.车型名称.includes("旧值覆盖"));
+  assert.equal(legacyFixed["整备质量(kg)"], "2680");
+  assert.equal(h.fieldNotes(legacyFixed).get("整备质量(kg)").status, "多源一致（忽略未细分旧值）");
+  assert.ok(h.fieldNotes(legacyFixed).get("整备质量(kg)").facts.some(f => f.source === "来源未细分"));
+  assert.equal(h.fieldNotes(h.state.rows.find(r => r.车型名称.includes("直源真冲突"))).get("整备质量(kg)").status, "差异待核");
+});
+test("OEM trim verification resolves MG 07 doors/height, BYD Seal 06 EV disputed length, and Zeekr 007 height while rejecting tampered URLs", () => {
+  const {hooks:h} = catalogueApp();
+  const now = Math.floor(Date.now() / 1000);
+  const sha = "d".repeat(64);
+  h.state.trimFeeds = [{
+    version: 1,
+    documents: [
+      {
+        id: "mg:mg07", checked: now, sha256: sha, series: "MG 07", title: "MG 07", year: "2026",
+        url: "https://www.saicmg.com/configure.html?vehicle=mg07",
+        trims: [{ name: "纯电 610 旗舰版", price: "13.69", values: { "车门数(个)": "5", "高(mm)": "1485", "长(mm)": "4886", "轴距(mm)": "2825" } }],
+      },
+      {
+        id: "byd:10056", checked: now, sha256: sha, series: "海豹06EV", title: "2027款海豹06EV", year: "",
+        url: "https://www.byd.com/cn/parameter-comparison?goodsId=10056",
+        trims: [{ name: "630旗舰型", price: "15.59", year: "2027", values: { "长(mm)": "4870", "宽(mm)": "1890", "高(mm)": "1495", "轴距(mm)": "2820", "整备质量(kg)": "1795", "前悬挂形式": "双球头麦弗逊独立悬架" } }],
+      },
+      {
+        id: "zeekr:GMY_007__03", checked: now, sha256: sha, series: "极氪007", title: "焕新极氪007", year: "",
+        url: "https://www.zeekrlife.com/config?modelYearCode=GMY_007__03&modelInfoId=5",
+        trims: [{ name: "75度后驱 Max版", price: "20.39", year: "2026", values: { "长(mm)": "4858", "宽(mm)": "1900", "高(mm)": "1450", "轴距(mm)": "2928" } }],
+      },
+      {
+        id: "byd:10099", checked: now, sha256: sha, series: "海豹06EV", title: "2027款海豹06EV", year: "",
+        url: "https://evil.invalid/cn/parameter-comparison?goodsId=10099",
+        trims: [{ name: "630旗舰型", price: "15.59", year: "2027", values: { "长(mm)": "9999" } }],
+      },
+    ],
+  }];
+  h.initializeRows([
+    { ...row("懂车帝+汽车之家", 2026, "MG 07 2026款 纯电 610 旗舰版"), 品牌: "名爵", 车系: "MG 07", 能源类型: "纯电动", 官方指导价: "13.69万", "车门数(个)": "懂车帝:4|汽车之家:5", "高(mm)": "懂车帝:1478|汽车之家:1485", "长(mm)": "4886", "轴距(mm)": "2825" },
+    { ...row("懂车帝+汽车之家", 2027, "海豹06 2027款 EV 630KM旗舰型"), 品牌: "比亚迪", 车系: "海豹06EV", 官方指导价: "15.59万", 能源类型: "纯电动", "长(mm)": "懂车帝:4720|汽车之家:4870", "宽(mm)": "懂车帝:1880|汽车之家:1890", "轴距(mm)": "2820", "整备质量(kg)": "懂车帝:1800|汽车之家:1795", "前悬挂形式": "易车:麦弗逊式独立悬架|汽车之家:双球节麦弗逊式独立悬架" },
+    { ...row("汽车之家+易车", 2026, "2026款 715km 后驱Max版"), 品牌: "极氪", 车系: "极氪007", 官方指导价: "20.39万", 能源类型: "纯电动", "长(mm)": "4858", "宽(mm)": "1900", "高(mm)": "汽车之家:1450|易车:1460", "轴距(mm)": "2928" },
+  ]);
+  const mg = h.state.rows.find(r => r["车系"] === "MG 07");
+  assert.ok(mg);
+  assert.equal(mg["车门数(个)"], "5");
+  assert.equal(mg["高(mm)"], "1485");
+  assert.ok(!h.flagged(h.fieldNotes(mg).get("车门数(个)")));
+  assert.ok(!h.flagged(h.fieldNotes(mg).get("高(mm)")));
+
+  const seal = h.state.rows.find(r => r["车系"] === "海豹06EV");
+  assert.equal(seal["长(mm)"], "4870");
+  assert.equal(seal["宽(mm)"], "1890");
+  assert.equal(seal["整备质量(kg)"], "1795");
+  assert.ok(!h.flagged(h.fieldNotes(seal).get("长(mm)")));
+  assert.ok(!h.flagged(h.fieldNotes(seal).get("前悬挂形式")));
+
+  const zk = h.state.rows.find(r => r["车系"] === "极氪007");
+  assert.equal(zk["高(mm)"], "1450");
+  assert.ok(!h.flagged(h.fieldNotes(zk).get("高(mm)")));
+
+  h.state.trimFeeds = [{
+    version: 1,
+    documents: [{
+      id: "byd:10099", checked: now, sha256: sha, series: "海豹06EV", title: "2027款海豹06EV", year: "",
+      url: "https://evil.invalid/cn/parameter-comparison?goodsId=10099",
+      trims: [{ name: "630旗舰型", price: "15.59", year: "2027", values: { "长(mm)": "4870", "宽(mm)": "1890", "轴距(mm)": "2820", "整备质量(kg)": "1795" } }],
+    }],
+  }];
+  h.initializeRows([
+    { ...row("懂车帝+汽车之家", 2027, "海豹06 2027款 EV 630KM旗舰型"), 品牌: "比亚迪", 车系: "海豹06EV", 官方指导价: "15.59万", 能源类型: "纯电动", "长(mm)": "懂车帝:4720|汽车之家:4870", "宽(mm)": "懂车帝:1880|汽车之家:1890", "轴距(mm)": "2820", "整备质量(kg)": "懂车帝:1800|汽车之家:1795" },
+  ]);
+  assert.ok(!h.fieldNotes(h.state.rows[0]).get("长(mm)")?.official);
+  assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get("长(mm)")));
+});
