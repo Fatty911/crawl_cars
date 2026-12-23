@@ -1246,3 +1246,33 @@ def test_pass5_coalesces_renamed_same_explicit_id_twins_in_bsyp_bucket():
     assert len({r.get("跨源归并ID") for r in annotated}) == 1
     assert annotated[0].get("跨源归并ID")
     assert "bsyp_same_explicit_id" in str(annotated[0].get(MODULE.VISIBLE_COMPONENT_EVIDENCE, ""))
+
+def test_canonical_brand_series_unifies_hima_kgm_and_juntian():
+    assert MODULE.canonical_brand_series({"品牌": "鸿蒙智行", "车系": "问界M7"}) == (
+        "问界",
+        "m7",
+    )
+    assert MODULE.canonical_brand_series({"品牌": "AITO 问界", "车系": "问界M7"}) == (
+        "问界",
+        "m7",
+    )
+    assert MODULE.canonical_brand_series({"品牌": "鸿蒙智行", "车系": "享界S9"}) == (
+        "享界",
+        "s9",
+    )
+    assert MODULE.canonical_brand_series({"品牌": "鸿蒙智行", "车系": "尊界S800"}) == (
+        "尊界",
+        "s800",
+    )
+    assert MODULE.canonical_brand_series({"品牌": "鸿蒙智行", "车系": "尚界H5"}) == (
+        "尚界",
+        "h5",
+    )
+    assert MODULE.canonical_brand_series({"品牌": "KGM", "车系": "雷斯特"}) == (
+        "双龙",
+        "雷斯特",
+    )
+    assert MODULE.canonical_brand_series({"品牌": "钧天汽车", "车系": "钧天勇猛者"}) == (
+        "钧天",
+        "勇猛者",
+    )

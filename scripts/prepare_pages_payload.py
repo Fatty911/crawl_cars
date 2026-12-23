@@ -96,6 +96,8 @@ _VISIBLE_BRAND_NORMALIZE = {
     **BRAND_NORMALIZE,
     "mg": "名爵",
     "luxeed智界": "智界",
+    "kgm": "双龙",
+    "钧天汽车": "钧天",
 }
 _BSYP_PRICE_PATTERN = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(?:万(?:元)?)?\s*$")
 _MODEL_TEXT_PUNCTUATION = re.compile(r"[·・,，.。/／\\()（）\-_+]")
@@ -478,8 +480,17 @@ def _canonical_brand_and_series(row: dict[str, Any]) -> tuple[str, str]:
     brand = normalize_match_text(row.get("品牌"))
     brand = _VISIBLE_BRAND_NORMALIZE.get(brand, brand)
     series = normalize_match_text(row.get("车系"))
-    if brand == "鸿蒙智行" and series.startswith("智界"):
-        brand = "智界"
+    if brand == "鸿蒙智行":
+        for hima_brand, canonical_hima in (
+            ("问界", "问界"),
+            ("智界", "智界"),
+            ("享界", "享界"),
+            ("尊界", "尊界"),
+            ("尚界", "尚界"),
+        ):
+            if series.startswith(hima_brand):
+                brand = canonical_hima
+                break
     elif brand == "上汽集团" and series.startswith("mg"):
         brand = "名爵"
     elif brand == "吉利汽车" and series.startswith("银河"):
