@@ -495,6 +495,10 @@ def _canonical_brand_and_series(row: dict[str, Any]) -> tuple[str, str]:
         brand = "名爵"
     elif brand == "吉利汽车" and series.startswith("银河"):
         brand = "吉利银河"
+    elif brand == "道朗格" and "太浩" in series:
+        brand = "雪佛兰"
+    elif brand == "捷途" and series == "捷途旅行者cdm":
+        brand = "捷途山海"
     if brand and series.startswith(brand):
         series = series[len(brand):]
     for suffix in _SERIES_POWERTRAIN_SUFFIXES:

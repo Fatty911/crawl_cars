@@ -468,6 +468,7 @@ const CarsCore = (() => {
     centerHero: document.getElementById("centerHero"),
     centerBrandFilter: document.getElementById("centerBrandFilter"),
     centerSeriesFilter: document.getElementById("centerSeriesFilter"),
+    coreConditionList: document.getElementById("coreConditionList"),
     centerConditionList: document.getElementById("centerConditionList"),
     selectedTags: document.getElementById("selectedTags"),
     applyFilterRefresh: document.getElementById("applyFilterRefresh"),
@@ -2024,7 +2025,8 @@ const CarsCore = (() => {
     if (column === "可变悬架功能") { return v.replace(/^(?:悬架)?(软硬|高低)(?:调节)?$/, "$1调节"); }
     if (column === "辅助驾驶级别") { return v.replace(/^(L\d)级$/, "$1"); }
     if (column === "辅助驾驶系统") {
-      return v.replace(/\.\s+/g, ".").replace(/^华为乾[崑坤]智驾\s*ADS$/i,"HUAWEI ADS")
+      return v.replace(/\.\s+/g, ".").replace(/([\u4e00-\u9fff])-(?=[\u4e00-\u9fff])/g, "$1")
+        .replace(/^华为乾[崑坤]智驾\s*ADS$/i,"HUAWEI ADS")
         .replace(/^HUAWEI\s*ADS$/i,"HUAWEI ADS");
     }
     if (/^(?:辅助驾驶芯片|车载智能芯片)$/.test(column)) {
@@ -2093,6 +2095,14 @@ const CarsCore = (() => {
     }
     if (column === "电池类型" && keys.includes("锂离子电池")) {
       return keys.find(k => /^(磷酸铁锂|三元锂|磷酸锰铁锂)电池$/.test(k)) || "";
+    }
+    if (column === "方向盘调节") {
+      var bare = keys.find(k => /^(?:上下(?:\+前后)?|前后(?:\+上下)?)(?:调节)?$/.test(k));
+      if (bare) {
+        var dir = bare.replace(/调节$/, "");
+        var full = keys.find(k => k !== bare && (k === "手动" + dir + "调节" || k === "电动" + dir + "调节"));
+        if (full) { return full; }
+      }
     }
     return "";
   }
@@ -6064,12 +6074,14 @@ const CarsCore = (() => {
   function normBrand(b, series) {
     var text = String(b || "").trim();
     var mapped = BRAND_NORM[text] || text;
+    var s = String(series || "").trim();
     if (mapped === "鸿蒙智行") {
-      var s = String(series || "").trim();
       for (var i = 0; i < HIMA_SERIES_BRANDS.length; i += 1) {
         if (s.indexOf(HIMA_SERIES_BRANDS[i][0]) === 0) { return HIMA_SERIES_BRANDS[i][1]; }
       }
     }
+    if (mapped === "道朗格" && /太浩/.test(s)) { return "雪佛兰"; }
+    if (mapped === "捷途" && /^捷途旅行者C-DM$/i.test(s.replace(/\s+/g, ""))) { return "捷途山海"; }
     return mapped;
   }
   function reviewedSeriesName(brand, series, energy) {
@@ -9717,16 +9729,19 @@ const CarsCore = (() => {
     if (column==="车载智能系统") {
       if (/^(?:harmonyos|harmonyspace)$/i.test(key)) { return "HarmonySpace"; }
       if (row["品牌"]==="蔚来" && /^(?:skyos[·・]?天枢|nt\.?cedar(?:s雪松)?)$/i.test(key)) { return "SkyOS·天枢"; }
-      if (row["品牌"]==="长安启源" && /^(?:天域os|天枢智能座舱|sdaos)$/i.test(key)) { return "天枢智能座舱"; }
+      if (row["品牌"]==="长安启源" && /^(?:天域os|天枢智能座舱|天枢os|启源os|sdaos)$/i.test(key)) { return "天枢智能座舱"; }
       if (/^(?:华为|huawei)hicar(?:车载系统)?$/.test(key)) { return "HUAWEI HiCar"; }
       if (/^[a-zα][a-zα0-9-]*os车载智能系统$/.test(key)) { return value.replace(/车载智能系统$/,"").trim(); }
-      if (["奇瑞","奇瑞风云","星途"].includes(row["品牌"]) && /^(?:lion|雄狮智云|雄狮系统|雄狮智云系统)$/.test(key)) {
+      if (["奇瑞","奇瑞风云","星途"].includes(row["品牌"]) && /^(?:lion|雄狮智云|雄狮智联|雄狮系统|雄狮智云系统)$/.test(key)) {
         return "Lion 雄狮智云";
       }
       if (row["品牌"]==="马自达" && /^(?:mazdaconnect(?:马自达悦联系统)?|马自达悦联系统)$/.test(key)) { return "MAZDA CONNECT"; }
       if (row["品牌"]==="星途" && /^(?:exeed|星途)os$/.test(key)) { return "EXEED OS"; }
       if (row["品牌"]==="东风风神" && /^windlink(?:os)?$/.test(key)) { return "WindLink OS"; }
       if (row["品牌"]==="莲花跑车" && /^(?:lotus)?hyperos$/.test(key)) { return "Lotus Hyper OS"; }
+      if (["北京越野","北京汽车"].includes(row["品牌"]) && /^(?:北京|beijing)os$/.test(key)) { return "北京OS"; }
+      if (row["品牌"]==="智己汽车" && /^im(?:ai)?os$/.test(key)) { return "IM AIOS"; }
+      if (row["品牌"]==="创维汽车" && /^(?:小维)?aios$/.test(key)) { return "小维AIOS"; }
     }
     if (column==="辅助驾驶系统") {
       if (row["品牌"]==="乐道" && /^(osd|onvosmartdriving)$/.test(key)) { return "ONVO Smart Driving"; }
@@ -9734,6 +9749,8 @@ const CarsCore = (() => {
       if (/^deepaladpro(?:深蓝驾驶辅助)?$/.test(key)) { return "DEEPAL AD PRO"; }
       if (/^行云智能(?:辅助驾驶|驾驶辅助)$/.test(key)) { return "行云智能驾驶辅助"; }
       if (row["品牌"]==="长安启源" && /^(?:天枢智能驾驶辅助|天枢领航pro)$/i.test(key)) { return "天枢领航Pro"; }
+      if (row["品牌"]==="马自达" && /^i-?active?sense$/.test(key)) { return "i-ACTIVSENSE"; }
+      if (row["品牌"]==="启辰" && /^(?:启辰)?v-?pilot$/.test(key)) { return "启辰V-Pilot"; }
     }
     if (column==="车载智能芯片" && /^mtk?\d{4}[a-z]?$/.test(key)) { return key.toUpperCase().replace(/^MTK?/, "MT"); }
     if (column==="车载智能芯片" && row["品牌"]==="比亚迪" && /^(?:比亚迪)?d100$/i.test(key)) { return "比亚迪D100"; }
@@ -9798,8 +9815,8 @@ const CarsCore = (() => {
     }
     if (column==="车载智能系统" || column==="辅助驾驶系统") {
       for (var value of names.values()) {
-        var version=/^(.+?)\s+\d+\.\d+(?:\.\d+)?$/i.exec(value);
-        if (version && /[a-z]/i.test(version[1]) && names.has(cleanText(version[1]))) { return value; }
+        var version=/^(.+?)\s*\d+\.\d+(?:\.\d+)?(?:\s*(?:Max|Pro|Ultra|Plus))?$/i.exec(value);
+        if (version && cleanText(version[1]).length >= 2 && names.has(cleanText(version[1]))) { return value; }
       }
     }
     return "";
@@ -9874,7 +9891,7 @@ const CarsCore = (() => {
   }
 
   var OFFICIAL_BACKFILL_COLUMNS = new Set(["最小转弯半径(m)", "风阻系数(Cd)"]);
-  var DECIMAL_PRECISION_COLUMNS = new Set(["电池能量(kWh)", "风阻系数(Cd)", "最小转弯半径(m)", "百公里加速(s)", "百公里耗电量(kWh/100km)", "油箱容积(L)"]);
+  var DECIMAL_PRECISION_COLUMNS = new Set(["电池能量(kWh)", "风阻系数(Cd)", "最小转弯半径(m)", "百公里加速(s)", "百公里耗电量(kWh/100km)", "油箱容积(L)", "最大功率(kW)", "电动机总功率(kW)", "前电动机最大功率(kW)", "后电动机最大功率(kW)"]);
 
   function decimalHalfUpEqual(finest, coarser) {
     var fParts = finest.split("."), cParts = coarser.split(".");
@@ -10011,6 +10028,71 @@ const CarsCore = (() => {
     return true;
   }
 
+  function isValidEngineModelCode(text) {
+    var compact = String(text || "").replace(/\s+/g, "");
+    if (!/^[A-Z0-9][A-Z0-9\- ]{2,24}$/i.test(text)) { return false; }
+    if (/^\d+(?:\.\d+)?[TL]?$/i.test(compact)) { return false; }
+    return /[A-Z]/i.test(compact) || compact.length >= 6;
+  }
+
+  function reconcileEngineModel(row, column, note) {
+    if (column !== "发动机型号" || !flagged(note)) { return false; }
+    var facts = note.facts || [];
+    if (facts.length < 2) { return false; }
+    var codes = [];
+    for (var i = 0; i < facts.length; i += 1) {
+      var t = String(facts[i].text || "").normalize("NFKC").trim();
+      if (!t || /^(?:0+(?:\.0+)?T?|T|-|—|待查|未知)$/i.test(t) || /^\d\.\d[TL]\s+\d+\s*马力/i.test(t)) { continue; }
+      if (!isValidEngineModelCode(t)) { return false; }
+      codes.push(t);
+    }
+    if (!codes.length) { return false; }
+    var uniq = Array.from(new Set(codes));
+    var chosen = "";
+    if (uniq.length === 1) {
+      chosen = uniq[0];
+    } else if (uniq.length === 2) {
+      var sorted = uniq.slice().sort(function (a, b) { return b.length - a.length; });
+      var full = sorted[0], shortCode = sorted[1];
+      var fm = /^(?:EA\d{3}-?|ECOBOOST)([A-Z0-9]{3,})$/i.exec(full.replace(/\s+/g, ""));
+      if (fm && fm[1].toUpperCase() === shortCode.replace(/\s+/g, "").toUpperCase()) {
+        chosen = full;
+      }
+    }
+    if (!chosen || !isValidEngineModelCode(chosen)) { return false; }
+    note.resolution = {kind: "engine-model", previous: row[column], value: chosen, priorStatus: note.status};
+    note.status = "发动机型号已核对";
+    delete note.presentation;
+    row[column] = chosen;
+    return true;
+  }
+
+  function reconcileCameraPixels(row, column, note) {
+    if (!/^(?:前方感知|环视|环境感知)摄像头像素$/.test(column) || !flagged(note)) { return false; }
+    var facts = note.facts || [];
+    if (facts.length < 2) { return false; }
+    var pixels = new Set(), counts = new Set();
+    for (var i = 0; i < facts.length; i += 1) {
+      var text = String(facts[i].text || "").normalize("NFKC").trim();
+      var header = String(facts[i].raw || "").split(" · ")[0].normalize("NFKC");
+      if (/^(?:●|支持|标配|标准配置)$/.test(text)) { continue; }
+      var m = /^(\d+(?:\.\d+)?)\s*(万(?:像素)?)?(?:\s*[x×*]\s*(\d+))?$/i.exec(text);
+      if (!m) { return false; }
+      if (!m[2] && !/摄像头像素(?:\[万\]|\(万\))$/.test(header)) { return false; }
+      pixels.add(canonicalDecimal(m[1]));
+      if (m[3]) { counts.add(Number(m[3])); }
+    }
+    if (pixels.size !== 1 || counts.size > 1) { return false; }
+    var px = Array.from(pixels)[0];
+    var cnt = counts.size === 1 ? Array.from(counts)[0] : 0;
+    var value = cnt ? px + "万×" + cnt : px + "万";
+    note.resolution = {kind: "camera-pixel", previous: row[column], value: value, priorStatus: note.status};
+    note.status = "像素与数量已核对";
+    delete note.presentation;
+    row[column] = value;
+    return true;
+  }
+
   function reconcileDifferences(row) {
     var records=row[MANUFACTURER_REPORTS];
     row[AUDIT].notes.forEach(function(note,column) {
@@ -10038,6 +10120,8 @@ const CarsCore = (() => {
       if (flagged(note)) { reconcileKwPsRounding(row,column,note); }
       if (flagged(note)) { reconcileResolution(row,column,note); }
       if (flagged(note)) { reconcileEngineShorthand(row,column,note); }
+      if (flagged(note)) { reconcileEngineModel(row,column,note); }
+      if (flagged(note)) { reconcileCameraPixels(row,column,note); }
       if (flagged(note) && column === "备胎") {
         var spareFacts = (note.facts || []).map(function (f) { return String(f.text || "").trim(); });
         if (spareFacts.length >= 2 && spareFacts.every(function (v) { return /^(?:无备胎|仅?补胎工具)$/.test(v); }) &&
@@ -11318,6 +11402,40 @@ const CarsCore = (() => {
     return typeof window.matchMedia === "function" && window.matchMedia("(max-width: 720px)").matches;
   }
 
+  var CORE_CONDITION_ORDER = [
+    "remote_start",
+    "bluetooth_key",
+    "auto_headlight",
+    "tire_pressure_display",
+    "bev_heat_pump",
+    "rain_sensor_wiper"
+  ];
+  var CORE_CONDITION_IDS = new Set(CORE_CONDITION_ORDER);
+
+  function isCoreConditionId(id) {
+    return CORE_CONDITION_IDS.has(String(id || ""));
+  }
+
+  function getCommonFilterTaxonomy(conditions) {
+    var list = Array.isArray(conditions) ? conditions : (state.config.conditions || []);
+    if (els.coreConditionList) {
+      list = list.filter(function (item) { return !isCoreConditionId(item.id); });
+    }
+    return getFilterTaxonomy().map(function (category) {
+      var sections = (category.sections || []).map(function (section) {
+        var filteredIds = (section.conditionIds || []).filter(function (id) {
+          return list.some(function (condition) { return condition.id === id; });
+        });
+        return Object.assign({}, section, { conditionIds: filteredIds });
+      }).filter(function (section) {
+        return section.conditionIds.length > 0;
+      });
+      return Object.assign({}, category, { sections: sections });
+    }).filter(function (category) {
+      return category.sections.length > 0;
+    });
+  }
+
   function selectedCountForCategory(category) {
     var count = 0;
     (category.sections || []).forEach(function (section) {
@@ -11330,7 +11448,7 @@ const CarsCore = (() => {
 
   function renderMobileCategoryBadges() {
     if (!els.centerConditionList.querySelectorAll) { return; }
-    var categories = getFilterTaxonomy();
+    var categories = getCommonFilterTaxonomy();
     els.centerConditionList.querySelectorAll(".major-category-button").forEach(function (button) {
       var category = categories.find(function (item) { return item.id === button.dataset.categoryId; });
       var badge = button.querySelectorAll ? button.querySelectorAll(".major-category-badge")[0] : null;
@@ -11455,23 +11573,24 @@ const CarsCore = (() => {
       els.centerSeriesFilter.value = state.series;
     }
     els.centerConditionList.textContent = "";
-    var conditions = state.config.conditions || [];
-    var taxonomy = getFilterTaxonomy().filter(function (category) {
-      return (category.sections || []).some(function (section) {
-        return sectionHasResolvableCondition(section, conditions);
+    var allConditions = state.config.conditions || [];
+    var conditions = allConditions;
+    if (els.coreConditionList) {
+      els.coreConditionList.textContent = "";
+      CORE_CONDITION_ORDER.forEach(function (coreId) {
+        var coreCond = allConditions.find(function (item) { return item.id === coreId; });
+        if (coreCond) { els.coreConditionList.appendChild(buildCenterConditionItem(coreCond)); }
       });
-    }).map(function (category) {
-      return Object.assign({}, category, {sections: (category.sections || []).filter(function (section) {
-        return sectionHasResolvableCondition(section, conditions);
-      })});
-    });
+      conditions = allConditions.filter(function (item) { return !isCoreConditionId(item.id); });
+    }
+    var taxonomy = getCommonFilterTaxonomy(conditions);
     if (mobileFilterLayoutMatches() && taxonomy.length) {
       renderMobileFilterCenter(conditions, taxonomy);
       return;
     }
     if (taxonomy.length) {
       taxonomy.forEach(function (category) {
-        var sections = (category.sections || []).filter(function (section) { return sectionHasResolvableCondition(section, conditions); });
+        var sections = category.sections || [];
         if (!sections.length) { return; }
         var major = document.createElement("section");
         major.className = "condition-major-group";
@@ -12659,6 +12778,69 @@ const CarsCore = (() => {
     renderEverything();
   }
 
+  function preserveCoreFeatureState() {
+    var preserved = {};
+    Object.keys(state.featureFilters || {}).forEach(function (id) {
+      if (isCoreConditionId(id)) { preserved[id] = state.featureFilters[id]; }
+    });
+    return preserved;
+  }
+
+  function preserveCoreRangeState() {
+    var preserved = {};
+    Object.keys(state.rangeFilters || {}).forEach(function (id) {
+      if (isCoreConditionId(id)) { preserved[id] = state.rangeFilters[id]; }
+    });
+    return preserved;
+  }
+
+  function clearCommonFilters() {
+    state.columnFilters = {};
+    state.rangeFilters = preserveCoreRangeState();
+    state.savedRangeFilters = {};
+    state.featureFilters = preserveCoreFeatureState();
+    state.search = "";
+    state.brand = "";
+    state.series = "";
+    state.cardLimit = 24;
+    state.page = 1;
+    if (els.globalSearch) { els.globalSearch.value = ""; }
+    if (els.brandFilter) { els.brandFilter.value = ""; }
+    if (els.seriesFilter) { els.seriesFilter.value = ""; }
+    if (els.centerBrandFilter) { els.centerBrandFilter.value = ""; }
+    if (els.centerSeriesFilter) { els.centerSeriesFilter.value = ""; }
+    renderEverything();
+  }
+
+  function restoreCommonDefaults() {
+    var coreFeatures = preserveCoreFeatureState();
+    var coreRanges = preserveCoreRangeState();
+    var defaultRanges = cloneDefaultRangeFilters();
+    var defaultFeatures = cloneDefaultFeatureFilters();
+    Object.keys(defaultRanges).forEach(function (id) {
+      if (isCoreConditionId(id)) { delete defaultRanges[id]; }
+    });
+    Object.keys(defaultFeatures).forEach(function (id) {
+      if (isCoreConditionId(id)) { delete defaultFeatures[id]; }
+    });
+    state.columnFilters = {};
+    state.rangeFilters = Object.assign(defaultRanges, coreRanges);
+    state.savedRangeFilters = {};
+    state.featureFilters = Object.assign(defaultFeatures, coreFeatures);
+    state.search = "";
+    state.brand = "";
+    state.series = "";
+    state.sortField = DEFAULT_SORT_FIELD;
+    state.sortDir = "asc";
+    state.sortLevels = [];
+    state.cardSort = null;
+    state.cardLimit = 24;
+    state.page = 1;
+    state.saleScope = "onSale";
+    if (els.globalSearch) { els.globalSearch.value = ""; }
+    renderEverything();
+  }
+
   function bindEvents() {
 
     els.centerMode.addEventListener("click", function () { state.mode = "center"; renderEverything(); });
@@ -12700,17 +12882,19 @@ const CarsCore = (() => {
     function findConditionControls(conditionId) {
       var target = String(conditionId || "");
       var out = { checkbox: null, minInput: null, maxInput: null, choiceCheckboxes: [] };
-      (function walk(node) {
-        if (!node) { return; }
-        if (node.dataset && node.dataset.conditionId === target) {
-          if (node.type === "checkbox") {
-            if (node.dataset.conditionChoice != null) { out.choiceCheckboxes.push(node); }
-            else { out.checkbox = node; }
-          } else if (node.dataset.side === "min") { out.minInput = node; }
-          else if (node.dataset.side === "max") { out.maxInput = node; }
-        }
-        Array.from(node.children || []).forEach(walk);
-      }(els.centerConditionList));
+      [els.coreConditionList, els.centerConditionList].forEach(function (root) {
+        (function walk(node) {
+          if (!node) { return; }
+          if (node.dataset && node.dataset.conditionId === target) {
+            if (node.type === "checkbox") {
+              if (node.dataset.conditionChoice != null) { out.choiceCheckboxes.push(node); }
+              else { out.checkbox = node; }
+            } else if (node.dataset.side === "min") { out.minInput = node; }
+            else if (node.dataset.side === "max") { out.maxInput = node; }
+          }
+          Array.from(node.children || []).forEach(walk);
+        }(root));
+      });
       return out;
     }
 
@@ -12775,10 +12959,10 @@ const CarsCore = (() => {
     }
 
     if (els.applyFilterRefresh) { els.applyFilterRefresh.addEventListener("click", syncFiltersFromDomAndRefresh); }
-    if (els.clearCoreFilters) { els.clearCoreFilters.addEventListener("click", clearAllFilters); }
-    if (els.restoreCoreDefaults) { els.restoreCoreDefaults.addEventListener("click", restoreDefaultFilters); }
+    if (els.clearCoreFilters) { els.clearCoreFilters.addEventListener("click", clearCommonFilters); }
+    if (els.restoreCoreDefaults) { els.restoreCoreDefaults.addEventListener("click", restoreCommonDefaults); }
 
-    els.centerConditionList.addEventListener("change", function (event) {
+    function handleConditionChange(event) {
       if (event.target && event.target.dataset && event.target.dataset.side) {
         applyRangeInputChange(event.target.dataset.conditionId, event.target, true);
         return;
@@ -12801,15 +12985,21 @@ const CarsCore = (() => {
         if (!event.target.checked) { delete state.featureFilters[condition.id]; }
       }
       state.page = 1; state.cardLimit = 24; renderConditions(); renderMobileCategoryBadges(); renderResultsOnly(true);
-    });
-    els.centerConditionList.addEventListener("input", function (event) {
+    }
+    function handleConditionInput(event) {
       if (!event.target.dataset.side) { return; }
       applyRangeInputChange(event.target.dataset.conditionId, event.target, false);
-    });
-    els.centerConditionList.addEventListener("keydown", function (event) {
+    }
+    function handleConditionKeydown(event) {
       if (event.key === "Enter" && event.target && event.target.dataset && event.target.dataset.side) {
         applyRangeInputChange(event.target.dataset.conditionId, event.target, true);
       }
+    }
+    [els.coreConditionList, els.centerConditionList].forEach(function (container) {
+      if (!container) { return; }
+      container.addEventListener("change", handleConditionChange);
+      container.addEventListener("input", handleConditionInput);
+      container.addEventListener("keydown", handleConditionKeydown);
     });
     els.cardList.addEventListener("click", function (event) {
       var toggle = event.target.closest(".series-card-toggle");

@@ -66,13 +66,20 @@
         <div id="factStats" title="按车款属性统计；来源链接数量不代表每项一致。展开车型查看依据。"></div>
         <section class="center-region" id="filterCenter" aria-label="车型筛选中心">
           <div class="center-filters">
-            <section>
+            <section id="coreConditionSection">
               <div class="center-section-header">
                 <h3>核心条件</h3>
                 <small>含 ● 标配和 ○ 选配</small>
+              </div>
+              <div class="center-condition-list" id="coreConditionList"></div>
+            </section>
+            <section id="commonConditionSection">
+              <div class="center-section-header">
+                <h3>常见条件</h3>
+                <small>含 ● 标配和 ○ 选配</small>
                 <div class="center-section-actions">
-                  <button class="text-button" id="clearCoreFilters" type="button" title="一键清空全部核心筛选条件与字段筛选">清空筛选条件</button>
-                  <button class="text-button" id="restoreCoreDefaults" type="button" title="恢复系统默认筛选条件">恢复默认筛选条件</button>
+                  <button class="text-button" id="clearCoreFilters" type="button" title="一键清空常见条件与字段筛选（不影响核心条件）">清空筛选条件</button>
+                  <button class="text-button" id="restoreCoreDefaults" type="button" title="恢复常见条件默认筛选（不影响核心条件）">恢复默认筛选条件</button>
                 </div>
               </div>
               <div class="center-condition-list" id="centerConditionList"></div>
