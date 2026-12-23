@@ -769,11 +769,36 @@ def _named_variant_evidence(row: dict[str, Any]) -> dict[str, set[str]]:
     return {"battery": battery, "range": driving_range, "range_class": range_class}
 
 
+def _is_non_plugin_energy_row(row: dict[str, Any]) -> bool:
+    """Return True only when explicit text marks a non-plugin powertrain."""
+    text = " ".join(
+        str(row.get(field, "") or "")
+        for field in ("能源类型", "燃料形式", "燃料类型", "燃油类型", "车系", "车型名称")
+    ).lower()
+    compact = normalize_match_text(text)
+    if (
+        any(tok in compact for tok in ("纯电", "插电", "插混", "增程", "phev", "reev", "dmi", "dmp"))
+        or re.search(r"(?:^|[^a-z])ev(?:$|[^a-z])", text)
+    ):
+        return False
+    return (
+        any(tok in compact for tok in ("汽油", "柴油", "油电混合", "油混", "轻混", "48v", "氢燃料", "天然气", "cng", "甲醇"))
+        or bool(re.search(r"(?:^|[^a-z])hev(?:$|[^a-z])", text))
+    )
+
+
 def _field_measure_values(row: dict[str, Any], fields: tuple[str, ...]) -> set[str]:
     values = set()
+    ignore_zero = (
+        fields == _BATTERY_FIELDS
+        or (fields == _RANGE_FIELDS and not _is_non_plugin_energy_row(row))
+    )
     for field in fields:
         for number in re.findall(r"\d+(?:\.\d+)?", str(row.get(field, "") or "")):
-            values.add(f"{float(number):g}")
+            numeric = float(number)
+            if ignore_zero and numeric <= 0:
+                continue
+            values.add(f"{numeric:g}")
     return values
 
 
@@ -1971,6 +1996,35 @@ def _clean_exact_id_value(value: Any) -> str:
     return "" if text.lower() in _SENTINEL_ID_VALUES else text
 
 
+def _explicit_provider_ids(rows: list[dict[str, Any]]) -> dict[str, set[str]]:
+    """Collect ONLY platform-qualified exact provider IDs (never generic 车款ID fallback)."""
+    collected: dict[str, set[str]] = {}
+    for row in rows:
+        ah_vals = {
+            _clean_exact_id_value(row.get(field))
+            for field in ("车款ID_汽车之家", "汽车之家车款ID")
+        } - {""}
+        if ah_vals:
+            collected.setdefault("汽车之家", set()).update(ah_vals)
+        dcd_vals = {
+            _clean_exact_id_value(row.get(field))
+            for field in ("车款ID_懂车帝", "懂车帝车型ID")
+        } - {""}
+        if dcd_vals:
+            collected.setdefault("懂车帝", set()).update(dcd_vals)
+        yc_vals = {
+            _clean_exact_id_value(row.get(field))
+            for field in ("车款ID_易车", "易车车型ID")
+        } - {""}
+        yc_link = _clean_exact_id_value(row.get("易车车型链接"))
+        if yc_link:
+            match = _YICHE_LINK_ID_PATTERN.match(yc_link)
+            yc_vals.add(match.group(1) if match else yc_link)
+        if yc_vals:
+            collected.setdefault("易车", set()).update(yc_vals)
+    return collected
+
+
 def _unit_exact_provider_ids(rows: list[dict[str, Any]]) -> tuple[dict[str, set[str]], bool]:
     """Collect per-provider exact IDs matching frontend skuSourceLinks semantics."""
     collected: dict[str, set[str]] = {}
@@ -2048,9 +2102,11 @@ def _annotate_complementary_bsyp_components(
         unit_rows = [annotated[i] for i in unit["indexes"]]
         exact_ids, id_conflict = _unit_exact_provider_ids(unit_rows)
         unit["exact_ids"] = exact_ids
+        unit["explicit_ids"] = _explicit_provider_ids(unit_rows)
         unit["id_conflict"] = id_conflict
         unit["model_ids"] = {mid for r in unit_rows for mid in _model_ids(r)}
         unit["raw_car_ids"] = {rid for r in unit_rows for rid in _raw_car_id(r)}
+        unit["member_uidxs"] = {uidx}
         sy_key = canonical_series_year_key(unit["row"])
         if unit["vid"] or len(unit["sources"]) > 1:
             if sy_key:
@@ -2081,7 +2137,7 @@ def _annotate_complementary_bsyp_components(
         return adds_overlap_id
 
     def _has_unit_external_id_competition(comp_uidxs: list[int]) -> bool:
-        comp_set = set(comp_uidxs)
+        comp_set = {m for u in comp_uidxs for m in units[u]["member_uidxs"]}
         sy_key = canonical_series_year_key(units[comp_uidxs[0]]["row"])
         for m_uidx in series_multi_units.get(sy_key, ()):
             if m_uidx in comp_set:
@@ -2114,9 +2170,107 @@ def _annotate_complementary_bsyp_components(
         return max(best_score, 0.0), best_reasons
 
     accepted: list[tuple[list[int], dict[tuple[int, int], tuple[float, list[str]]]]] = []
+    coalesced_edges: dict[int, list[tuple[int, int, float, list[str]]]] = {}
     for _bkey, bucket_uidxs in sorted(buckets.items()):
         if len(bucket_uidxs) < 2:
             continue
+        # Coalesce renamed twin units inside the same BSYP bucket when they
+        # share an explicit platform-qualified ID without conflicts or rivals.
+        parent = {u: u for u in bucket_uidxs}
+
+        def _uf_find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        raw_coalesce_pairs: list[tuple[int, int, list[str]]] = []
+        for pos, u_idx in enumerate(bucket_uidxs):
+            for v_idx in bucket_uidxs[pos + 1:]:
+                u_unit, v_unit = units[u_idx], units[v_idx]
+                if u_unit["id_conflict"] or v_unit["id_conflict"]:
+                    continue
+                shared_providers = u_unit["exact_ids"].keys() & v_unit["exact_ids"].keys()
+                if not shared_providers:
+                    continue
+                if any(u_unit["exact_ids"][p] != v_unit["exact_ids"][p] for p in shared_providers):
+                    continue
+                explicit_shared = sorted(
+                    p for p in shared_providers
+                    if (
+                        u_unit["exact_ids"][p] in u_unit["explicit_ids"].get(p, set())
+                        or v_unit["exact_ids"][p] in v_unit["explicit_ids"].get(p, set())
+                    )
+                )
+                if not explicit_shared:
+                    continue
+                if _raw_component_conflict_reason(u_unit["node_idxs"] + v_unit["node_idxs"], nodes, annotated):
+                    continue
+                ru, rv = _uf_find(u_idx), _uf_find(v_idx)
+                if ru != rv:
+                    parent[max(ru, rv)] = min(ru, rv)
+                    raw_coalesce_pairs.append((u_idx, v_idx, explicit_shared))
+        if raw_coalesce_pairs:
+            groups: dict[int, list[int]] = {}
+            for u_idx in bucket_uidxs:
+                groups.setdefault(_uf_find(u_idx), []).append(u_idx)
+            new_bucket: list[int] = []
+            for root_u in sorted(groups):
+                members = sorted(groups[root_u])
+                if len(members) == 1:
+                    new_bucket.append(members[0])
+                    continue
+                # Verify transitive union has no cross-member ID clashes or conflicts.
+                seen_group_ids: dict[str, str] = {}
+                group_clash = False
+                for m_idx in members:
+                    for p, val in units[m_idx]["exact_ids"].items():
+                        if p in seen_group_ids and seen_group_ids[p] != val:
+                            group_clash = True
+                            break
+                        seen_group_ids[p] = val
+                    if group_clash:
+                        break
+                if (
+                    group_clash
+                    or _raw_component_conflict_reason(
+                        [n for m_idx in members for n in units[m_idx]["node_idxs"]],
+                        nodes,
+                        annotated,
+                    )
+                    or _has_unit_external_id_competition(members)
+                ):
+                    new_bucket.extend(members)
+                    continue
+                base_u = units[members[0]]
+                c_list = coalesced_edges.setdefault(members[0], [])
+                for u_idx, v_idx, provs in raw_coalesce_pairs:
+                    if _uf_find(u_idx) == root_u:
+                        c_list.append((
+                            units[u_idx]["node_idxs"][0],
+                            units[v_idx]["node_idxs"][0],
+                            1.0,
+                            [f"bsyp_same_explicit_id:{','.join(provs)}"],
+                        ))
+                for m_idx in members[1:]:
+                    other = units[m_idx]
+                    base_u["node_idxs"].extend(other["node_idxs"])
+                    base_u["indexes"].extend(other["indexes"])
+                    base_u["sources"] |= other["sources"]
+                    base_u["exact_ids"].update(other["exact_ids"])
+                    for p, vals in other["explicit_ids"].items():
+                        base_u["explicit_ids"].setdefault(p, set()).update(vals)
+                    base_u["model_ids"] |= other["model_ids"]
+                    base_u["raw_car_ids"] |= other["raw_car_ids"]
+                    base_u["member_uidxs"] |= other["member_uidxs"]
+                    base_u["vid"] = base_u["vid"] or other["vid"]
+                new_bucket.append(members[0])
+            bucket_uidxs = new_bucket
+            if len(bucket_uidxs) < 2:
+                for u_idx in bucket_uidxs:
+                    if u_idx in coalesced_edges and (len(units[u_idx]["sources"]) >= 2 or len(units[u_idx]["indexes"]) >= 2):
+                        accepted.append(([u_idx], {}))
+                continue
         edge_info: dict[tuple[int, int], tuple[float, list[str]]] = {}
         neighbors: dict[int, list[tuple[int, float]]] = {}
         for pos, u_idx in enumerate(bucket_uidxs):
@@ -2157,6 +2311,9 @@ def _annotate_complementary_bsyp_components(
                 neighbors.setdefault(u_idx, []).append((v_idx, sc))
                 neighbors.setdefault(v_idx, []).append((u_idx, sc))
         if not edge_info:
+            for u_idx in bucket_uidxs:
+                if u_idx in coalesced_edges and (len(units[u_idx]["sources"]) >= 2 or len(units[u_idx]["indexes"]) >= 2):
+                    accepted.append(([u_idx], {}))
             continue
 
         if len(bucket_uidxs) == 2 and (bucket_uidxs[0], bucket_uidxs[1]) in edge_info:
@@ -2217,6 +2374,10 @@ def _annotate_complementary_bsyp_components(
                         sc, rs = edge_info[pair]
                         comp_edges[pair] = (sc, [*rs, "complementary_bsyp_mutual"])
             accepted.append((comp, comp_edges))
+        accepted_units = {u_idx for comp, _ in accepted for u_idx in comp}
+        for u_idx in bucket_uidxs:
+            if u_idx not in accepted_units and u_idx in coalesced_edges and (len(units[u_idx]["sources"]) >= 2 or len(units[u_idx]["indexes"]) >= 2):
+                accepted.append(([u_idx], {}))
 
     assigned_rows: set[int] = set()
     component_source_counts: list[int] = []
@@ -2236,6 +2397,10 @@ def _annotate_complementary_bsyp_components(
                     pair_info[0],
                     pair_info[1],
                 ))
+        for u_idx in comp:
+            for n_a, n_b, sc, rs in coalesced_edges.get(u_idx, ()):
+                if n_a in node_pos and n_b in node_pos:
+                    comp_edges.append((node_pos[n_a], node_pos[n_b], sc, rs))
         fingerprint = [
             {
                 "sources": sorted(
