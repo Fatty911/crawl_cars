@@ -8506,3 +8506,178 @@ test("OEM trim verification resolves MG 07 doors/height, BYD Seal 06 EV disputed
   assert.ok(!h.fieldNotes(h.state.rows[0]).get("长(mm)")?.official);
   assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get("长(mm)")));
 });
+
+test("official backfill populates only missing turning radius and drag coefficient from verified OEM trims", () => {
+  const {hooks:h} = catalogueApp();
+  const now = Math.floor(Date.now() / 1000);
+  const sha = "e".repeat(64);
+  h.state.trimFeeds = [{
+    version: 1,
+    documents: [
+      {
+        id: "kia:ev5", checked: now, sha256: sha, series: "起亚EV5", title: "2024款EV5", year: "",
+        url: "https://www.kia.cn/vehicles/ev5/specs/101/",
+        trims: [{ year: "2024", modelId: "101", price: "18.48", name: "720 Land", values: { "最小转弯半径(m)": "5.87", "长(mm)": "4615", "宽(mm)": "1875", "轴距(mm)": "2750", "整备质量(kg)": "2040" } }],
+      },
+      {
+        id: "im:l7", checked: now, sha256: sha, series: "智己L7", title: "智己L7", year: "",
+        url: "https://www.immotors.com/website/vehicle_config/l7",
+        trims: [{ year: "", modelId: "", price: "29.99", name: "L7 MAX 超长续航版", values: { "风阻系数(Cd)": "0.21", "长(mm)": "5108", "宽(mm)": "1960", "轴距(mm)": "3100" } }],
+      },
+    ],
+  }];
+  h.initializeRows([
+    { ...row("懂车帝+汽车之家", 2024, "起亚EV5 2024款 720 Land"), 品牌: "起亚", 车系: "起亚EV5", 能源类型: "纯电动", 官方指导价: "18.48万", "长(mm)": "4615", "宽(mm)": "1875", "轴距(mm)": "2750" },
+    { ...row("懂车帝+汽车之家", 2024, "2024款 708km 后驱Max 超长续航版"), 品牌: "智己汽车", 车系: "智己L7", 能源类型: "纯电动", 官方指导价: "29.99万", "长(mm)": "5108", "宽(mm)": "1960", "轴距(mm)": "3100" },
+  ]);
+  const ev5 = h.state.rows.find(r => r["车系"] === "起亚EV5");
+  assert.equal(ev5["最小转弯半径(m)"], "5.87");
+  assert.equal(h.fieldNotes(ev5).get("最小转弯半径(m)").resolution.kind, "official-backfill");
+  assert.equal(ev5["整备质量(kg)"], undefined);
+
+  const l7 = h.state.rows.find(r => r["车系"] === "智己L7");
+  assert.equal(l7["风阻系数(Cd)"], "0.21");
+  assert.equal(h.fieldNotes(l7).get("风阻系数(Cd)").resolution.kind, "official-backfill");
+});
+
+test("reconciliation resolves rounding, kW-Ps, resolution, engine shorthand, and semantic synonyms without erasing real conflicts", () => {
+  const {hooks:h} = catalogueApp();
+  h.initializeRows([
+    {
+      ...row("懂车帝+汽车之家+易车", 2026, "全能样本"),
+      品牌: "长安启源", 车系: "长安启源A06", 能源类型: "纯电动", 官方指导价: "15万",
+      "电池能量(kWh)": "汽车之家:64.315|易车:64.32",
+      "最大功率(kW)": "160",
+      "最大马力(Ps)": "汽车之家:218|易车:217",
+      "中控屏幕分辨率": "汽车之家:2560x1440|易车:2.5K(2560×1440)",
+      "发动机": "汽车之家:1.5T 156马力 L4|易车:增程器 156马力",
+      "方向盘材质": "汽车之家:皮质|易车:仿皮",
+      "备胎": "汽车之家:补胎工具|易车:无备胎",
+      "辅助驾驶芯片": "懂车帝:高通SA8650P|汽车之家:高通骁龙8650P",
+      "车载智能系统": "懂车帝:天域OS|汽车之家:天枢智能座舱|易车:SDA OS",
+      "辅助驾驶系统": "懂车帝:天枢智能驾驶辅助|汽车之家:天枢领航Pro|易车:天枢领航Pro",
+      "激光雷达型号": "汽车之家:RS-LiDAR M1|易车:RS-LiDAR-M1",
+      "电芯品牌": "懂车帝:弗迪|汽车之家:比亚迪",
+      "天窗类型": "汽车之家:不可开启全景天窗|易车:全景天幕",
+      "厂商": "懂车帝:东风乘用车|汽车之家:奕派科技",
+    },
+    {
+      ...row("懂车帝+汽车之家+易车", 2026, "真冲突样本"),
+      品牌: "测试品牌", 车系: "测试车系", 能源类型: "纯电动", 官方指导价: "20万",
+      "电池能量(kWh)": "汽车之家:101.7|易车:105.7",
+      "最大功率(kW)": "160",
+      "最大马力(Ps)": "汽车之家:220|易车:227",
+      "中控屏幕分辨率": "汽车之家:2.5K|易车:3K(2880×1800)",
+      "方向盘材质": "汽车之家:塑料|易车:真皮",
+      "备胎": "汽车之家:无|易车:●",
+      "天窗类型": "汽车之家:不可开启全景天窗|易车:可开启全景天窗",
+    },
+    {
+      ...row("仅易车", 2026, "快充半开区间样本"),
+      品牌: "别克", 车系: "别克至境L7", 能源类型: "纯电动", 官方指导价: "20万",
+      "快充电量(%)": "10-80",
+      "快充时间[h]": "0.19",
+    },
+    {
+      ...row("仅汽车之家", 2026, "快充半开区间样本"),
+      品牌: "别克", 车系: "别克至境L7", 能源类型: "纯电动", 官方指导价: "20万",
+      "快充电量(%)": "10-80",
+      "快充时间[min]": "12",
+    },
+    {
+      ...row("仅易车", 2026, "快充真冲突样本"),
+      品牌: "别克", 车系: "别克至境L7", 能源类型: "纯电动", 官方指导价: "20万",
+      "快充电量(%)": "10-80",
+      "快充时间[h]": "0.2",
+      "快充时间[min]": "12",
+    },
+    {
+      ...row("仅汽车之家", 2026, "快充真冲突样本"),
+      品牌: "别克", 车系: "别克至境L7", 能源类型: "纯电动", 官方指导价: "20万",
+      "快充电量(%)": "10-80",
+      "快充时间[h]": "0.25",
+      "快充时间[min]": "15",
+    },
+  ]);
+
+  const ok = h.state.rows.find(r => r["车型名称"].includes("全能样本"));
+  for (const col of ["电池能量(kWh)", "最大马力(Ps)", "中控屏幕分辨率", "发动机", "方向盘材质", "备胎", "辅助驾驶芯片", "车载智能系统", "辅助驾驶系统", "激光雷达型号", "电芯品牌", "天窗类型", "厂商"]) {
+    assert.ok(!h.flagged(h.fieldNotes(ok).get(col)), `${col} should be resolved`);
+  }
+  assert.equal(ok["电池能量(kWh)"], "64.315");
+  assert.equal(ok["方向盘材质"], "仿皮");
+  assert.equal(ok["备胎"], "补胎工具");
+  assert.equal(ok["发动机"], "1.5T 156马力 L4");
+  assert.equal(ok["中控屏幕分辨率"], "2.5K(2560x1440)");
+
+  const bad = h.state.rows.find(r => r["车型名称"].includes("真冲突样本"));
+  for (const col of ["电池能量(kWh)", "最大马力(Ps)", "中控屏幕分辨率", "方向盘材质", "备胎", "天窗类型"]) {
+    assert.ok(h.flagged(h.fieldNotes(bad).get(col)), `${col} real conflict must stay flagged`);
+  }
+
+  const chOk = h.state.rows.find(r => r["车型名称"].includes("快充半开区间样本"));
+  assert.ok(!h.flagged(h.fieldNotes(chOk).get("快充时间[h]")));
+  assert.ok(!h.flagged(h.fieldNotes(chOk).get("快充时间[min]")));
+
+  const chBad = h.state.rows.find(r => r["车型名称"].includes("快充真冲突样本"));
+  assert.ok(h.flagged(h.fieldNotes(chBad).get("快充时间[h]")));
+  assert.ok(h.flagged(h.fieldNotes(chBad).get("快充时间[min]")));
+});
+
+test("Part B refinements resolve corroborated wide entry, NIO/BYD OS, parent-subsidiary cells, and integer Ps rounding", () => {
+  const {hooks:h} = catalogueApp();
+  h.initializeRows([
+    {
+      ...row("仅汽车之家", 2026, "极氪007无钥匙"),
+      品牌: "极氪", 车系: "极氪007", 能源类型: "纯电动", 官方指导价: "20.39万",
+      "无钥匙进入功能": "前排|全车",
+      "无钥匙进入": "●",
+    },
+    {
+      ...row("仅易车", 2026, "极氪007无钥匙"),
+      品牌: "极氪", 车系: "极氪007", 能源类型: "纯电", 官方指导价: "20.39万",
+      "无钥匙进入功能": "全车",
+      "无钥匙进入": "●",
+    },
+    {
+      ...row("懂车帝+汽车之家+易车", 2026, "蔚来ET5样本"),
+      品牌: "蔚来", 车系: "蔚来ET5", 能源类型: "纯电动", 官方指导价: "29.8万",
+      "车载智能系统": "懂车帝:SkyOS·天枢|易车:NT.Cedar S 雪松",
+      "电芯品牌": "懂车帝:上汽时代|汽车之家:宁德时代",
+    },
+    {
+      ...row("汽车之家+易车", 2026, "方程S样本"),
+      品牌: "方程豹", 车系: "方程S", 能源类型: "纯电动", 官方指导价: "18.99万",
+      "车载智能系统": "汽车之家:DiLink|易车:DiLink 150",
+    },
+    {
+      ...row("懂车帝+汽车之家+易车", 2025, "小鹏P7马力样本"),
+      品牌: "小鹏汽车", 车系: "小鹏P7", 能源类型: "纯电动", 官方指导价: "25万",
+      "电动机总功率(kW)": "437",
+      "电动机总马力(Ps)": "懂车帝:593|汽车之家:594",
+    },
+    {
+      ...row("汽车之家+易车", 2026, "发动机舍入样本"),
+      品牌: "测试", 车系: "测试车", 能源类型: "汽油", 官方指导价: "20万",
+      "最大功率(kW)": "207",
+      "发动机": "汽车之家:2.0T 281马力 L4|易车:2.0T 282马力 L4",
+    },
+  ]);
+
+  const zk = h.state.rows.find(r => r["车型名称"].includes("极氪007无钥匙"));
+  assert.ok(!h.flagged(h.fieldNotes(zk).get("无钥匙进入范围")));
+  const et5 = h.state.rows.find(r => r["车型名称"].includes("蔚来ET5样本"));
+  assert.ok(!h.flagged(h.fieldNotes(et5).get("车载智能系统")));
+  assert.equal(et5["车载智能系统"], "SkyOS·天枢");
+  assert.ok(!h.flagged(h.fieldNotes(et5).get("电芯品牌")));
+  assert.equal(et5["电芯品牌"], "宁德时代(时代上汽)");
+  const fsRow = h.state.rows.find(r => r["车型名称"].includes("方程S样本"));
+  assert.ok(!h.flagged(h.fieldNotes(fsRow).get("车载智能系统")));
+  assert.equal(fsRow["车载智能系统"], "DiLink 150");
+  const p7 = h.state.rows.find(r => r["车型名称"].includes("小鹏P7马力样本"));
+  assert.ok(!h.flagged(h.fieldNotes(p7).get("电动机总马力(Ps)")));
+  assert.equal(p7["电动机总马力(Ps)"], "594");
+  const eng = h.state.rows.find(r => r["车型名称"].includes("发动机舍入样本"));
+  assert.ok(!h.flagged(h.fieldNotes(eng).get("发动机")));
+  assert.equal(eng["发动机"], "2.0T 281马力 L4");
+});
