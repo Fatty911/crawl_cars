@@ -8681,3 +8681,50 @@ test("Part B refinements resolve corroborated wide entry, NIO/BYD OS, parent-sub
   assert.ok(!h.flagged(h.fieldNotes(eng).get("发动机")));
   assert.equal(eng["发动机"], "2.0T 281马力 L4");
 });
+
+test("brand normalization unifies bilingual/suffix/HIMA SPU cards and brand filter without merging distinct sub-brands", () => {
+  const { hooks: h } = loadAppForTest();
+  h.state.config = {
+    conditions: [],
+    reviewedEvidence: {
+      seriesLabels: [["名爵", "MG07", "纯电动", "MG 07 EV"]],
+    },
+  };
+  h.initializeRows([
+    { ...row("仅懂车帝", 2026, "845 旗舰版"), 品牌: "MG", 车系: "MG 07 EV", 能源类型: "纯电动", 官方指导价: "15.99万" },
+    { ...row("仅汽车之家", 2026, "MG 07 2026款 纯电 610 旗舰版"), 品牌: "名爵", 车系: "MG 07", 能源类型: "纯电动", 官方指导价: "13.69万" },
+    { ...row("仅懂车帝", 2026, "M7 增程Max"), 品牌: "AITO", 车系: "问界M7", 能源类型: "增程式", 官方指导价: "24.98万" },
+    { ...row("仅汽车之家", 2026, "M7 增程Ultra"), 品牌: "AITO问界", 车系: "问界M7", 能源类型: "增程式", 官方指导价: "28.98万" },
+    { ...row("仅易车", 2026, "M7 增程Pro"), 品牌: "鸿蒙智行", 车系: "问界M7", 能源类型: "增程式", 官方指导价: "25.98万" },
+    { ...row("仅懂车帝", 2026, "S9 Max"), 品牌: "享界", 车系: "享界S9", 能源类型: "纯电动", 官方指导价: "39.98万" },
+    { ...row("仅易车", 2026, "S9 Ultra"), 品牌: "鸿蒙智行", 车系: "享界S9", 能源类型: "纯电动", 官方指导价: "44.98万" },
+    { ...row("仅懂车帝", 2026, "超级V23 401"), 品牌: "iCAR", 车系: "iCAR超级V23", 能源类型: "纯电动", 官方指导价: "10.98万" },
+    { ...row("仅易车", 2026, "超级V23 501"), 品牌: "iCAR汽车", 车系: "iCAR超级V23", 能源类型: "纯电动", 官方指导价: "13.98万" },
+    { ...row("仅汽车之家", 2026, "雷斯特 标准版"), 品牌: "双龙", 车系: "雷斯特", 能源类型: "柴油", 官方指导价: "25.98万" },
+    { ...row("仅易车", 2026, "雷斯特 豪华版"), 品牌: "KGM", 车系: "雷斯特", 能源类型: "柴油", 官方指导价: "27.98万" },
+    { ...row("仅汽车之家", 2026, "太浩 经典版"), 品牌: "雪佛兰", 车系: "TAHOE太浩", 能源类型: "汽油", 官方指导价: "64.80万" },
+    { ...row("仅汽车之家", 2026, "太浩 高地版"), 品牌: "道朗格", 车系: "TAHOE太浩", 能源类型: "汽油", 官方指导价: "72.80万" },
+  ]);
+
+  const groups = h.groupRowsBySeries(h.state.rows);
+  const byName = new Map();
+  for (const g of groups) {
+    byName.set(g.name, (byName.get(g.name) || 0) + 1);
+  }
+  assert.equal(byName.get("MG 07 EV"), 1, "MG and 名爵 must share one MG 07 EV SPU");
+  assert.equal(byName.get("问界M7"), 1, "AITO/AITO问界/鸿蒙智行 must share one 问界M7 SPU");
+  assert.equal(byName.get("享界S9"), 1, "享界 and 鸿蒙智行 must share one 享界S9 SPU");
+  assert.equal(byName.get("iCAR超级V23"), 1, "iCAR and iCAR汽车 must share one SPU");
+  assert.equal(byName.get("雷斯特"), 1, "KGM and 双龙 must share one SPU");
+  assert.equal(byName.get("TAHOE太浩"), 2, "distinct channel 道朗格 stays separate from 雪佛兰");
+
+  const cards = h.renderCards(groups);
+  const mgCard = cards[groups.findIndex(g => g.name === "MG 07 EV")];
+  assert.match(mgCard.meta, /品牌: 名爵(?!\/)/, "merged MG 07 EV card shows single canonical brand");
+  const m7Card = cards[groups.findIndex(g => g.name === "问界M7")];
+  assert.match(m7Card.meta, /品牌: AITO 问界(?!\/)/, "merged 问界M7 card shows single canonical brand");
+
+  h.state.brand = "名爵";
+  const mgFiltered = h.getFilteredRows();
+  assert.equal(mgFiltered.length, 2, "brand filter 名爵 matches both MG and 名爵 rows");
+});

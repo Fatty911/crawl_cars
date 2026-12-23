@@ -625,7 +625,7 @@ const CarsCore = (() => {
 
   function uniqueValues(rows, field) {
     return Array.from(new Set(rows.map(function (row) {
-      return String(row[field] || "").trim();
+      return field === "品牌" ? normBrand(row[field], row["车系"]) : String(row[field] || "").trim();
     }).filter(Boolean))).sort(function (a, b) {
       return a.localeCompare(b, "zh-Hans", { numeric: true });
     });
@@ -4047,9 +4047,9 @@ const CarsCore = (() => {
 
       rowPackageContent.forEach(function (name) { contentNames.add(name); });
       var pairs = Object.create(null);
-      var brand = normBrand(String(row["品牌"] || "").trim());
-      if (brand && brand !== "-") { datasetBrands.add(brand); }
       var series = String(row["车系"] || "").replace(/\s+/g, "");
+      var brand = normBrand(row["品牌"], series);
+      if (brand && brand !== "-") { datasetBrands.add(brand); }
       var seriesKey = brand && brand !== "-" && series && series !== "-" ? brand + "|" + series + "|" : "";
       Object.keys(row).forEach(function (column) {
         var value = String(row[column] == null ? "" : row[column]).trim();
@@ -6043,10 +6043,34 @@ const CarsCore = (() => {
   var BRAND_NORM = {
     "小鹏": "小鹏汽车",
     "AITO": "AITO 问界",
-    "岚图": "岚图汽车"
+    "AITO问界": "AITO 问界",
+    "岚图": "岚图汽车",
+    "MG": "名爵",
+    "iCAR": "iCAR汽车",
+    "Lorinser": "Lorinser罗伦士",
+    "昊铂": "广汽昊铂",
+    "曹操": "曹操汽车",
+    "英力士掷弹兵": "英力士",
+    "KGM": "双龙",
+    "钧天": "钧天汽车"
   };
-  function normBrand(b) {
-    return BRAND_NORM[b] || b;
+  var HIMA_SERIES_BRANDS = [
+    ["问界", "AITO 问界"],
+    ["智界", "智界"],
+    ["享界", "享界"],
+    ["尊界", "尊界"],
+    ["尚界", "尚界"]
+  ];
+  function normBrand(b, series) {
+    var text = String(b || "").trim();
+    var mapped = BRAND_NORM[text] || text;
+    if (mapped === "鸿蒙智行") {
+      var s = String(series || "").trim();
+      for (var i = 0; i < HIMA_SERIES_BRANDS.length; i += 1) {
+        if (s.indexOf(HIMA_SERIES_BRANDS[i][0]) === 0) { return HIMA_SERIES_BRANDS[i][1]; }
+      }
+    }
+    return mapped;
   }
   function reviewedSeriesName(brand, series, energy) {
     var matches = reviewedRules("seriesLabels").filter(entry => Array.isArray(entry) &&
@@ -6055,9 +6079,9 @@ const CarsCore = (() => {
   }
 
   function seriesIdentity(row) {
-    var brand = normBrand(String(row["品牌"] || "").trim());
     // 只按已核实的品牌、车系和能源类型调整分组名。原始车系和车型 ID 用于来源追溯。
     var seriesRaw = String(row["车系"] || "").trim();
+    var brand = normBrand(row["品牌"], seriesRaw);
     var seriesKey = seriesRaw.replace(/\s+/g, "");
     var displayName = reviewedSeriesName(brand, seriesKey, skuEnergy(row)) || seriesRaw;
     seriesKey = displayName.replace(/\s+/g, "");
@@ -6738,7 +6762,8 @@ const CarsCore = (() => {
       rows = rows.filter(function (row) { return String(row["数据来源"] || "").indexOf(state.source) !== -1; });
     }
     if (state.brand) {
-      rows = rows.filter(function (row) { return row["品牌"] === state.brand; });
+      var targetBrand = normBrand(state.brand);
+      rows = rows.filter(function (row) { return normBrand(row["品牌"], row["车系"]) === targetBrand; });
     }
     if (state.series) {
       rows = rows.filter(function (row) { return row["车系"] === state.series; });
@@ -7074,11 +7099,12 @@ const CarsCore = (() => {
 
   function renderFilters() {
     if (els.brandFilter && els.seriesFilter) {
+      var filterBrand = state.brand ? normBrand(state.brand) : "";
       renderOptions(els.brandFilter, uniqueValues(state.rows, "品牌"), "品牌");
-      renderOptions(els.seriesFilter, uniqueValues(state.brand ? state.rows.filter(function (row) {
-        return row["品牌"] === state.brand;
+      renderOptions(els.seriesFilter, uniqueValues(filterBrand ? state.rows.filter(function (row) {
+        return normBrand(row["品牌"], row["车系"]) === filterBrand;
       }) : state.rows, "车系"), "车系");
-      els.brandFilter.value = state.brand;
+      els.brandFilter.value = filterBrand;
       els.seriesFilter.value = state.series;
     }
 
@@ -11422,9 +11448,10 @@ const CarsCore = (() => {
 
   function renderCenterFilters() {
     if (els.centerBrandFilter && els.centerSeriesFilter) {
+      var centerBrand = state.brand ? normBrand(state.brand) : "";
       renderOptions(els.centerBrandFilter, uniqueValues(state.rows, "品牌"), "品牌");
-      renderOptions(els.centerSeriesFilter, uniqueValues(state.brand ? state.rows.filter(function (row) { return row["品牌"] === state.brand; }) : state.rows, "车系"), "车系");
-      els.centerBrandFilter.value = state.brand;
+      renderOptions(els.centerSeriesFilter, uniqueValues(centerBrand ? state.rows.filter(function (row) { return normBrand(row["品牌"], row["车系"]) === centerBrand; }) : state.rows, "车系"), "车系");
+      els.centerBrandFilter.value = centerBrand;
       els.centerSeriesFilter.value = state.series;
     }
     els.centerConditionList.textContent = "";
@@ -11812,7 +11839,7 @@ const CarsCore = (() => {
     fields.forEach(function (field) {
       var values = [];
       rows.forEach(function (row) {
-        var v = row[field];
+        var v = field === "品牌" ? normBrand(row[field], row["车系"]) : row[field];
         if (v == null) { return; }
         var s = String(v).trim();
         if (s === "" || s === "-") { return; }
