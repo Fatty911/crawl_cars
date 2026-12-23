@@ -1276,3 +1276,15 @@ def test_canonical_brand_series_unifies_hima_kgm_and_juntian():
         "钧天",
         "勇猛者",
     )
+    assert MODULE.canonical_brand_series({"品牌": "道朗格", "车系": "TAHOE太浩"}) == (
+        "雪佛兰",
+        "tahoe太浩",
+    )
+    assert MODULE.canonical_brand_series({"品牌": "道朗格", "车系": "YUKON育空"}) == (
+        "道朗格",
+        "yukon育空",
+    )
+    assert MODULE.canonical_brand_series({"品牌": "捷途", "车系": "捷途旅行者C-DM"}) == MODULE.canonical_brand_series(
+        {"品牌": "捷途山海", "车系": "捷途旅行者C-DM"}
+    )
+    assert MODULE.canonical_brand_series({"品牌": "捷途", "车系": "捷途X70 C-DM"})[0] == "捷途"

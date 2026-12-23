@@ -1778,7 +1778,9 @@ test("Pages enables the ten distinct core filters by default and after reset", (
   // All conditions are in centerConditionGroups, so sidebar conditionList fragment has no items
   assert.equal(elements.get("conditionList").children[0].children.length, 0);
   // Queries follow property nodes through the new category/section/property hierarchy.
-  const centerItems = descendants(elements.get("centerConditionList")).filter(item => item.className === "center-condition-item");
+  const allConditionItems = () => [elements.get("coreConditionList"), elements.get("centerConditionList")]
+    .flatMap(root => descendants(root).filter(item => item.className === "center-condition-item"));
+  const centerItems = allConditionItems();
   assert.equal(centerItems.length, 10);
   assert.equal(centerItems.filter((item) => item.children[0] && item.children[0].children[0] && item.children[0].children[0].checked).length, 10);
 
@@ -1788,7 +1790,7 @@ test("Pages enables the ten distinct core filters by default and after reset", (
   assert.deepEqual(JSON.parse(JSON.stringify(hooks.state.rangeFilters)), { zero_to_hundred: { min: "", max: "" }, ev_range: { min: "", max: "" } });
   assert.equal(Object.keys(hooks.state.featureFilters).length, 8);
   assert.equal(elements.get("conditionList").children[0].children.length, 0);
-  const centerItemsAfterReset = descendants(elements.get("centerConditionList")).filter(item => item.className === "center-condition-item");
+  const centerItemsAfterReset = allConditionItems();
   assert.equal(centerItemsAfterReset.filter((item) => item.children[0] && item.children[0].children[0] && item.children[0].children[0].checked).length, 10);
 });
 
@@ -5055,26 +5057,56 @@ test("consolidates warranty, V2L discharge, and rear seat folding aliases cleanl
   assert.equal(hooks.state.columns.includes("后排座椅放倒比例"), false);
 });
 
-test("clearCoreFilters clears all filters in one click and restoreCoreDefaults restores defaults", () => {
+test("core vs common condition split and clearCoreFilters/restoreCoreDefaults only affect common conditions", () => {
   const { elements, hooks } = loadAppForTest();
   hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  const expectedCoreIds = [
+    "remote_start",
+    "bluetooth_key",
+    "auto_headlight",
+    "tire_pressure_display",
+    "bev_heat_pump",
+    "rain_sensor_wiper",
+  ];
   hooks.initializeRows([
-    Object.assign(row("懂车帝", 2026, "普通燃油车"), { "能源类型": "汽油", "驱动方式": "前置前驱", "官方指导价": "45万" }),
+    Object.assign(row("懂车帝", 2026, "满足核心的高价燃油车"), {
+      "能源类型": "汽油", "驱动方式": "前置前驱", "官方指导价": "45万",
+      "远程启动": "●", "蓝牙/数字钥匙": "蓝牙钥匙", "自动头灯": "●", "胎压显示": "●", "感应雨刷功能": "雨量感应式",
+    }),
+    Object.assign(row("懂车帝", 2026, "缺核心的高价燃油车"), {
+      "能源类型": "汽油", "驱动方式": "前置前驱", "官方指导价": "45万",
+    }),
   ]);
   hooks.renderEverything();
+
+  const coreRendered = descendants(elements.get("coreConditionList"))
+    .filter(item => item.className === "center-condition-item")
+    .map(item => item.dataset.conditionId);
+  assert.deepEqual(coreRendered, expectedCoreIds);
+  const commonRendered = descendants(elements.get("centerConditionList"))
+    .filter(item => item.className === "center-condition-item")
+    .map(item => item.dataset.conditionId);
+  expectedCoreIds.forEach(id => assert.equal(commonRendered.includes(id), false, id + " must stay in core section"));
+  assert.ok(commonRendered.includes("msrp") && commonRendered.includes("city_navigation"));
+
   assert.equal(hooks.getFilteredRows().length, 0);
   assert.ok(Object.keys(hooks.state.rangeFilters).length > 0);
-  assert.ok(Object.keys(hooks.state.featureFilters).length > 0);
 
+  // Clear button clears common conditions but keeps all 6 core conditions active
   elements.get("clearCoreFilters").dispatch("click");
   assert.equal(Object.keys(hooks.state.rangeFilters).length, 0);
-  assert.equal(Object.keys(hooks.state.featureFilters).length, 0);
+  assert.deepEqual(Object.keys(hooks.state.featureFilters).sort(), expectedCoreIds.slice().sort());
   assert.equal(Object.keys(hooks.state.columnFilters).length, 0);
-  assert.equal(hooks.getFilteredRows().length, 1);
+  assert.deepEqual(Array.from(hooks.getFilteredRows(), r => r["车型名称"]), ["满足核心的高价燃油车"]);
 
+  // User unchecks remote_start in core section; restore defaults must NOT re-check it
+  delete hooks.state.featureFilters.remote_start;
+  hooks.state.featureFilters.front_seat_flat = true;
   elements.get("restoreCoreDefaults").dispatch("click");
-  assert.deepEqual(Array.from(hooks.state.featureFilters.energy_type || []), []);
-  assert.equal("drive_mode" in hooks.state.featureFilters, false);
+  assert.equal("remote_start" in hooks.state.featureFilters, false, "restoreCoreDefaults must preserve unchecked core condition");
+  assert.equal(hooks.state.featureFilters.bluetooth_key, true, "restoreCoreDefaults must preserve checked core conditions");
+  assert.equal("front_seat_flat" in hooks.state.featureFilters, false, "restoreCoreDefaults resets common conditions");
+  assert.equal(hooks.state.featureFilters.city_navigation, true, "restoreCoreDefaults restores default common feature");
   assert.ok(Object.keys(hooks.state.rangeFilters).length > 0);
   assert.equal(hooks.getFilteredRows().length, 0);
 });
@@ -8704,6 +8736,10 @@ test("brand normalization unifies bilingual/suffix/HIMA SPU cards and brand filt
     { ...row("仅易车", 2026, "雷斯特 豪华版"), 品牌: "KGM", 车系: "雷斯特", 能源类型: "柴油", 官方指导价: "27.98万" },
     { ...row("仅汽车之家", 2026, "太浩 经典版"), 品牌: "雪佛兰", 车系: "TAHOE太浩", 能源类型: "汽油", 官方指导价: "64.80万" },
     { ...row("仅汽车之家", 2026, "太浩 高地版"), 品牌: "道朗格", 车系: "TAHOE太浩", 能源类型: "汽油", 官方指导价: "72.80万" },
+    { ...row("仅汽车之家", 2026, "育空 德纳利"), 品牌: "道朗格", 车系: "YUKON育空", 能源类型: "汽油", 官方指导价: "80.80万" },
+    { ...row("仅懂车帝", 2027, "旅行者7 两驱Pro"), 品牌: "捷途", 车系: "捷途旅行者C-DM", 能源类型: "插电式混合动力", 官方指导价: "15.29万" },
+    { ...row("仅汽车之家", 2026, "129km 探索"), 品牌: "捷途山海", 车系: "捷途旅行者C-DM", 能源类型: "插电式混合动力", 官方指导价: "15.99万" },
+    { ...row("仅汽车之家", 2026, "X70 C-DM"), 品牌: "捷途", 车系: "捷途X70 C-DM", 能源类型: "插电式混合动力", 官方指导价: "14.99万" },
   ]);
 
   const groups = h.groupRowsBySeries(h.state.rows);
@@ -8716,7 +8752,10 @@ test("brand normalization unifies bilingual/suffix/HIMA SPU cards and brand filt
   assert.equal(byName.get("享界S9"), 1, "享界 and 鸿蒙智行 must share one 享界S9 SPU");
   assert.equal(byName.get("iCAR超级V23"), 1, "iCAR and iCAR汽车 must share one SPU");
   assert.equal(byName.get("雷斯特"), 1, "KGM and 双龙 must share one SPU");
-  assert.equal(byName.get("TAHOE太浩"), 2, "distinct channel 道朗格 stays separate from 雪佛兰");
+  assert.equal(byName.get("TAHOE太浩"), 1, "道朗格 TAHOE太浩 unifies with 雪佛兰 TAHOE太浩");
+  assert.equal(byName.get("捷途旅行者C-DM"), 1, "捷途 捷途旅行者C-DM unifies with 捷途山海");
+  assert.ok(groups.find(g => g.name === "YUKON育空").key.includes("|道朗格|"), "YUKON育空 stays under 道朗格");
+  assert.ok(groups.find(g => g.name === "捷途X70 C-DM").key.includes("|捷途|"), "捷途X70 C-DM stays under 捷途");
 
   const cards = h.renderCards(groups);
   const mgCard = cards[groups.findIndex(g => g.name === "MG 07 EV")];
@@ -8727,4 +8766,99 @@ test("brand normalization unifies bilingual/suffix/HIMA SPU cards and brand filt
   h.state.brand = "名爵";
   const mgFiltered = h.getFilteredRows();
   assert.equal(mgFiltered.length, 2, "brand filter 名爵 matches both MG and 名爵 rows");
+});
+
+test("round-2 reconciliation resolves power rounding, engine codes, steering adjustment, camera pixels, and OS/ADAS aliases while preserving genuine conflicts", () => {
+  const { hooks: h } = loadAppForTest();
+  h.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  h.initializeRows([
+    {
+      ...row("懂车帝+汽车之家+易车", 2026, "综合核对样本A"),
+      品牌: "大众", 车系: "途昂", 能源类型: "汽油", 官方指导价: "30万",
+      "最大功率(kW)": "懂车帝:84|汽车之家:84.4",
+      "发动机型号": "懂车帝:2.0T 272马力 L4|汽车之家:DYN|易车:EA888-DYN",
+      "方向盘调节": "懂车帝:上下|汽车之家:手动上下调节",
+    },
+    {
+      ...row("仅汽车之家", 2026, "像素核对样本"),
+      品牌: "红旗", 车系: "红旗天工05", 能源类型: "纯电动", 官方指导价: "15万",
+      "跨源归并ID": "visible-f-v5:a1b2c3d4e5f6a1b2c3d4e5f6",
+      "前方感知摄像头像素": "800万",
+    },
+    {
+      ...row("仅易车", 2026, "像素核对样本"),
+      品牌: "红旗", 车系: "红旗天工05", 能源类型: "纯电动", 官方指导价: "15万",
+      "跨源归并ID": "visible-f-v5:a1b2c3d4e5f6a1b2c3d4e5f6",
+      "前方感知摄像头像素[万]": "800×3",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2026, "发动机哨兵样本"),
+      品牌: "广汽传祺", 车系: "传祺GS4", 能源类型: "汽油", 官方指导价: "12万",
+      "发动机型号": "懂车帝:0.0|汽车之家:4A15J2",
+      "最大功率(kW)": "懂车帝:223|汽车之家:223.6",
+    },
+    {
+      ...row("懂车帝+汽车之家+易车", 2026, "智己系统样本"),
+      品牌: "智己汽车", 车系: "智己L6", 能源类型: "纯电动", 官方指导价: "22万",
+      "车载智能系统": "懂车帝:IM OS|易车:IM AIOS",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2026, "马自达智驾样本"),
+      品牌: "马自达", 车系: "马自达CX-50行也", 能源类型: "汽油", 官方指导价: "16万",
+      "辅助驾驶系统": "懂车帝:i-ACTIVESENSE|汽车之家:i-ACTIVSENSE",
+      "发动机型号": "汽车之家:SQRF4J20C|易车:SQRF4J20",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2026, "版本名样本"),
+      品牌: "宝骏", 车系: "宝骏云海EV", 能源类型: "纯电动", 官方指导价: "11万",
+      "车载智能系统": "懂车帝:灵语座舱1.0|汽车之家:灵语座舱",
+      "辅助驾驶系统": "懂车帝:灵眸智驾2.0 Max|汽车之家:灵眸智驾",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2026, "占位发动机样本A"),
+      品牌: "测试", 车系: "测试车", 能源类型: "汽油", 官方指导价: "10万",
+      "发动机型号": "懂车帝:0|汽车之家:T",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2026, "占位发动机样本B"),
+      品牌: "测试", 车系: "测试车", 能源类型: "汽油", 官方指导价: "10万",
+      "发动机型号": "懂车帝:0.0|汽车之家:无",
+    },
+  ]);
+
+  const a = h.state.rows.find(r => r["车型名称"].includes("综合核对样本A"));
+  assert.ok(!h.flagged(h.fieldNotes(a).get("最大功率(kW)")));
+  assert.equal(a["最大功率(kW)"], "84.4");
+  assert.ok(!h.flagged(h.fieldNotes(a).get("发动机型号")));
+  assert.equal(a["发动机型号"], "EA888-DYN");
+  assert.ok(!h.flagged(h.fieldNotes(a).get("方向盘调节")));
+  assert.equal(a["方向盘调节"], "手动上下调节");
+  const px = h.state.rows.find(r => r["车型名称"].includes("像素核对样本"));
+  assert.ok(!h.flagged(h.fieldNotes(px).get("前方感知摄像头像素")));
+  assert.equal(px["前方感知摄像头像素"], "800万×3");
+
+  const b = h.state.rows.find(r => r["车型名称"].includes("发动机哨兵样本"));
+  assert.ok(!h.flagged(h.fieldNotes(b).get("发动机型号")));
+  assert.equal(b["发动机型号"], "4A15J2");
+  assert.ok(h.flagged(h.fieldNotes(b).get("最大功率(kW)")), "223 vs 223.6 is not valid half-up rounding");
+
+  const im = h.state.rows.find(r => r["车型名称"].includes("智己系统样本"));
+  assert.ok(!h.flagged(h.fieldNotes(im).get("车载智能系统")));
+  assert.equal(im["车载智能系统"], "IM AIOS");
+
+  const mz = h.state.rows.find(r => r["车型名称"].includes("马自达智驾样本"));
+  assert.ok(!h.flagged(h.fieldNotes(mz).get("辅助驾驶系统")));
+  assert.equal(mz["辅助驾驶系统"], "i-ACTIVSENSE");
+  assert.ok(h.flagged(h.fieldNotes(mz).get("发动机型号")), "SQRF4J20C vs SQRF4J20 must stay flagged");
+
+  const bj = h.state.rows.find(r => r["车型名称"].includes("版本名样本"));
+  assert.ok(!h.flagged(h.fieldNotes(bj).get("车载智能系统")));
+  assert.equal(bj["车载智能系统"], "灵语座舱1.0");
+  assert.ok(!h.flagged(h.fieldNotes(bj).get("辅助驾驶系统")));
+  assert.equal(bj["辅助驾驶系统"], "灵眸智驾2.0 Max");
+
+  const phA = h.state.rows.find(r => r["车型名称"].includes("占位发动机样本A"));
+  assert.ok(h.flagged(h.fieldNotes(phA).get("发动机型号")), "0 vs T placeholder must remain flagged");
+  const phB = h.state.rows.find(r => r["车型名称"].includes("占位发动机样本B"));
+  assert.ok(h.flagged(h.fieldNotes(phB).get("发动机型号")), "0.0 vs 无 must remain flagged");
 });
