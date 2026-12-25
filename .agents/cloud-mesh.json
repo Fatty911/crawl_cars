@@ -1,0 +1,9 @@
+{
+  "schema": "aws-cloud-mesh-repo/1",
+  "gateway_url": "https://aws.jiucai.eu.org/cloud-mesh",
+  "mcp_url": "https://aws.jiucai.eu.org/cloud-mesh/mcp",
+  "client_url": "https://aws.jiucai.eu.org/cloud-mesh/v1/client.py",
+  "antigravity_plugin": ".agents/plugins/aws-cloud-mesh",
+  "policy_mode": "live_aws_governance_parity",
+  "direct_default_branch": true
+}

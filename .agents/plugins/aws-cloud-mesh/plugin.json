@@ -1,0 +1,5 @@
+{
+  "name": "aws-cloud-mesh",
+  "author": "Fatty911",
+  "description": "Automatic AWS 24/7 black-box review and managed default-branch publishing for all owned non-fork GitHub repositories."
+}

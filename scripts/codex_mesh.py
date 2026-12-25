@@ -46,13 +46,23 @@ def hooks_path(root):
     return Path(os.fsdecode(raw.rstrip(b"\r\n"))).resolve()
 
 
+def real_managed_path(rel_parts, *, expect_dir):
+    home = Path.home().resolve(strict=True)
+    cur = home
+    for part in rel_parts:
+        cur = cur / part
+        require(os.path.lexists(cur) and not cur.is_symlink(), f"indirect managed path: {cur}")
+        require(cur.resolve(strict=True) == cur, f"indirect managed path: {cur}")
+    require(cur.is_dir() if expect_dir else cur.is_file(), f"missing managed path: {cur}")
+    return cur
+
+
 def authority(root):
     """Only the owner's installed verifier can attest the current policy bundle."""
-    home = Path.home()
+    home = Path.home().resolve(strict=True)
     directory = home / ".git-hooks"
     require(hooks_path(root) == directory, "no active managed hooks")
-    driver = home / ".memgate/bin/mesh_review_authority.py"
-    require(driver.is_file() and not driver.is_symlink(), "missing managed reviewer")
+    driver = real_managed_path((".memgate", "bin", "mesh_review_authority.py"), expect_dir=False)
     require(os.access(directory / "pre-commit", os.X_OK), "missing executable review hook")
     check = subprocess.run([sys.executable, "-I", "-B", str(driver), str(root), "prepare"],
                            cwd=root, capture_output=True, timeout=40)
@@ -177,7 +187,9 @@ def review(root, evidence, goal, output):
     require(not output.resolve().is_relative_to(root) and not os.path.lexists(output),
             "choose a fresh private result file outside this repository")
     require(goal.strip(), "provide the task and acceptance criteria")
-    scripts = Path.home() / ".config/opencode/scripts"
+    scripts = real_managed_path((".memgate", "governance", "scripts"), expect_dir=True)
+    real_managed_path((".memgate", "governance", "scripts", "review_gate.py"), expect_dir=False)
+    real_managed_path((".memgate", "governance", "scripts", "review_router.py"), expect_dir=False)
     # Use an isolated interpreter. Never import a gate or package from the submitted checkout.
     identity = subprocess.run(
         [sys.executable, "-I", "-B", "-c",
