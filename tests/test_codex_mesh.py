@@ -205,3 +205,34 @@ def test_router_diagnostics_survive_redirected_parent(tmp_path, code):
         assert result.returncode != 0 and b"independent review did not complete" in data
     else:
         assert result.returncode == 0 and data == b"firstsecond"
+
+
+def test_real_managed_path_accepts_real_and_rejects_symlinks(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    real_dir = home / ".memgate" / "bin"
+    real_dir.mkdir(parents=True)
+    real_file = real_dir / "authority.py"
+    real_file.write_text("# ok\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+    assert mesh.real_managed_path((".memgate", "bin"), expect_dir=True) == real_dir.resolve()
+    assert mesh.real_managed_path((".memgate", "bin", "authority.py"), expect_dir=False) == real_file.resolve()
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_file = outside / "authority.py"
+    outside_file.write_text("# outside\n", encoding="utf-8")
+
+    try:
+        (real_dir / "link.py").symlink_to(outside_file)
+        (home / ".memgate" / "link_bin").symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    with pytest.raises(mesh.MeshError, match="indirect managed path"):
+        mesh.real_managed_path((".memgate", "bin", "link.py"), expect_dir=False)
+    with pytest.raises(mesh.MeshError, match="indirect managed path"):
+        mesh.real_managed_path((".memgate", "link_bin", "authority.py"), expect_dir=False)
+    with pytest.raises(mesh.MeshError, match="indirect managed path"):
+        mesh.real_managed_path((".memgate", "link_bin"), expect_dir=True)
