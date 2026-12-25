@@ -942,3 +942,67 @@ def test_arcfox_adapter_and_front_seat_flat_extraction():
     assert [t["price"] for t in doc["trims"]] == ["6.48", "10.48", "9.98"]
     assert all(t["values"]["前排座椅放平"] == "●" for t in doc["trims"])
     assert doc["trims"][2]["values"]["轴距(mm)"] == "2876"
+
+
+def test_refresh_enforces_overall_budget_and_preserves_cached_docs():
+    import time
+    now = int(time.time())
+    calls = []
+    def unexpected_fetch(url):
+        calls.append(url)
+        return b"{}"
+    prev = {
+        "version": 1,
+        "checked": now - 60,
+        "documents": [
+            {"id": "hongqi:hs5", "checked": now - 60, "series": "红旗HS5", "trims": []},
+            {"id": "arcfox:s3", "checked": now - 60, "series": "极狐贝塔S3", "trims": []},
+            {"id": "deep:S07", "checked": now - 60, "series": "深蓝S07", "trims": []},
+        ],
+    }
+    res = tables.refresh(prev, fetch=unexpected_fetch, render=lambda c: b"", total_budget=0)
+    assert calls == []
+    assert res["pending"]["hongqi:menu"] == "budget"
+    assert res["pending"]["arcfox:s3"] == "budget"
+    assert res["pending"]["deep:menu"] == "budget"
+    assert {d["id"] for d in res["documents"]} == {"hongqi:hs5", "arcfox:s3", "deep:S07"}
+
+    # Access refusal (http_403) on Changan pauses without labeling later trims as budget or retaining cache.
+    changan_keys = ["changan:" + s for s in list(tables.CHANGAN_MODELS)[:2]]
+    prev_ch = {"version": 1, "checked": now - 60, "documents": [{"id": k, "checked": now - 60} for k in changan_keys]}
+    def deny_changan(url):
+        if "changan" in url:
+            raise ValueError("http_403")
+        return b"{}"
+    res_ch = tables.refresh(prev_ch, fetch=deny_changan)
+    assert res_ch["pending"][changan_keys[0]] == "http_403"
+    assert res_ch["pending"].get(changan_keys[1]) != "budget"
+    assert not any(d["id"].startswith("changan:") for d in res_ch["documents"])
+
+    # Transient rate limit (http_429) on Changan pauses while retaining remaining cached trims.
+    def throttle_changan(url):
+        if "changan" in url:
+            raise ValueError("http_429")
+        return b"{}"
+    res_ch429 = tables.refresh(prev_ch, fetch=throttle_changan)
+    assert res_ch429["pending"][changan_keys[0]] == "http_429"
+    assert res_ch429["pending"][changan_keys[1]] == "http_429"
+    assert {d["id"] for d in res_ch429["documents"] if d["id"].startswith("changan:")} == set(changan_keys)
+
+    # Zeekr budget exhaustion (ValueError or partial return at deadline) preserves cached Zeekr docs.
+    prev_zk = {"version": 1, "checked": now - 60, "documents": [{"id": "zeekr:007", "checked": now - 60}]}
+    def zeekr_hits_deadline(deadline):
+        while time.monotonic() < deadline:
+            time.sleep(0.005)
+        raise ValueError("no_zeekr_models")
+    res_zk = tables.refresh(prev_zk, fetch=lambda u: b"{}", zeekr_render=zeekr_hits_deadline, total_budget=0.05)
+    assert res_zk["pending"]["zeekr:menu"] == "budget"
+    assert [d["id"] for d in res_zk["documents"] if d["id"].startswith("zeekr:")] == ["zeekr:007"]
+
+    def zeekr_partial_at_deadline(deadline):
+        while time.monotonic() < deadline:
+            time.sleep(0.005)
+        return []
+    res_zk2 = tables.refresh(prev_zk, fetch=lambda u: b"{}", zeekr_render=zeekr_partial_at_deadline, total_budget=0.05)
+    assert res_zk2["pending"]["zeekr:menu"] == "budget"
+    assert [d["id"] for d in res_zk2["documents"] if d["id"].startswith("zeekr:")] == ["zeekr:007"]
