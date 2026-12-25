@@ -1,4 +1,5 @@
 """Manufacturer configuration parsing and bounded fallback, without network IO."""
+import copy
 import json
 from pathlib import Path
 
@@ -533,6 +534,11 @@ def test_im_galaxy_byd_and_zeekr_adapters_parse_valid_and_reject_promo_or_bad():
     gal_doc = tables.galaxy_table("A7", gal_html)
     assert gal_doc["series"] == "银河A7" and gal_doc["trims"][0]["price"] == "9.78"
     assert gal_doc["trims"][1]["values"]["长(mm)"] == "4918"
+    # Header unit (万元) must scale bare wan cells cleanly
+    gal_wan_cfg = copy.deepcopy(gal_cfg)
+    gal_wan_cfg["fixedHeader"][1] = {"name": "上市指导价(万元)", "data": ["9.78", "10.38"]}
+    gal_wan_html = f"<title>吉利银河A7 EM</title><script>window.configJson = {json.dumps(gal_wan_cfg, ensure_ascii=False)};</script>".encode()
+    assert tables.galaxy_table("A7", gal_wan_html)["trims"][0]["price"] == "9.78"
     promo_only = gal_html.replace("上市指导价".encode(), "限时指导价".encode())
     with pytest.raises(ValueError):
         tables.galaxy_table("A7", promo_only)
@@ -711,3 +717,228 @@ def test_zeekr_and_byd_provenance_and_refusal_hold():
     rec_429 = tables.refresh(prev, fetch=empty_fetch, zeekr_render=outage_429)
     assert rec_429["pending"]["zeekr:menu"] == "http_429"
     assert [d["id"] for d in rec_429["documents"] if d["id"].startswith("zeekr:")] == ["zeekr:GMY_007__03"]
+
+
+def test_expanded_extractors_and_chery_galaxy_hima_upgrades():
+    # Expanded extract() cases
+    for label, text, expected in [
+        ("长x宽x高（mm）", "4785x1905x1700", {"长(mm)": "4785", "宽(mm)": "1905", "高(mm)": "1700"}),
+        ("前轮距(mm)", "1629", {"前轮距(mm)": "1629"}),
+        ("后轮距(mm)", "1634", {"后轮距(mm)": "1634"}),
+        ("轮距(前/后)(mm)", "1644/1644", {"前轮距(mm)": "1644", "后轮距(mm)": "1644"}),
+        ("接近角/离去角（°）", "18/21", {"接近角(°)": "18", "离去角(°)": "21"}),
+        ("接近角(o)", "28", {"接近角(°)": "28"}),
+        ("离去角(o)", "23", {"离去角(°)": "23"}),
+        ("最大满载质量(kg)", "2700", {"满载质量(kg)": "2700"}),
+        ("动力电池容量*(kWh)", "18.4", {"电池能量(kWh)": "18.4"}),
+        ("10%-80%快充充电时间(min)*2", "25.5", {"快充电量(%)": "10-80", "快充时间[min]": "25.5"}),
+        ("电池快充电量范围(%)", "10-80", {"快充电量(%)": "10-80"}),
+        ("发动机最大净功率(kW)", "118", {"最大净功率(kW)": "118"}),
+        ("电动机最大功率(kW)", "前:160后:230", {"前电动机最大功率(kW)": "160", "后电动机最大功率(kW)": "230"}),
+        ("电机功率(kW)", "后216", {"后电动机最大功率(kW)": "216"}),
+        ("电动机最大扭矩(N·m)", "前:277后:396", {"前电动机最大扭矩(N·m)": "277", "后电动机最大扭矩(N·m)": "396"}),
+        ("系统最大功率(kW)", "300", {"系统综合功率(kW)": "300"}),
+        ("系统最大扭矩(N·m)", "605", {"系统综合扭矩(N·m)": "605"}),
+        ("电机最大功率/最大扭矩(kW/N·m)", "218/450", {"电动机总功率(kW)": "218", "电动机总扭矩(N·m)": "450"}),
+        ("六合一驱动电机总功率", "120千瓦", {"电动机总功率(kW)": "120"}),
+        ("六合一驱动电机总扭矩", "250牛·米", {"电动机总扭矩(N·m)": "250"}),
+        ("最小离地间隙(mm)", "145", {"最小离地间隙(mm)": "145"}),
+        ("超声波雷达", "●(12个)", {"超声波雷达数量": "12"}),
+        ("毫米波雷达", "●(5个4D毫米波雷达,含1套分布式雷达)", {"毫米波雷达数量": "5"}),
+        ("车机芯片", "高通8155P", {"车载智能芯片": "高通8155P"}),
+        ("前悬架", "双叉臂式前独立悬\u2060架", {"前悬挂形式": "双叉臂式前独立悬架"}),
+        ("悬架系统", "前:麦弗逊式独立悬架/后:多连杆独立悬架", {"前悬挂形式": "麦弗逊式独立悬架", "后悬挂形式": "多连杆独立悬架"}),
+        ("油箱容积(L)", "60L,高压油箱", {"油箱容积(L)": "60"}),
+    ]:
+        assert tables.extract(label, text) == expected
+
+    # Guard rails: never extract empty-load clearance into 最小离地间隙(mm) or optional battery ranges
+    assert not tables.extract("空载最小离地间隙(mm)", "200")
+    assert not tables.extract("电池容量(kWh)", "●64.6/○80")
+
+    # Chery 全新 / 2027款 title prefixes + title-year inheritance
+    fields = {"车型参数": [{"官方指导价(元)": "129,900"}, {"动力总成": "1.6TGDI-7DCT"}],
+              "基本信息": [{"长×宽×高(mm)": "4730×1860×1745"}, {"轴距(mm)": "2710"}]}
+    chery_html = ("<title>2027款艾瑞泽8PRO配置</title><script>var configJson = " +
+                  json.dumps({"config": [{"1.6T豪华型": fields}]}) + ";</script>").encode()
+    c_doc = tables.chery_table("arrizo8pro", chery_html)
+    assert c_doc["series"] == "艾瑞泽8 PRO" and c_doc["trims"][0]["year"] == "2027"
+    chery_new = chery_html.replace("2027款艾瑞泽8PRO配置".encode(), "全新瑞虎8PLUS配置".encode())
+    assert tables.chery_table("tiggo8plusnew", chery_new)["series"] == "瑞虎8 PLUS"
+
+    # Galaxy unit-qualified MSRP header 上市指导价(元)
+    gal_cfg = {
+        "fixedHeader": [
+            {"key": "model", "name": "配置名称", "data": ["570km卓越版"]},
+            {"key": "price", "name": "上市指导价（元）", "data": ["299,900"]},
+        ],
+        "configuration": [{"name": "基本参数", "data": [
+            {"name": "长*宽*高（mm）", "data": ["5316*1998*1940"]},
+            {"name": "轴距（mm）", "data": ["3185"]},
+        ]}],
+    }
+    gal_doc = tables.galaxy_table("L380", f"<title>银河翼真L380</title><script>window.configJson={json.dumps(gal_cfg, ensure_ascii=False)};</script>".encode())
+    assert gal_doc["trims"][0]["price"] == "29.99"
+
+    # HIMA parenthesized exterior cameras & disjoint standard lidar sum
+    s800 = _hima_page(("尊界S800纯电星辉", "尊界S800纯电星耀")).decode().replace(
+        "尚界H5参数配置-鸿蒙智行官网", "尊界S800参数配置-鸿蒙智行官网"
+    )
+    s800 += (
+        '<div class="line"><div>高感知摄像头</div><div class="list">'
+        '<div>●(前视2个,后视1个,侧视4个)</div><div>●(前视2个,后视1个,侧视4个)</div></div></div>'
+        '<div class="line"><div>全景摄像头</div><div class="list"><div>●(4个)</div><div>●(4个)</div></div></div>'
+        '<div class="line"><div>激光雷达</div><div class="list">'
+        '<div>●1个896线双光路图像级激光雷达,3个高精度固态激光雷达</div>'
+        '<div>●1个192线激光雷达○1个固态激光雷达</div></div></div>'
+    )
+    h_doc = tables.hima_table("zunjie", "s800", s800.encode())
+    assert h_doc["trims"][0]["values"]["车外摄像头数量"] == "11"
+    assert h_doc["trims"][0]["values"]["激光雷达数量"] == "4"
+    assert "激光雷达数量" not in h_doc["trims"][1]["values"]
+
+
+def test_hongqi_jetour_and_exeed_adapters_parse_valid_and_reject_presale_or_expressions():
+    # Hongqi
+    hq_menu_raw = json.dumps({"data": [{"seriesCode": "HS5"}, {"seriesCode": "UNKNOWN"}]}).encode()
+    assert tables.hongqi_menu(hq_menu_raw) == ["HS5"]
+    hq_param = {
+        "seriesInfo": [
+            [{"t": "所有车系"}, {"t": "两驱旗韵Pro版"}, {"t": "四驱旗享Pro版"}],
+            [{"t": "指导价格"}, {"t": "17.68万元"}, {"t": "20.38万元"}],
+        ],
+        "configInfo": [{"t": "基本参数", "l": [
+            [{"t": "长x宽x高（mm）"}, {"t": "4785x1905x1700", "s": {"gridColumn": "span 2"}}],
+            [{"t": "轴距（mm）"}, {"t": 2870, "s": {"gridColumn": "span 2"}}],
+            [{"t": "接近角/离去角（°）"}, {"t": "18/21", "s": {"gridColumn": "span 2"}}],
+            [{"t": "整备质量（kg）"}, {"t": 1710}, {"t": 1805}],
+        ]}],
+    }
+    hq_raw = json.dumps({"data": [{"type": "5", "parameter": json.dumps(hq_param, ensure_ascii=False)}]}).encode()
+    hq_doc = tables.hongqi_table("HS5", hq_raw)
+    assert hq_doc["series"] == "红旗HS5" and hq_doc["url"] == "https://hongqi.faw.cn/ParameterConfig/HS5"
+    assert [t["price"] for t in hq_doc["trims"]] == ["17.68", "20.38"]
+    assert hq_doc["trims"][1]["values"]["整备质量(kg)"] == "1805"
+    assert hq_doc["trims"][0]["values"]["离去角(°)"] == "21"
+    # Reject presale-only Hongqi sheet
+    presale_param = json.loads(json.dumps(hq_param))
+    presale_param["seriesInfo"][1][0]["t"] = "预售价格"
+    presale_raw = json.dumps({"data": [{"type": "5", "parameter": json.dumps(presale_param, ensure_ascii=False)}]}).encode()
+    with pytest.raises(ValueError):
+        tables.hongqi_table("HS5", presale_raw)
+
+    # Jetour
+    jt_menu_html = b'<a href="/vehicles/X70PLUS2024/"></a><a href="/vehicles/x70plus2024/"></a>'
+    assert tables.jetour_menu(jt_menu_html) == ["X70PLUS2024"]
+    jt_raw = json.dumps({
+        "success": True,
+        "data": [{
+            "seriesName": "全新一代捷途X70PLUS",
+            "modelName": "精英版",
+            "carPrice": "111900",
+            "powerAssembly": "1.5TCI-6DCT",
+            "config": [{"name": "■基本参数", "children": [
+                {"name": "长*宽*高(mm)", "value": "4749*1900*1720"},
+                {"name": "轴距（mm）", "value": "2745"},
+                {"name": "最大满载质量(kg)", "value": "2190"},
+                {"name": "接近角(o)", "value": "20"},
+            ]}],
+        }],
+    }, ensure_ascii=False).encode()
+    jt_doc = tables.jetour_table("X70PLUS2024", jt_raw)
+    assert jt_doc["series"] == "捷途X70 PLUS" and jt_doc["trims"][0]["price"] == "11.19"
+    assert jt_doc["trims"][0]["values"]["满载质量(kg)"] == "2190"
+    assert jt_doc["trims"][0]["values"]["接近角(°)"] == "20"
+
+    # Exeed
+    ex_home = ('<script type="application/json">' + json.dumps([
+        {"name": "星途揽月C-DM", "link": "/xt/lanyue_c_dm/"},
+        {"name": "其他品牌", "link": "https://evil.invalid/a/"},
+    ], ensure_ascii=False) + "</script>").encode()
+    assert tables.exeed_menu(ex_home) == [("lanyue_c_dm", "/xt/lanyue_c_dm", "星途揽月C-DM")]
+    ex_html = """<script>
+      var carList = [
+        // comment line with "quotes"
+        { 'name': '星途揽月C-DM', 'type': 'Max四驱-6座', "price": "20.99",
+          "size": "5010×1940×1800", "wheelbase": "2900", "wheeltread": "1644/1644", "quality": "2320", },
+      ]
+      var config = [
+        { value: 'size', label: '长×宽×高(mm)' },
+        { value: 'wheelbase', label: '轴距(mm)' },
+        { value: 'wheeltread', label: '轮距(前/后)(mm)' },
+        { value: 'quality', label: '整备质量(kg)' },
+        { value: 'a1', label: 'a1' }, { value: 'a2', label: 'a2' }, { value: 'a3', label: 'a3' },
+        { value: 'a4', label: 'a4' }, { value: 'a5', label: 'a5' }, { value: 'a6', label: 'a6' },
+      ];
+    </script>""".encode()
+    ex_doc = tables.exeed_table("lanyue_c_dm", "/xt/lanyue_c_dm", "星途揽月C-DM", ex_html)
+    assert ex_doc["series"] == "星途揽月C-DM" and ex_doc["trims"][0]["price"] == "20.99"
+    assert ex_doc["trims"][0]["values"]["前轮距(mm)"] == "1644"
+    # Yuan-suffixed price string must parse cleanly without ValueError
+    ex_yuan_doc = tables.exeed_table("lanyue_c_dm", "/xt/lanyue_c_dm", "星途揽月C-DM", ex_html.replace(b'"20.99"', '"209900元"'.encode()))
+    assert ex_yuan_doc["trims"][0]["price"] == "20.99"
+    # Static JS parser must reject expressions/calls
+    with pytest.raises(ValueError):
+        tables.exeed_table("lanyue_c_dm", "/xt/lanyue_c_dm", "星途揽月C-DM", ex_html.replace(b'"2900"', b'eval("1")'))
+
+
+def test_arcfox_adapter_and_front_seat_flat_extraction():
+    # General extractor: accepts standard/optional front-row flat folding, rejects rear-row & single-seat-only
+    assert tables.extract("前排座椅放倒（成床）", "●") == {"前排座椅放平": "●"}
+    assert tables.extract("前排座椅放平（成床）", "标配") == {"前排座椅放平": "●"}
+    assert tables.extract("前排座椅放平", "○") == {"前排座椅放平": "○"}
+    assert tables.extract("第一排座椅向后放平", "●") == {"前排座椅放平": "●"}
+    assert tables.extract("第一排座椅向后放平", "●仅副驾") == {}
+    assert tables.extract("前排座椅放倒（成床）", "-") == {}
+    assert tables.extract("后排座椅放倒及4/6折叠", "●") == {}
+
+    page_html = """<script>
+      this.S5 = [
+        {carname:'535PLUS换电版（电池租用）',carprices1:'¥6.48万',carprices3:'¥5.83万',car_version_id:2004},
+        {carname:'535PLUS换电版（整车购买）',carprices1:'¥10.48万',carprices3:'¥8.83万',car_version_id:2416},
+        {carname:'560MAX+',carprices1:'¥9.98万',carprices3:'¥9.38万',car_version_id:2001},
+        {carname:'535PLUS换电版（电池租用）',carprices1:'¥6.48万',carprices3:'¥5.83万',car_version_id:2004}
+      ];
+    </script>""".encode()
+    assert tables.arcfox_page_trims(page_html) == [
+        (2004, "535PLUS换电版(电池租用)", "6.48"),
+        (2416, "535PLUS换电版(整车购买)", "10.48"),
+        (2001, "560MAX+", "9.98"),
+    ]
+    # Must reject promotional-only carprices3 without official carprices1/carprices
+    promo_only = b"{carname:'560MAX+',carprices3:'\xc2\xa59.38\xe4\xb8\x87',car_version_id:2001}"
+    with pytest.raises(ValueError):
+        tables.arcfox_page_trims(promo_only)
+
+    api_json = json.dumps({
+        "status": 1,
+        "data": [{
+            "specifications_name": "整车参数",
+            "specifications": [{
+                "label": "基本参数",
+                "information": [
+                    {"label": "长×宽×高（mm）", "parameters": [
+                        {"car_version_id": 2004, "car": "4916×1900×1480"},
+                        {"car_version_id": 2416, "car": "4916×1900×1480"},
+                        {"car_version_id": 2001, "car": "4916×1900×1480"},
+                    ]},
+                    {"label": "轴距（mm）", "parameters": [
+                        {"car_version_id": 2004, "car": "2876"},
+                        {"car_version_id": 2416, "car": "2876"},
+                        {"car_version_id": 2001, "car": "2876"},
+                    ]},
+                    {"label": "前排座椅放倒（成床）", "parameters": [
+                        {"car_version_id": 2004, "car": "●"},
+                        {"car_version_id": 2416, "car": "●"},
+                        {"car_version_id": 2001, "car": "●"},
+                    ]},
+                ],
+            }],
+        }],
+    }, ensure_ascii=False).encode()
+    doc = tables.arcfox_table("s3", page_html, api_json)
+    assert doc["series"] == "极狐贝塔S3"
+    assert doc["url"] == "https://www.arcfox.com.cn/deployment-ARCFOXS3.html"
+    assert [t["price"] for t in doc["trims"]] == ["6.48", "10.48", "9.98"]
+    assert all(t["values"]["前排座椅放平"] == "●" for t in doc["trims"])
+    assert doc["trims"][2]["values"]["轴距(mm)"] == "2876"

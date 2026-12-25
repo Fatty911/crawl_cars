@@ -6,7 +6,7 @@ from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
-from urllib.parse import quote_plus
+from urllib.parse import quote, quote_plus
 import re
 import time
 import unicodedata
@@ -47,6 +47,54 @@ BYD_MENU = "https://cms-api.byd.com/car/byd/cn/getGoodsListForTestDriver?salesNe
 BYD_COMPARE = "https://www.byd.com/cn/parameter-comparison?goodsId={}"
 ZEEKR_CONFIG = "https://www.zeekrlife.com/config"
 ZEEKR_MODEL = "https://www.zeekrlife.com/config?modelYearCode={}&modelInfoId={}"
+HONGQI_MENU = "https://hongqi.faw.cn/frontapi/carSeries/query?version=2"
+HONGQI_DETAIL = "https://hongqi.faw.cn/frontapi/display/{}?version=2"
+HONGQI_PAGE = "https://hongqi.faw.cn/ParameterConfig/{}"
+HONGQI_SLUGS = {
+    "HS5": ("hs5", "红旗HS5"),
+    "H9": ("h9", "红旗H9"),
+    "HQ9": ("hq9", "红旗HQ9"),
+    "HS7": ("hs7", "红旗HS7"),
+    "H6": ("h6", "红旗H6"),
+    "HS6": ("hs6", "红旗HS6"),
+    "newh5": ("newh5", "红旗H5"),
+    "E-QM5": ("e-qm5", "红旗E-QM5"),
+    "HS3": ("hs3", "红旗HS3"),
+    "EH7": ("eh7", "红旗EH7"),
+    "G919": ("g919", "红旗G919"),
+    "天工05": ("tiangong05", "红旗天工05"),
+    "天工06": ("tiangong06", "红旗天工06"),
+    "天工07": ("tiangong07", "红旗天工07"),
+    "天工08": ("tiangong08", "红旗天工08"),
+    "全新红旗H7": ("h7", "红旗H7"),
+    "红旗国礼": ("guoli", "红旗金葵花国礼"),
+    "红旗国雅": ("guoya", "红旗金葵花国雅"),
+    "红旗国耀": ("guoyao", "红旗金葵花国耀"),
+    "红旗国悦": ("guoyue", "红旗国悦"),
+}
+JETOUR_HOME = "https://www.jetour.com.cn/"
+JETOUR_API = "https://manager.jetour.com.cn/cmsapi/business/carModelConfig/carModelInfo/{}"
+JETOUR_PAGE = "https://www.jetour.com.cn/vehicles/{}/"
+EXEED = "https://www.exeedcars.com"
+ARCFOX = "https://www.arcfox.com.cn/"
+ARCFOX_API = ARCFOX + "extremefoxapi/parameterapp/json_comparison_upgrade_get?car_version_id_list={}"
+ARCFOX_PAGES = {
+    "s3": ("deployment-ARCFOXS3.html", "极狐贝塔S3"),
+    "news5": ("deployment-ARCFOXNewS5.html", "极狐 阿尔法S5"),
+    "s5": ("deployment-ARCFOXS5.html", "极狐 阿尔法S5"),
+    "t5new": ("deployment-ARCFOXT5.html", "极狐 阿尔法T5"),
+    "t5": ("deployment-T5.html", "极狐 阿尔法T5"),
+    "t7": ("deployment-ARCFOXT7.html", "极狐 阿尔法T7"),
+    "t1": ("configura-T1.html", "极狐贝塔T1"),
+    "t6": ("configura-T6.html", "极狐 阿尔法T6"),
+    "s6": ("deployment-S6.html", "极狐 阿尔法S6"),
+    "v9": ("deployment-V9.html", "问道V9"),
+    "kaolas": ("deployment-kaolaS.html", "极狐考拉S"),
+    "forests_pro": ("deployment-forestS-PRO.html", "极狐 阿尔法S"),
+    "forests": ("deployment-forestS.html", "极狐 阿尔法S"),
+    "forestt_pro": ("deployment-forestT-PRO.html", "极狐 阿尔法T"),
+    "forestt": ("deployment-forestT.html", "极狐 阿尔法T"),
+}
 
 
 def compact(value):
@@ -77,13 +125,17 @@ def price(value):
 def extract(label, value):
     """Only take unambiguous values in known units. Do not expand a dash to 'no'."""
     name, text = re.sub(r"\*\d+$", "", plain(label)), plain(value)
-    if text in {"", "-", "−", "—", "None", "待定"}:
+    if text in {"", "-", "−", "—", "None", "待定", "NA", "N/A"}:
         return {}
-    if re.fullmatch(r"长[/×*]?宽[/×*]?高\(mm\)", name):
-        match = re.fullmatch(r"(\d{4})[/×*](\d{4})[/×*](\d{4})", text)
+    if re.fullmatch(r"长[/×*x]?宽[/×*x]?高\(mm\)", name, re.I):
+        match = re.fullmatch(r"(\d{4})[/×*x](\d{4})[/×*x](\d{4})", text, re.I)
         return dict(zip(("长(mm)", "宽(mm)", "高(mm)"), match.groups())) if match else {}
-    if re.fullmatch(r"前/后轮距\(mm\)", name) and re.fullmatch(r"\d{4}/\d{4}", text):
+    if re.fullmatch(r"(?:前/后轮距|轮距\(前/后\))\(mm\)", name, re.I) and re.fullmatch(r"\d{4}/\d{4}", text):
         return dict(zip(("前轮距(mm)", "后轮距(mm)"), text.split("/")))
+    if re.fullmatch(r"接近角/离去角(?:\([°度o]\))?", name, re.I):
+        angles = re.fullmatch(r"(\d+(?:\.\d+)?)[°度]?/(\d+(?:\.\d+)?)[°度]?", text)
+        if angles and 1 <= float(angles[1]) <= 90 and 1 <= float(angles[2]) <= 90:
+            return {"接近角(°)": angles[1], "离去角(°)": angles[2]}
     if name == "车身结构":
         body = re.match(r"^(\d)门(\d{1,2})座", text)
         if body and 2 <= int(body[1]) <= 6 and 1 <= int(body[2]) <= 12:
@@ -92,10 +144,34 @@ def extract(label, value):
         wb = re.match(r"^(\d{4})/", text)
         if wb and 1200 <= int(wb[1]) <= 6000:
             return {"轴距(mm)": wb[1]}
-    if re.fullmatch(r"最大输出总功率\(kW\)/总扭矩\(N[·.*・]?m\)", name, re.I):
+    if re.fullmatch(r"(?:最大输出总功率\(kW\)/总扭矩\(N[·.*・]?m\)|电机最大功率/最大扭矩\(kW/N[·.*・]?m\))", name, re.I):
         pair = re.fullmatch(r"(\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)", text)
         if pair and 0 < float(pair[1]) <= 2000 and 0 < float(pair[2]) <= 4000:
             return {"电动机总功率(kW)": pair[1], "电动机总扭矩(N·m)": pair[2]}
+    if re.fullmatch(r"(?:电动机最大功率|电机功率)\(kW\)", name, re.I):
+        axles = {}
+        pair_pw = re.fullmatch(r"前:?(\d+(?:\.\d+)?)[,，/]*后:?(\d+(?:\.\d+)?)", text)
+        single_pw = re.fullmatch(r"(前|后):?(\d+(?:\.\d+)?)", text)
+        if pair_pw:
+            if 0 < float(pair_pw[1]) <= 1500 and 0 < float(pair_pw[2]) <= 1500:
+                axles["前电动机最大功率(kW)"] = pair_pw[1]
+                axles["后电动机最大功率(kW)"] = pair_pw[2]
+        elif single_pw and 0 < float(single_pw[2]) <= 1500:
+            axles[single_pw[1] + "电动机最大功率(kW)"] = single_pw[2]
+        if axles:
+            return axles
+    if re.fullmatch(r"(?:电动机最大扭矩|电机扭矩)\(N[·.*・]?m\)", name, re.I):
+        axles = {}
+        pair_tq = re.fullmatch(r"前:?(\d+(?:\.\d+)?)[,，/]*后:?(\d+(?:\.\d+)?)", text)
+        single_tq = re.fullmatch(r"(前|后):?(\d+(?:\.\d+)?)", text)
+        if pair_tq:
+            if 0 < float(pair_tq[1]) <= 3000 and 0 < float(pair_tq[2]) <= 3000:
+                axles["前电动机最大扭矩(N·m)"] = pair_tq[1]
+                axles["后电动机最大扭矩(N·m)"] = pair_tq[2]
+        elif single_tq and 0 < float(single_tq[2]) <= 3000:
+            axles[single_tq[1] + "电动机最大扭矩(N·m)"] = single_tq[2]
+        if axles:
+            return axles
     if re.fullmatch(r"风阻系数(?:\(Cd\))?", name, re.I) and re.fullmatch(r"0\.\d{2,4}", text):
         if 0.1 <= float(text) <= 0.9:
             return {"风阻系数(Cd)": text}
@@ -111,7 +187,7 @@ def extract(label, value):
             return {"百公里耗电量(kWh/100km)": (cycle.upper() + ":" if cycle else "") + value}
     # Explicit labels only: a trim price, chip suffix or the number of lines
     # in a lidar is not a count of installed devices.
-    simple = text.removeprefix("●")
+    simple = text.removeprefix("●").replace("\u2060", "")
     if name in {"电池类型", "动力电池类型"} and re.fullmatch(
             r"(?:三元锂|磷酸铁锂|磷酸锰铁锂|钠离子|钴酸锂)(?:电池)?", simple):
         return {"电池类型": simple.removesuffix("电池") + "电池"}
@@ -121,35 +197,70 @@ def extract(label, value):
     if name == "供油方式" and simple in {"直喷", "缸内直喷", "多点电喷", "混合喷射"}:
         return {name: simple}
     if name in {"车载智能芯片", "座舱芯片", "智能座舱芯片", "车机芯片"}:
-        if re.fullmatch(r"(?:高通骁龙|MTK?|NVIDIA)[A-Za-z0-9-]{3,20}", simple):
+        if re.fullmatch(r"(?:高通(?:骁龙)?|MTK?|NVIDIA)[A-Za-z0-9-]{3,20}", simple):
             return {"车载智能芯片": simple}
-    if name in {"前悬架类型", "后悬架类型", "前悬挂形式", "后悬挂形式"}:
+    if name in {"前悬架类型", "后悬架类型", "前悬挂形式", "后悬挂形式", "前悬架", "后悬架"}:
         if re.fullmatch(r"[\u4e00-\u9fffA-Za-z-]{2,20}悬[挂架]", simple):
             return {name[0] + "悬挂形式": simple}
+    if name in {"前/后悬架类型", "悬架系统(前/后)", "悬架形式", "悬架系统"} and "/" in simple:
+        parts = [p.strip() for p in simple.split("/", 1)]
+        front = re.sub(r"^前:?", "", parts[0])
+        rear = re.sub(r"^后:?", "", parts[1])
+        if (re.fullmatch(r"[\u4e00-\u9fffA-Za-z-]{2,20}悬[挂架]", front)
+                and re.fullmatch(r"[\u4e00-\u9fffA-Za-z-]{2,20}悬[挂架]", rear)):
+            return {"前悬挂形式": front, "后悬挂形式": rear}
+    if re.fullmatch(
+        r"(?:前排|第一排)座椅(?:(?:一键|180[°度]?|全平|纯平|向后)?(?:放平|躺平)(?:\(成床\))?|(?:全平|纯平)?放倒\(成床\))",
+        name,
+    ):
+        if text in {"●", "标配", "标准配置", "支持"}:
+            return {"前排座椅放平": "●"}
+        if text in {"○", "选装", "选配"}:
+            return {"前排座椅放平": "○"}
     count = re.fullmatch(r"(毫米波雷达|超声波雷达|激光雷达|扬声器|车外摄像头|车内摄像头|摄像头)(?:数量|总数)?(?:\([个颗只]\))?", name)
-    if name == "毫米波雷达":
+    if name in {"毫米波雷达", "毫米波雷达(个)", "毫米波雷达数量"}:
         # The distributed set is included in, not in addition to, the stated total.
-        radar = re.fullmatch(r"●?([1-9]\d?)个(?:(?:4D)?毫米波雷达(?:\(含\d套分布式毫米波雷达\))?|\(4D毫米波雷达\))", text)
+        radar = re.fullmatch(
+            r"●?\(?([1-9]\d?)个(?:(?:4D)?毫米波雷达(?:[,，]?\(?含\d套分布式(?:毫米波)?雷达\)?)?|\(4D毫米波雷达\))\)?",
+            text)
         if radar:
             return {"毫米波雷达数量": radar[1]}
-    if count and re.fullmatch(r"\d{1,2}(?:个|颗|只|个?" + count[1] + r")?", simple):
-        amount = re.search(r"\d+", simple)[0]
+    unwrapped = simple[1:-1] if simple.startswith("(") and simple.endswith(")") else simple
+    if count and re.fullmatch(r"\d{1,2}(?:个|颗|只|个?" + count[1] + r")?", unwrapped):
+        amount = re.search(r"\d+", unwrapped)[0]
         if int(amount) < 80:
             return {count[1] + "数量": amount}
     for pattern, field, limit in (
-        (r"(?:发动机)?最大扭矩\(N[·.*・]m(?:/rpm|/r/min)?\)", "最大扭矩(N·m)", 2000),
-        (r"最大功率\(kW/(?:rpm|r/min)\)", "最大功率(kW)", 1500),
+        (r"(?:发动机)?最大扭矩\(N[·.*・]m(?:(?:/|@)(?:rpm|r/min))?\)", "最大扭矩(N·m)", 2000),
+        (r"发动机扭矩\(N[·.*・]m\)", "最大扭矩(N·m)", 2000),
+        (r"最大功率\(kW(?:/(?:rpm|r/min))?\)", "最大功率(kW)", 1500),
         (r"最大功率\(Ps/(?:rpm|r/min)\)", "最大马力(Ps)", 2000),
-        (r"电动机总功率\(kW\)", "电动机总功率(kW)", 2000),
-        (r"电动机总扭矩\(N[·.*・]m\)", "电动机总扭矩(N·m)", 4000),
-        (r"发动机最大功率\(kW(?:/rpm)?\)", "最大功率(kW)", 1500),
-        (r"发动机最大马力\(Ps(?:/rpm)?\)", "最大马力(Ps)", 2000),
+        (r"(?:发动机)?最大马力\(Ps(?:/rpm)?\)", "最大马力(Ps)", 2000),
+        (r"发动机(?:最大)?功率\(kW(?:/rpm)?\)", "最大功率(kW)", 1500),
+        (r"(?:发动机)?最大净功率\(kW(?:/rpm)?\)", "最大净功率(kW)", 1500),
+        (r"(?:电动机总功率|(?:驱动)?电机(?:总功率|最大功率|峰值功率))\(kW\)", "电动机总功率(kW)", 2000),
+        (r"(?:电动机总扭矩|(?:驱动)?电机(?:总扭矩|最大扭矩|峰值扭矩))\(N[·.*・]?m\)", "电动机总扭矩(N·m)", 4000),
+        (r"前(?:置)?电动?机最大功率\(kW\)", "前电动机最大功率(kW)", 1500),
+        (r"后(?:置)?电动?机最大功率\(kW\)", "后电动机最大功率(kW)", 1500),
+        (r"前(?:置)?电动?机最大扭矩\(N[·.*・]?m\)", "前电动机最大扭矩(N·m)", 3000),
+        (r"后(?:置)?电动?机最大扭矩\(N[·.*・]?m\)", "后电动机最大扭矩(N·m)", 3000),
+        (r"系统(?:最大|综合)功率\(kW\)", "系统综合功率(kW)", 2500),
+        (r"系统(?:最大|综合)扭矩\(N[·.*・]?m\)", "系统综合扭矩(N·m)", 4000),
     ):
         if re.fullmatch(pattern, name, re.I):
-            value = re.fullmatch(r"(\d+(?:\.\d+)?)(?:/\d{3,5}(?:[~-]\d{3,5})?)?", text)
+            value = re.fullmatch(r"(\d+(?:\.\d+)?)(?:(?:/|@)\d{3,5}(?:[~-]\d{3,5})?)?", text)
             if value and 0 < float(value[1]) <= limit:
                 return {field: value[1]}
-    if re.match(r"^(?:直流快充时间|快充(?:充电)?(?:时间|时长))", name):
+    if re.fullmatch(r"(?:六合一)?驱动电机总功率", name):
+        pw = re.fullmatch(r"(\d+(?:\.\d+)?)(?:千瓦|kW)", text, re.I)
+        if pw and 0 < float(pw[1]) <= 2000:
+            return {"电动机总功率(kW)": pw[1]}
+    if re.fullmatch(r"(?:六合一)?驱动电机总扭矩", name):
+        tq = re.fullmatch(r"(\d+(?:\.\d+)?)(?:牛[·.]?米|N[·.*・]?m)", text, re.I)
+        if tq and 0 < float(tq[1]) <= 4000:
+            return {"电动机总扭矩(N·m)": tq[1]}
+    if (re.match(r"^(?:直流快充时间|快充(?:充电)?(?:时间|时长))", name)
+            or re.match(r"^(?:SOC)?\d{1,2}%[-~至充]+\d{2,3}%(?:SOC)?(?:直流)?快充(?:充电)?(?:时间|时长)", name, re.I)):
         span = re.search(r"(?:SOC)?(\d{1,2})%[-~至充]+(\d{2,3})%", name, re.I)
         if span and 0 <= int(span[1]) < int(span[2]) <= 100:
             values = {"快充电量(%)": span[1] + "-" + span[2]}
@@ -157,32 +268,44 @@ def extract(label, value):
             if duration and ("分钟" in name + text or "min" in (name + text).lower()):
                 values["快充时间[min]"] = duration[1]
             return values
+    if name == "电池快充电量范围(%)":
+        rng = re.fullmatch(r"(\d{1,2})[-~](\d{2,3})", text)
+        if rng and 0 <= int(rng[1]) < int(rng[2]) <= 100:
+            return {"快充电量(%)": rng[1] + "-" + rng[2]}
     if name in {"电池温度管理系统(低温加热、APP远程预加热)", "电池温度管理系统(低温加热)"} and text == "●":
         return {"电池温度管理": "低温加热"}
     if name == "动力电池冷却方式" and text in {"风冷", "液冷", "直冷"}:
         return {"电池冷却方式": text}
     if name == "电芯品牌" and re.fullmatch(r"[\u4e00-\u9fffA-Za-z0-9()]{2,30}", text):
         return {"电芯品牌": text}
+    if re.fullmatch(r"油箱容积\(L\)", name, re.I):
+        tank = re.fullmatch(r"(\d+(?:\.\d+)?)(?:L|升)?(?:,高压油箱)?", text, re.I)
+        if tank and 1 <= float(tank[1]) <= 300:
+            return {"油箱容积(L)": tank[1]}
     for pattern, field, units, low, high in [
         (r"长(?:度)?(?:\(mm\))?", "长(mm)", r"毫米|mm", 2000, 7000),
         (r"宽(?:度)?(?:\(mm\))?", "宽(mm)", r"毫米|mm", 1000, 3000),
         (r"高(?:度)?(?:\(mm\))?", "高(mm)", r"毫米|mm", 800, 4000),
         (r"轴距(?:\(mm\))?", "轴距(mm)", r"毫米|mm", 1200, 6000),
+        (r"前轮距(?:\(mm\))?", "前轮距(mm)", r"毫米|mm", 800, 3000),
+        (r"后轮距(?:\(mm\))?", "后轮距(mm)", r"毫米|mm", 800, 3000),
         (r"整备质量(?:\(kg\))?", "整备质量(kg)", r"公斤|kg", 400, 6000),
-        (r"满载质量(?:\(kg\))?", "满载质量(kg)", r"公斤|kg", 500, 9000),
-        (r"最小转弯半径(?:\(m\))?", "最小转弯半径(m)", r"米|m", 2, 15),
-        (r"(?:动力)?电池(?:总电量|电量|能量)(?:\(kWh\))?", "电池能量(kWh)", r"千瓦时|kWh", 1, 300),
+        (r"(?:最大)?满载质量(?:\(kg\))?", "满载质量(kg)", r"公斤|kg", 500, 9000),
+        (r"(?:最小)?转弯半径(?:\(m\))?", "最小转弯半径(m)", r"米|m", 2, 15),
+        (r"(?:动力)?电池(?:总电量|电量|能量|容量)\*?(?:\(kWh\))?", "电池能量(kWh)", r"千瓦时|kWh", 1, 300),
         (r"最高车速(?:\(km/h\)|km/h)?", "最高车速(km/h)", r"公里/小时|km/h", 60, 500),
         (r"(?:0[-~]100km/h加速时间|百公里加速时间|零百加速)(?:\(s\))?", "百公里加速(s)", r"秒|s", 1, 60),
         (r"车门数(?:\(个\))?", "车门数(个)", "门|个", 2, 6),
         (r"座位数(?:\(个\))?", "座位数(个)", "座|个", 1, 12),
-        (r"接近角(?:\(°\)|\(度\))?", "接近角(°)", "°|度", 1, 90),
-        (r"离去角(?:\(°\)|\(度\))?", "离去角(°)", "°|度", 1, 90),
-        (r"油箱容积\(L\)", "油箱容积(L)", "L|升", 1, 300),
+        (r"接近角(?:\([°度o]\))?", "接近角(°)", "°|度", 1, 90),
+        (r"离去角(?:\([°度o]\))?", "离去角(°)", "°|度", 1, 90),
+        (r"最小离地间隙\(mm\)", "最小离地间隙(mm)", r"毫米|mm", 50, 500),
+        (r"满载最小离地间隙\(mm\)", "满载最小离地间隙(mm)", r"毫米|mm", 50, 500),
     ]:
         if not re.fullmatch(pattern, name, re.I):
             continue
-        match = re.fullmatch(r"(\d+(?:\.\d+)?)(?:" + units + r")?", text, re.I)
+        candidate = simple if field == "电池能量(kWh)" else text
+        match = re.fullmatch(r"(\d+(?:\.\d+)?)(?:" + units + r")?", candidate, re.I)
         if match and low <= float(match[1]) <= high:
             return {field: match[1]}
     return {}
@@ -576,16 +699,34 @@ def hima_table(brand, slug, raw, *, aito=False):
                 return entries[label][i] if entries.get(label) else ""
 
             # Only sum an exhaustive, disjoint set of exterior positions.
-            positions = value("高感知摄像头")
-            if re.fullmatch(r"●前视×\d个[+,]后视×\d个[+,]侧视×\d个(?:[+,]环视×\d个)?", positions):
-                counts = re.findall(r"×(\d)个", positions)
-                surround = re.fullmatch(r"●(\d)个", value("全景摄像头"))
-                if len(counts) == 3 and surround:
-                    counts.append(surround[1])
-                if len(counts) == 4 and all(int(n) for n in counts):
-                    total = str(sum(map(int, counts)))
+            positions = value("高感知摄像头") or value("高感知摄像头(个)")
+            pos_inner = positions.removeprefix("●")
+            if pos_inner.startswith("(") and pos_inner.endswith(")"):
+                pos_inner = pos_inner[1:-1]
+            pos_parts = re.findall(r"(前视|后视|侧视|环视)×?(\d)个?", pos_inner)
+            if pos_parts and re.fullmatch(r"(?:(?:前视|后视|侧视|环视)×?\d个?[+,，]?)+", pos_inner):
+                by_pos = {}
+                for pos_name, pos_cnt in pos_parts:
+                    if pos_name in by_pos:
+                        by_pos = {}
+                        break
+                    by_pos[pos_name] = int(pos_cnt)
+                if set(by_pos) == {"前视", "后视", "侧视"}:
+                    surround = re.fullmatch(r"●?\(?(\d)个\)?", value("全景摄像头"))
+                    if surround:
+                        by_pos["环视"] = int(surround[1])
+                if set(by_pos) == {"前视", "后视", "侧视", "环视"} and all(by_pos.values()):
+                    total = str(sum(by_pos.values()))
                     require(trim["values"].get("车外摄像头数量", total) == total)
                     trim["values"]["车外摄像头数量"] = total
+            lidar_text = value("激光雷达")
+            if lidar_text.startswith("●") and "○" not in lidar_text and "舱内" not in lidar_text:
+                lidar_parts = re.findall(r"(\d+)个[^○,，]*激光雷达", lidar_text)
+                if lidar_parts and re.fullmatch(r"●(?:[,，]?\d+个[^○,，]*激光雷达)+", lidar_text):
+                    lidar_total = str(sum(map(int, lidar_parts)))
+                    if 0 < int(lidar_total) < 20:
+                        require(trim["values"].get("激光雷达数量", lidar_total) == lidar_total)
+                        trim["values"]["激光雷达数量"] = lidar_total
             seat = re.search("([五六])座$", trim["name"])
             if seat:
                 count = "5" if seat[1] == "五" else "6"
@@ -651,18 +792,21 @@ def chery_table(slug, raw):
     text = raw.decode("utf8")
     doc = BeautifulSoup(text, "html.parser")
     title = compact(doc.title.get_text())
-    match = re.fullmatch(r"((?:全新一代|第[一二三四五六七八九十]代)?(瑞虎|艾瑞泽)([0-9]+)([^<>]{0,17}))配置表?", title)
+    match = re.fullmatch(
+        r"((?:(20\d\d)款)?(?:全新(?:一代)?|第[一二三四五六七八九十]代)?(瑞虎|艾瑞泽)([0-9]+)([^<>]{0,17}))配置表?",
+        title)
     require(match)
-    series = match[2] + match[3]
-    require(slug.startswith(("tiggo" if match[2] == "瑞虎" else "arrizo") + match[3]))
+    title_year = match[2] or ""
+    series = match[3] + match[4]
+    require(slug.startswith(("tiggo" if match[3] == "瑞虎" else "arrizo") + match[4]))
     # A family number alone is not a series identity. A suffix such as
     # 5x, 7L or 9X can identify a different product at a similar price.
-    suffix = re.match(r"[A-Za-z]+", match[4])
+    suffix = re.match(r"[A-Za-z]+", match[5])
     if suffix:
         tail = suffix[0]
         require(tail.upper() in {"PLUS", "PRO", "X", "L"})
-        require(slug.startswith(("tiggo" if match[2] == "瑞虎" else "arrizo") +
-                                match[3] + tail.lower()))
+        require(slug.startswith(("tiggo" if match[3] == "瑞虎" else "arrizo") +
+                                match[4] + tail.lower()))
         series += " " + tail.upper() if tail.upper() in {"PLUS", "PRO"} else tail
     tokens = re.split(r"\bvar\s+configJson\s*=\s*", text)
     require(len(tokens) == 2)
@@ -683,7 +827,7 @@ def chery_table(slug, raw):
         year = re.match(r"(20\d\d)款", name)
         power = next((plain(v) for k, v in items if plain(k) in {"动力总成", "动总"}), "")
         trims.append(dict(name=compact(name), price=price(prices[0]), values=fields,
-                          year=year[1] if year else "", power=power[:45]))
+                          year=year[1] if year else title_year, power=power[:45]))
     return catalogue_table(series, title, CHERY + slug + "/carconfig/", hashlib.sha256(raw).hexdigest(), trims)
 
 
@@ -1014,8 +1158,14 @@ def galaxy_table(slug, raw):
     if name_row is None or not name_row.get("data"):
         raise ValueError("missing model header")
     # Never accept promotional 限时先享指导价 / 限时指导价 as official MSRP.
-    price_row = next((r for r in fixed if compact(r.get("name", "")) in {"上市指导价", "官方指导价", "厂商指导价", "建议零售价"}), None)
+    price_row = next(
+        (r for r in fixed
+         if re.fullmatch(r"(?:上市指导价|官方指导价|厂商指导价|建议零售价)(?:\(元\)|\(万元\))?",
+                         compact(r.get("name", "")))),
+        None,
+    )
     require(price_row is not None)
+    price_in_wan = "万元" in compact(price_row.get("name", ""))
     names = [compact(v) for v in name_row["data"]]
     prices = [compact(v) for v in price_row["data"]]
     width = len(names)
@@ -1041,7 +1191,9 @@ def galaxy_table(slug, raw):
         fields = catalogue_fields(entries[i])
         if len(fields) < 2:
             continue
-        p_text = re.sub(r"[¥,起]", "", prices[i])
+        p_text = re.sub(r"[¥￥,起]", "", prices[i])
+        if price_in_wan and p_text and "万" not in p_text and not p_text.endswith("元"):
+            p_text += "万"
         trims.append(dict(name=names[i], price=price(p_text), values=fields, year=year))
     return catalogue_table(series, title, GALAXY + slug, hashlib.sha256(raw).hexdigest(), trims)
 
@@ -1339,6 +1491,454 @@ def zeekr_table(code, mid, alias, year_name, raw):
     return catalogue_table(series, compact(alias), ZEEKR_MODEL.format(code, mid), hashlib.sha256(raw).hexdigest(), trims)
 
 
+def _expand_hq_row(cells):
+    expanded = []
+    for cell in cells:
+        if not isinstance(cell, dict):
+            return None
+        style = cell.get("s")
+        span = 1
+        if isinstance(style, dict) and "gridColumn" in style:
+            gc = str(style["gridColumn"]).strip()
+            m = re.fullmatch(r"span\s+([1-9]\d?)", gc, re.I)
+            if not m:
+                return None
+            span = int(m[1])
+            require(1 <= span <= 24)
+        text = "" if cell.get("t") is None else str(cell.get("t"))
+        expanded.extend([text] * span)
+    return expanded
+
+
+def hongqi_menu(raw):
+    payload = json.loads(raw)
+    items = payload.get("data")
+    require(isinstance(items, list) and items)
+    result = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("seriesCode") or "").strip()
+        if code in HONGQI_SLUGS and code not in seen:
+            seen.add(code)
+            result.append(code)
+    require(result)
+    return result[:24]
+
+
+def hongqi_table(code, raw):
+    require(code in HONGQI_SLUGS)
+    _slug, series = HONGQI_SLUGS[code]
+    payload = json.loads(raw)
+    items = payload.get("data")
+    require(isinstance(items, list) and items)
+    cfg_item = next((x for x in items if isinstance(x, dict) and str(x.get("type")) == "5" and x.get("parameter")), None)
+    require(cfg_item is not None)
+    param = json.loads(cfg_item["parameter"])
+    series_info = param.get("seriesInfo") or []
+    require(len(series_info) >= 2)
+    header = _expand_hq_row(series_info[0])
+    require(header and len(header) >= 2)
+    promo_words = ("限时", "权益", "补贴", "优惠", "置换", "焕新", "一口价")
+    price_row = None
+    for cand in series_info[1:]:
+        exp = _expand_hq_row(cand)
+        if not exp or len(exp) != len(header):
+            continue
+        lbl = compact(exp[0])
+        if (re.match(r"^(?:指导价格|官方指导价|厂商指导价|市场指导价|建议零售价|全国统一零售价|全国零售价|指导价)", lbl)
+                and not any(w in lbl for w in promo_words)):
+            price_row = exp
+            break
+    require(price_row is not None)
+    width = len(header) - 1
+    require(0 < width <= 24)
+    header_year_m = re.search(r"(20\d\d)款", str(header[0]))
+    header_year = header_year_m[1] if header_year_m else ""
+    entries = [[] for _ in range(width)]
+    for sec in param.get("configInfo") or ():
+        sec_title = compact(sec.get("t") or "")
+        if any(skip in sec_title for skip in ("选装", "外饰颜色", "内饰颜色")):
+            continue
+        for row in sec.get("l") or ():
+            exp = _expand_hq_row(row)
+            if not exp or len(exp) != width + 1:
+                continue
+            label = plain(exp[0])
+            if not label or any(w in label for w in promo_words):
+                continue
+            for i in range(width):
+                entries[i].append((label, exp[i + 1]))
+    trims = []
+    for i in range(width):
+        raw_name = compact(header[i + 1])
+        raw_price = re.sub(r"[¥￥,起]", "", compact(price_row[i + 1]))
+        if not raw_name or not raw_price or not re.fullmatch(r"\d+(?:\.\d+)?(?:万元?|元)?", raw_price):
+            continue
+        if "万" not in raw_price and "元" not in raw_price and float(raw_price) < 500:
+            raw_price += "万"
+        fields = catalogue_fields(entries[i])
+        if len(fields) < 3:
+            continue
+        ym = re.search(r"(20\d\d)款", raw_name)
+        year = ym[1] if ym else header_year
+        drive = next((plain(v) for k, v in entries[i] if plain(k) in {"驱动形式", "驱动方式"} and plain(v)), "")
+        item = dict(name=raw_name, price=price(raw_price), values=fields, year=year)
+        if drive:
+            item["drive"] = drive[:16]
+        trims.append(item)
+    url = HONGQI_PAGE.format(quote(code, safe=""))
+    return catalogue_table(series, series, url, hashlib.sha256(raw).hexdigest(), trims)
+
+
+def jetour_menu(raw):
+    text = raw.decode("utf8", "ignore")
+    found = re.findall(r"/vehicles/([A-Za-z0-9_-]{2,35})/", text)
+    priority = (
+        "X70PLUS2024", "X90PRO", "x90plusbeyond", "travelerplus", "xintraveler7",
+        "xintraveler7CDM", "freedom7plus", "xinshanhail7plus", "shanhait2",
+        "shanhait24wd", "shanhail6", "shanhail7", "shanhail9", "dashengQC",
+        "x70honour", "x70beyond", "xinx90", "new_x70s", "2026traveler",
+        "X70L", "X70PLUSGUANJUN26", "traveler", "dasheng", "shanhaiT1siqu",
+    )
+    ordered = []
+    seen = set()
+    for sl in list(priority) + found:
+        low = sl.lower()
+        if low in seen or not re.fullmatch(r"[A-Za-z0-9_-]{2,35}", sl):
+            continue
+        if sl in found or low in {f.lower() for f in found}:
+            seen.add(low)
+            ordered.append(sl)
+    require(ordered)
+    return ordered[:24]
+
+
+def _normalize_jetour_series(raw_name):
+    text = compact(raw_name)
+    text = re.sub(r"^(?:全新一代|全新|第[一二三四五六七八九十]代|20\d\d款|新)", "", text)
+    text = re.sub(r"(\d+)(PLUS|PRO)\b", r"\1 \2", text, flags=re.I)
+    text = re.sub(r"([A-Za-z0-9])(PLUS|PRO)$", r"\1 \2", text, flags=re.I)
+    text = re.sub(r"C-?DM$", "C-DM", text, flags=re.I)
+    if not text.startswith("捷途"):
+        text = "捷途" + text
+    return text.strip()
+
+
+def jetour_table(slug, raw):
+    require(re.fullmatch(r"[A-Za-z0-9_-]{2,35}", slug))
+    payload = json.loads(raw)
+    items = payload.get("data")
+    require(payload.get("success") is True and isinstance(items, list) and 0 < len(items) <= 40)
+    raw_series = str(items[0].get("seriesName") or "").strip()
+    require(raw_series)
+    series = _normalize_jetour_series(raw_series)
+    require(2 <= len(series) <= 40)
+    series_ym = re.search(r"(20\d\d)款?", raw_series)
+    series_year = series_ym[1] if series_ym and 2020 <= int(series_ym[1]) <= 2030 else ""
+    trims = []
+    seen_trims = set()
+    for row in items:
+        if not isinstance(row, dict):
+            continue
+        mname = compact(row.get("modelName") or "")
+        raw_price = re.sub(r"[¥￥,起]", "", compact(row.get("carPrice") or ""))
+        if not mname or not raw_price or not re.fullmatch(r"\d+(?:\.\d+)?(?:万元?|元)?", raw_price):
+            continue
+        entries = []
+        for sec in row.get("config") or ():
+            sec_name = compact(sec.get("name") or "")
+            if "选装" in sec_name:
+                continue
+            for ch in sec.get("children") or ():
+                if isinstance(ch, dict) and ch.get("name") and ch.get("value") is not None:
+                    entries.append((str(ch["name"]), str(ch["value"])))
+        fields = catalogue_fields(entries)
+        if len(fields) < 3:
+            continue
+        ym = re.search(r"(20\d\d)款", mname)
+        year = ym[1] if ym else series_year
+        p_val = price(raw_price)
+        dedup_key = (mname, p_val, year)
+        if dedup_key in seen_trims:
+            continue
+        seen_trims.add(dedup_key)
+        power = compact(row.get("powerAssembly") or "")[:45]
+        trims.append(dict(name=mname, price=p_val, values=fields, year=year, power=power))
+    return catalogue_table(series, compact(raw_series), JETOUR_PAGE.format(slug), hashlib.sha256(raw).hexdigest(), trims)
+
+
+def _strip_js_line_comments(text):
+    out = []
+    i, n = 0, len(text)
+    in_str = ""
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_str = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i + 2)
+            if nl == -1:
+                break
+            out.append("\n")
+            i = nl + 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _parse_js_object_array(text):
+    """Parse a static JS array of flat string/number objects without eval."""
+    cleaned = _strip_js_line_comments(text).strip()
+    require(cleaned.startswith("[") and cleaned.endswith("]"))
+    tokens = []
+    i, n = 0, len(cleaned)
+    depth = 0
+    while i < n:
+        ch = cleaned[i]
+        if ch in " \t\r\n":
+            i += 1
+            continue
+        if ch in "{[":
+            depth += 1
+            require(depth <= 8)
+            tokens.append(ch)
+            i += 1
+            continue
+        if ch in "}]":
+            depth -= 1
+            require(depth >= 0)
+            if tokens and tokens[-1] == ",":
+                tokens.pop()
+            tokens.append(ch)
+            i += 1
+            continue
+        if ch in ":,":
+            tokens.append(ch)
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote_ch = ch
+            i += 1
+            buf = []
+            while i < n and cleaned[i] != quote_ch:
+                if cleaned[i] == "\\" and i + 1 < n:
+                    nxt = cleaned[i + 1]
+                    buf.append({"n": "\n", "r": "\r", "t": "\t", "\\": "\\", "'": "'", '"': '"'}.get(nxt, nxt))
+                    i += 2
+                else:
+                    buf.append(cleaned[i])
+                    i += 1
+            require(i < n and cleaned[i] == quote_ch)
+            i += 1
+            tokens.append(json.dumps("".join(buf), ensure_ascii=False))
+            continue
+        m_num = re.match(r"-?\d+(?:\.\d+)?(?=[,\s}\]])", cleaned[i:])
+        if m_num:
+            tokens.append(m_num[0])
+            i += len(m_num[0])
+            continue
+        m_kw = re.match(r"(?:true|false|null)(?=[,\s}\]])", cleaned[i:])
+        if m_kw:
+            tokens.append(m_kw[0])
+            i += len(m_kw[0])
+            continue
+        m_key = re.match(r"([A-Za-z_$][A-Za-z0-9_$]*)(?=\s*:)", cleaned[i:])
+        if m_key:
+            tokens.append(json.dumps(m_key[1]))
+            i += len(m_key[1])
+            continue
+        raise ValueError("unexpected token in static js array")
+    require(depth == 0)
+    data = json.loads("".join(tokens))
+    require(isinstance(data, list) and data)
+    return data
+
+
+def exeed_menu(raw):
+    html = raw.decode("utf8", "ignore")
+    m = re.search(r'<script[^>]*type=["\']application/json["\'][^>]*>(.*?)</script>', html, re.S)
+    require(m is not None)
+    models = json.loads(m.group(1))
+    require(isinstance(models, list) and 0 < len(models) <= 24)
+    result = []
+    seen = set()
+    for item in models:
+        if not isinstance(item, dict):
+            continue
+        name = compact(item.get("name") or "")
+        link = str(item.get("link") or "").strip()
+        lm = re.fullmatch(r"/?(xt|xjy)/([A-Za-z0-9_-]{2,30})/?", link)
+        if not name.startswith("星途") or not lm:
+            continue
+        slug = lm[2].lower()
+        if slug in seen:
+            continue
+        seen.add(slug)
+        result.append((slug, "/" + lm[1] + "/" + lm[2], name))
+    require(result)
+    return result[:16]
+
+
+def _extract_js_bracket_block(text, start_bracket):
+    """Return substring from start_bracket '[' to its matching ']', skipping strings and // comments."""
+    cleaned = _strip_js_line_comments(text[start_bracket:])
+    depth = 0
+    in_str = ""
+    i, n = 0, len(cleaned)
+    while i < n:
+        ch = cleaned[i]
+        if in_str:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_str = ch
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return cleaned[:i + 1]
+        i += 1
+    raise ValueError("unclosed js array")
+
+
+def exeed_table(slug, rel_path, expected_name, raw):
+    require(re.fullmatch(r"[a-z0-9_-]{2,30}", slug))
+    require(re.fullmatch(r"/(?:xt|xjy)/[A-Za-z0-9_-]{2,30}", rel_path))
+    require(expected_name.startswith("星途"))
+    html = raw.decode("utf8")
+    m_list = re.search(r"\bvar\s+carList\s*=\s*(?=\[)", html)
+    require(m_list is not None)
+    rows = _parse_js_object_array(_extract_js_bracket_block(html, m_list.end()))
+    require(0 < len(rows) <= 30)
+    label_map = {}
+    for key_name, label in re.findall(r"\{\s*value:\s*['\"]([A-Za-z0-9_$-]+)['\"],\s*label:\s*['\"]([^'\"]+)['\"]", html):
+        label_map.setdefault(key_name, label)
+    require(len(label_map) >= 10)
+    trims = []
+    seen_trims = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        rname_raw = compact(row.get("name") or "")
+        ry_m = re.match(r"^(20\d\d)款", rname_raw)
+        rname = re.sub(r"^20\d\d款", "", rname_raw)
+        if rname and rname != compact(expected_name):
+            continue
+        tname = compact(row.get("type") or "")
+        raw_price = re.sub(r"[¥￥,起]", "", compact(row.get("price") or ""))
+        if not tname or not raw_price or not re.fullmatch(r"\d+(?:\.\d+)?(?:万元?|元)?", raw_price):
+            continue
+        if "万" not in raw_price and not raw_price.endswith("元") and float(raw_price) < 500:
+            raw_price += "万"
+        entries = []
+        for k, v in row.items():
+            if k in {"name", "type", "price"} or not isinstance(v, (str, int, float)):
+                continue
+            lbl = label_map.get(k)
+            if lbl:
+                entries.append((lbl, str(v)))
+        fields = catalogue_fields(entries)
+        if len(fields) < 3:
+            continue
+        ym = re.search(r"(20\d\d)款", tname)
+        year = ym[1] if ym else (ry_m[1] if ry_m else "")
+        p_val = price(raw_price)
+        dkey = (tname, p_val, year)
+        if dkey in seen_trims:
+            continue
+        seen_trims.add(dkey)
+        trims.append(dict(name=tname, price=p_val, values=fields, year=year))
+    url = EXEED + rel_path + "/config/"
+    return catalogue_table(expected_name, expected_name, url, hashlib.sha256(raw).hexdigest(), trims)
+
+
+def arcfox_page_trims(page_raw):
+    html = page_raw.decode("utf8", "ignore")
+    trims = []
+    seen = set()
+    for snippet in re.findall(r"\{[^{}]*\bcar_version_id\s*:\s*\d+[^{}]*\}", html):
+        vid_m = re.search(r"\bcar_version_id\s*:\s*(\d+)", snippet)
+        name_m = re.search(r"\bcarname\s*:\s*['\"]([^'\"]+)['\"]", snippet)
+        # Strictly take official MSRP (carprices1 on new layout, carprices on classic layout);
+        # never fall back to carprices3 (promotional 限时补贴价).
+        price_m = (
+            re.search(r"\bcarprices1\s*:\s*['\"]([^'\"]*)['\"]", snippet)
+            or re.search(r"\bcarprices\s*:\s*['\"]([^'\"]*)['\"]", snippet)
+        )
+        if not (vid_m and name_m and price_m):
+            continue
+        vid = int(vid_m[1])
+        if vid <= 0 or vid in seen:
+            continue
+        tname = compact(name_m[1])
+        raw_p = re.sub(r"[¥￥,起]", "", compact(price_m[1]))
+        if not tname or not re.fullmatch(r"\d+(?:\.\d+)?(?:万元?|元)", raw_p):
+            continue
+        seen.add(vid)
+        trims.append((vid, tname, price(raw_p)))
+    require(0 < len(trims) <= 24)
+    return trims
+
+
+def arcfox_table(slug, page_raw, api_raw):
+    require(slug in ARCFOX_PAGES)
+    page_name, series = ARCFOX_PAGES[slug]
+    trim_meta = arcfox_page_trims(page_raw)
+    payload = json.loads(api_raw)
+    groups = payload.get("data")
+    require(isinstance(groups, list) and groups)
+    entries = {vid: [] for vid, _, _ in trim_meta}
+    for grp in groups:
+        if not isinstance(grp, dict):
+            continue
+        for sub in grp.get("specifications") or ():
+            if not isinstance(sub, dict):
+                continue
+            for info in sub.get("information") or ():
+                if not isinstance(info, dict):
+                    continue
+                label = str(info.get("label") or "").strip()
+                if not label:
+                    continue
+                for param in info.get("parameters") or ():
+                    if not isinstance(param, dict):
+                        continue
+                    vid = param.get("car_version_id")
+                    if vid in entries:
+                        entries[vid].append((label, str(param.get("car") or "")))
+    trims = []
+    for vid, tname, p_val in trim_meta:
+        fields = catalogue_fields(entries[vid])
+        if len(fields) < 3:
+            continue
+        ym = re.search(r"(20\d\d)款", tname)
+        trims.append(dict(name=tname, price=p_val, values=fields, year=ym[1] if ym else ""))
+    digest = hashlib.sha256(page_raw + b"\n" + api_raw).hexdigest()
+    return catalogue_table(series, series, ARCFOX + page_name, digest, trims)
+
+
 def refresh(previous=None, fetch=download, render=None, versions=None, byd_render=None, zeekr_render=None):
     now = int(time.time())
     previous = previous or {}
@@ -1462,7 +2062,7 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
             continue
         add("im:" + slug, lambda: im_table(slug, fetch(IM_API.format(slug))))
 
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 45
     gal_slugs = collect("galaxy:menu", lambda: galaxy_menu(fetch(GALAXY_HOME)))
     for slug in gal_slugs or []:
         key = "galaxy:" + slug
@@ -1470,6 +2070,53 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
             pending.setdefault(key, "budget")
             continue
         add(key, lambda: galaxy_table(slug, fetch(GALAXY + slug)))
+
+    deadline = time.monotonic() + 40
+    hq_codes = collect("hongqi:menu", lambda: hongqi_menu(fetch(HONGQI_MENU)))
+    if hq_codes is not None:
+        announced["hongqi:menu"] = {"hongqi:" + HONGQI_SLUGS[code][0] for code in hq_codes}
+    for code in hq_codes or []:
+        slug, _series = HONGQI_SLUGS[code]
+        key = "hongqi:" + slug
+        if time.monotonic() >= deadline or "hongqi" in paused:
+            pending.setdefault(key, "budget")
+            continue
+        add(key, lambda: hongqi_table(code, fetch(HONGQI_DETAIL.format(quote(code, safe="")))))
+
+    deadline = time.monotonic() + 45
+    jt_slugs = collect("jetour:menu", lambda: jetour_menu(fetch(JETOUR_HOME)))
+    if jt_slugs is not None:
+        announced["jetour:menu"] = {"jetour:" + slug for slug in jt_slugs}
+    for slug in jt_slugs or []:
+        key = "jetour:" + slug
+        if time.monotonic() >= deadline or "jetour" in paused:
+            pending.setdefault(key, "budget")
+            continue
+        add(key, lambda: jetour_table(slug, fetch(JETOUR_API.format(slug))))
+
+    deadline = time.monotonic() + 30
+    ex_models = collect("exeed:menu", lambda: exeed_menu(fetch(EXEED + "/")))
+    if ex_models is not None:
+        announced["exeed:menu"] = {"exeed:" + slug for slug, _rel_path, _expected_name in ex_models}
+    for slug, rel_path, expected_name in ex_models or []:
+        key = "exeed:" + slug
+        if time.monotonic() >= deadline or "exeed" in paused:
+            pending.setdefault(key, "budget")
+            continue
+        add(key, lambda: exeed_table(slug, rel_path, expected_name, fetch(EXEED + rel_path + "/config/")))
+
+    deadline = time.monotonic() + 45
+    for slug, (page_name, _series) in ARCFOX_PAGES.items():
+        key = "arcfox:" + slug
+        if time.monotonic() >= deadline or "arcfox" in paused:
+            pending.setdefault(key, "budget")
+            continue
+        def read_arcfox(s=slug, pn=page_name):
+            page_raw = fetch(ARCFOX + pn)
+            vids = ",".join(str(vid) for vid, _, _ in arcfox_page_trims(page_raw))
+            api_raw = fetch(ARCFOX_API.format(vids))
+            return arcfox_table(s, page_raw, api_raw)
+        add(key, read_arcfox)
 
     if byd_render:
         deadline = time.monotonic() + 45
@@ -1498,6 +2145,7 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
         "aito": ("aito:menu", "aito:models"), "kia": ("kia:menu", "kia:specs"),
         "chery": ("chery:menu",), "mazda": ("mazda:compare", "mazda:models"),
         "galaxy": ("galaxy:menu",), "byd": ("byd:menu",), "zeekr": ("zeekr:menu",),
+        "hongqi": ("hongqi:menu",), "jetour": ("jetour:menu",), "exeed": ("exeed:menu",),
     }
     outages = {"ReadTimeout", "ConnectTimeout", "ConnectionError", "TimeoutError",
                "Timeout", "http_429", "http_500", "http_502", "http_503", "http_504"}
