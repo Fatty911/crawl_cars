@@ -7408,7 +7408,7 @@ test("versions and quantities remain distinct when a generic term would bridge i
     ["辅助驾驶芯片","NVIDIA DRIVE AGX Thor|英伟达 Drive Thor-U"],
     ["辅助驾驶芯片","NVIDIA DRIVE Orin X*4|1颗 英伟达 Drive Orin-X"],
     ["辅助驾驶芯片","● NVIDIA DRIVE Orin N|○ 英伟达 Orin-N"],
-    ["车载智能芯片","高通骁龙8155|高通骁龙8155P"]
+    ["车载智能芯片","高通骁龙8295|高通骁龙8295P"]
   ]) {
     h.initializeRows([{...row("仅懂车帝",2026,"甲"),...extra,[key]:raw}]);
     const r=h.state.rows[0],n=h.fieldNotes(r).get(key);
@@ -8861,4 +8861,783 @@ test("round-2 reconciliation resolves power rounding, engine codes, steering adj
   assert.ok(h.flagged(h.fieldNotes(phA).get("发动机型号")), "0 vs T placeholder must remain flagged");
   const phB = h.state.rows.find(r => r["车型名称"].includes("占位发动机样本B"));
   assert.ok(h.flagged(h.fieldNotes(phB).get("发动机型号")), "0.0 vs 无 must remain flagged");
+});
+
+test("round-3 reconciliation resolves 8155/8155P, extended precision, hybrid Ps, charge-hour minute rounding, ADAS chips, NCM battery, and OS/ADAS aliases while preserving 8295/8295P and real conflicts", () => {
+  const { hooks: h } = catalogueApp();
+  h.initializeRows([
+    {
+      ...row("懂车帝+汽车之家+易车", 2026, "R3正向核对A"),
+      品牌: "起亚", 车系: "起亚K3", 能源类型: "汽油", 官方指导价: "10万",
+      "最大功率(kW)": "懂车帝:85(115Ps)|汽车之家:84.5|易车:84.5",
+      "最大净功率(kW)": "懂车帝:224|易车:223.6",
+      "最大扭矩(N·m)": "懂车帝:144|汽车之家:143.9|易车:144",
+      "电池能量密度(Wh/kg)": "懂车帝:118.6|易车:118.58",
+      "电能当量燃料消耗量(L/100km)": "懂车帝:1.54|易车:1.538",
+      "WLTC综合油耗(L/100km)": "懂车帝:8.24|汽车之家:8.2",
+      "系统综合功率(kW)": "246",
+      "系统综合马力(Ps)": "汽车之家:334|易车:335",
+      "快充电量(%)": "30-80",
+      "快充时间[h]": "汽车之家:0.46|易车:0.47",
+      "车载智能芯片": "懂车帝:高通骁龙8155|汽车之家:高通骁龙8155P|易车:高通骁龙SA8155P",
+      "辅助驾驶芯片": "汽车之家:高通骁龙8650|易车:1颗 高通骁龙8650",
+      "电池类型": "懂车帝:三元锂电池|汽车之家:镍钴锰酸锂电池|易车:镍钴锰电池",
+    },
+    {
+      ...row("懂车帝+汽车之家+易车", 2026, "R3正向核对B"),
+      品牌: "零跑汽车", 车系: "零跑D19", 能源类型: "纯电动", 官方指导价: "20万",
+      "车载智能系统": "懂车帝:Leapmotor OS|易车:LEAP OS",
+      "辅助驾驶芯片": "汽车之家:英伟达 Drive AGX Thor|易车:1颗 英伟达 Drive AGX Thor",
+      "辅助驾驶系统": "懂车帝:华为乾崑ADS|易车:华为乾崑智驾 ADS 5 Max 超阶版",
+    },
+    {
+      ...row("懂车帝+汽车之家+易车", 2026, "R3正向核对C"),
+      品牌: "吉利银河", 车系: "银河A7", 能源类型: "插电式混合动力", 官方指导价: "12万",
+      "辅助驾驶芯片": "懂车帝:NVIDIA DRIVE Orin|汽车之家:英伟达 Drive Orin",
+      "辅助驾驶系统": "懂车帝:千里浩瀚H3|汽车之家:千里浩瀚",
+    },
+    {
+      ...row("懂车帝+汽车之家+易车", 2026, "R3正向核对D"),
+      品牌: "比亚迪", 车系: "宋L EV", 能源类型: "纯电动", 官方指导价: "18万",
+      "辅助驾驶芯片": "汽车之家:地平线征程J6B|易车:1颗 地平线征程6B",
+      "辅助驾驶系统": "懂车帝:DiPilot|汽车之家:DiPilot 300",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2026, "R3正向核对E"),
+      品牌: "凯迪拉克", 车系: "锐歌", 能源类型: "纯电动", 官方指导价: "30万",
+      "辅助驾驶系统": "懂车帝:Super Cruise超级辅助驾驶系统|汽车之家:Super Cruise",
+    },
+    {
+      ...row("懂车帝+汽车之家+易车", 2026, "R3真冲突守卫A"),
+      品牌: "乐道", 车系: "乐道L90", 能源类型: "纯电动", 官方指导价: "25万",
+      "车载智能芯片": "懂车帝:高通骁龙8295|汽车之家:高通骁龙8295P",
+      "辅助驾驶芯片": "懂车帝:高通骁龙8650|易车:高通骁龙8650P",
+      "系统综合功率(kW)": "500",
+      "系统综合马力(Ps)": "汽车之家:680|易车:782",
+      "快充电量(%)": "30-80",
+      "快充时间[h]": "汽车之家:0.24|易车:0.25",
+      "电池类型": "汽车之家:磷酸锰铁锂电池|易车:磷酸铁锂电池",
+      "辅助驾驶系统": "懂车帝:DiPilot 100|汽车之家:DiPilot 300",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2026, "R3真冲突守卫B"),
+      品牌: "测试", 车系: "测试车", 能源类型: "纯电动", 官方指导价: "15万",
+      "快充电量(%)": "30-80",
+      "快充时间[h]": "汽车之家:0.46|易车:0.47",
+      "快充时间[min]": "30",
+      "最大功率(kW)": "懂车帝:84(115Ps)|汽车之家:84.5",
+      "辅助驾驶系统": "懂车帝:千里浩瀚H3|汽车之家:千里浩瀚H5",
+    },
+  ]);
+
+  const a = h.state.rows.find(r => r["车型名称"].includes("R3正向核对A"));
+  for (const col of [
+    "最大功率(kW)", "最大净功率(kW)", "最大扭矩(N·m)", "电池能量密度(Wh/kg)",
+    "电能当量燃料消耗量(L/100km)", "综合油耗(L/100km)", "系统综合马力(Ps)",
+    "快充时间[h]", "车载智能芯片", "辅助驾驶芯片", "电池类型"
+  ]) {
+    assert.ok(!h.flagged(h.fieldNotes(a).get(col)), `${col} should be resolved`);
+  }
+  assert.equal(a["最大功率(kW)"], "84.5");
+  assert.equal(a["电池能量密度(Wh/kg)"], "118.58");
+  assert.equal(a["综合油耗(L/100km)"], "WLTC:8.24");
+  assert.equal(a["系统综合马力(Ps)"], "334");
+  assert.equal(a["快充时间[h]"], "0.47");
+  assert.equal(a["辅助驾驶芯片"], "1颗 高通骁龙8650");
+  assert.equal(a["电池类型"], "镍钴锰酸锂电池");
+
+  const b = h.state.rows.find(r => r["车型名称"].includes("R3正向核对B"));
+  assert.ok(!h.flagged(h.fieldNotes(b).get("车载智能系统")));
+  assert.equal(b["车载智能系统"], "Leapmotor OS");
+  assert.ok(!h.flagged(h.fieldNotes(b).get("辅助驾驶芯片")));
+  assert.equal(b["辅助驾驶芯片"], "1颗 英伟达 Drive AGX Thor");
+  assert.ok(!h.flagged(h.fieldNotes(b).get("辅助驾驶系统")));
+  assert.equal(b["辅助驾驶系统"], "华为乾崑智驾 ADS 5 Max 超阶版");
+
+  const c = h.state.rows.find(r => r["车型名称"].includes("R3正向核对C"));
+  assert.ok(!h.flagged(h.fieldNotes(c).get("辅助驾驶芯片")));
+  assert.equal(c["辅助驾驶芯片"], "NVIDIA DRIVE Orin");
+  assert.ok(!h.flagged(h.fieldNotes(c).get("辅助驾驶系统")));
+  assert.equal(c["辅助驾驶系统"], "千里浩瀚H3");
+
+  const d = h.state.rows.find(r => r["车型名称"].includes("R3正向核对D"));
+  assert.ok(!h.flagged(h.fieldNotes(d).get("辅助驾驶芯片")));
+  assert.equal(d["辅助驾驶芯片"], "1颗 地平线征程6B");
+  assert.ok(!h.flagged(h.fieldNotes(d).get("辅助驾驶系统")));
+  assert.equal(d["辅助驾驶系统"], "DiPilot 300");
+
+  const e = h.state.rows.find(r => r["车型名称"].includes("R3正向核对E"));
+  assert.ok(!h.flagged(h.fieldNotes(e).get("辅助驾驶系统")));
+  assert.equal(e["辅助驾驶系统"], "Super Cruise");
+
+  const badA = h.state.rows.find(r => r["车型名称"].includes("R3真冲突守卫A"));
+  for (const col of ["车载智能芯片", "辅助驾驶芯片", "系统综合马力(Ps)", "快充时间[h]", "电池类型", "辅助驾驶系统"]) {
+    assert.ok(h.flagged(h.fieldNotes(badA).get(col)), `${col} real conflict must remain flagged`);
+  }
+
+  const badB = h.state.rows.find(r => r["车型名称"].includes("R3真冲突守卫B"));
+  for (const col of ["快充时间[h]", "最大功率(kW)", "辅助驾驶系统"]) {
+    assert.ok(h.flagged(h.fieldNotes(badB).get(col)), `${col} guarded mismatch must remain flagged`);
+  }
+});
+
+test("round-4 reconciliation fixes displacement mL-in-L, turning-radius unit suffix, spare placement, CVT gears, seat material, luggage range, transmission, sunroof slash, and aliases while preserving real conflicts", () => {
+  const { hooks: h } = catalogueApp();
+  h.initializeRows([
+    {
+      ...row("懂车帝+汽车之家+易车", 2026, "R4正向核对A"),
+      品牌: "长安启源", 车系: "长安启源E07", 能源类型: "插电式混合动力", 官方指导价: "20万",
+      "排量(L)": "懂车帝:1.5|汽车之家:1499|易车:1.5",
+      "最小转弯半径(m)": "懂车帝:5.7m|易车:5.67",
+      "备胎放置方式": "懂车帝:隐藏式|汽车之家:后备厢内",
+      "座椅材质": "汽车之家:仿皮|易车:皮质",
+      "行李舱容积(L)": "懂车帝:380|汽车之家:380-1063",
+      "变速箱类型": "懂车帝:1挡DHT|汽车之家:混合动力专用变速箱(DHT)",
+      "换挡形式": "汽车之家:旋转式电子怀挡|易车:电子怀挡换挡",
+      "电芯品牌": "汽车之家:宁德时代|易车:时代长安",
+      "发动机特有技术": "懂车帝:e-VTC|汽车之家:e-VTC电动连续可变气门正时",
+      "前方感知摄像头": "汽车之家:单目x3|易车:三目",
+      "零重力座椅": "汽车之家:第二排（右侧）|易车:第二排右侧",
+      "电池类型": "懂车帝:磷酸铁锂电池+三元锂电池|易车:三元锂电池 / 磷酸铁锂电池",
+    },
+    {
+      ...row("懂车帝+汽车之家+易车", 2026, "R4正向核对B"),
+      品牌: "丰田", 车系: "雷凌", 能源类型: "汽油", 官方指导价: "13万",
+      "变速箱类型": "懂车帝:CVT无级变速(模拟10挡)|汽车之家:无级变速箱(CVT)|易车:CVT无级变速",
+      "挡位数": "懂车帝:无级变速|汽车之家:10|易车:10",
+      "行李舱容积(L)": "汽车之家:763-1759|易车:763—1759",
+      "天窗类型": "不可开启全景天窗 / 分段式不可开启天窗",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2026, "R4正向核对C"),
+      品牌: "奔驰", 车系: "奔驰EQB", 能源类型: "纯电动", 官方指导价: "35万",
+      "厂商": "懂车帝:北京奔驰|易车:北京奔驰-EQ",
+      "变速箱类型": "懂车帝:自动变速箱(AT)|汽车之家:手自一体变速箱(AT)",
+      "天窗类型": "汽车之家:全景天窗|易车:可开启全景天窗",
+    },
+    {
+      ...row("懂车帝+汽车之家+易车", 2026, "R4真冲突守卫"),
+      品牌: "奔驰", 车系: "奔驰GLE", 能源类型: "汽油", 官方指导价: "70万",
+      "排量(L)": "懂车帝:3.0|易车:2.0",
+      "最小转弯半径(m)": "懂车帝:5.5m|易车:5.6",
+      "备胎放置方式": "懂车帝:隐藏式|易车:底挂式",
+      "座椅材质": "汽车之家:真皮|易车:仿皮",
+      "行李舱容积(L)": "懂车帝:380|汽车之家:400-1063",
+      "变速箱类型": "手自一体变速箱(AT)",
+      "挡位数": "懂车帝:无级变速|汽车之家:9",
+      "换挡形式": "汽车之家:电子挡把换挡|易车:机械挡把换挡",
+      "天窗类型": "可开启全景天窗 / 不可开启全景天窗",
+    },
+  ]);
+
+  const a = h.state.rows.find(r => r["车型名称"].includes("R4正向核对A"));
+  for (const col of [
+    "排量(L)", "最小转弯半径(m)", "备胎放置方式", "座椅材质", "行李舱容积(L)",
+    "变速箱类型", "换挡形式", "电芯品牌", "发动机特有技术", "前方感知摄像头", "零重力座椅", "电池类型"
+  ]) {
+    assert.ok(!h.flagged(h.fieldNotes(a).get(col)), `${col} should be resolved`);
+  }
+  assert.equal(a["排量(L)"], "1.5");
+  assert.equal(a["最小转弯半径(m)"], "5.67");
+  assert.equal(a["座椅材质"], "仿皮");
+  assert.equal(a["行李舱容积(L)"], "380-1063");
+  assert.equal(a["变速箱类型"], "1挡DHT");
+  assert.equal(a["换挡形式"], "旋转式电子怀挡");
+  assert.equal(a["电芯品牌"], "宁德时代(时代长安)");
+  assert.equal(a["发动机特有技术"], "e-VTC电动连续可变气门正时");
+
+  const b = h.state.rows.find(r => r["车型名称"].includes("R4正向核对B"));
+  for (const col of ["变速箱类型", "挡位数", "行李舱容积(L)", "天窗类型"]) {
+    assert.ok(!h.flagged(h.fieldNotes(b).get(col)), `B:${col} should be resolved`);
+  }
+  assert.equal(b["挡位数"], "10");
+  assert.equal(b["天窗类型"], "分段式不可开启天窗");
+
+  const c = h.state.rows.find(r => r["车型名称"].includes("R4正向核对C"));
+  for (const col of ["厂商", "变速箱类型", "天窗类型"]) {
+    assert.ok(!h.flagged(h.fieldNotes(c).get(col)), `C:${col} should be resolved`);
+  }
+  assert.equal(c["厂商"], "北京奔驰");
+  assert.equal(c["天窗类型"], "可开启全景天窗");
+
+  const bad = h.state.rows.find(r => r["车型名称"].includes("R4真冲突守卫"));
+  for (const col of ["排量(L)", "最小转弯半径(m)", "备胎放置方式", "座椅材质", "行李舱容积(L)", "挡位数", "换挡形式", "天窗类型"]) {
+    assert.ok(h.flagged(h.fieldNotes(bad).get(col)), `real conflict ${col} must stay flagged`);
+  }
+});
+
+test("Hongqi, Jetour, and Exeed OEM tables verify provenance, match trims, resolve expanded SPEC_LIMITS, and reject tampered URLs", () => {
+  const { hooks: h } = catalogueApp();
+  const now = Math.floor(Date.now() / 1000);
+  const sha = "c".repeat(64);
+  const feed = {
+    version: 1,
+    checked: now,
+    documents: [
+      {
+        id: "hongqi:hs5",
+        series: "红旗HS5",
+        title: "红旗HS5",
+        url: "https://hongqi.faw.cn/ParameterConfig/HS5",
+        year: "",
+        checked: now,
+        sha256: sha,
+        trims: [{
+          name: "两驱旗韵Pro版",
+          price: "17.68",
+          year: "",
+          drive: "前置前驱",
+          values: {
+            "长(mm)": "4785", "宽(mm)": "1905", "轴距(mm)": "2870",
+            "整备质量(kg)": "1710", "接近角(°)": "18", "离去角(°)": "21",
+            "最小离地间隙(mm)": "200",
+          },
+        }],
+      },
+      {
+        id: "jetour:X70PLUS2024",
+        series: "捷途X70 PLUS",
+        title: "全新一代捷途X70PLUS",
+        url: "https://www.jetour.com.cn/vehicles/X70PLUS2024/",
+        year: "",
+        checked: now,
+        sha256: sha,
+        trims: [{
+          name: "精英版",
+          price: "11.19",
+          year: "",
+          power: "1.5TCI-6DCT",
+          values: {
+            "长(mm)": "4749", "宽(mm)": "1900", "轴距(mm)": "2745",
+            "满载质量(kg)": "2190", "接近角(°)": "20",
+          },
+        }],
+      },
+      {
+        id: "exeed:lanyue_c_dm",
+        series: "星途揽月C-DM",
+        title: "星途揽月C-DM",
+        url: "https://www.exeedcars.com/xt/lanyue_c_dm/config/",
+        year: "",
+        checked: now,
+        sha256: sha,
+        trims: [{
+          name: "Max四驱-6座",
+          price: "20.99",
+          year: "",
+          values: {
+            "长(mm)": "5010", "宽(mm)": "1940", "轴距(mm)": "2900",
+            "前电动机最大功率(kW)": "160", "后电动机最大功率(kW)": "230",
+            "系统综合功率(kW)": "455",
+          },
+        }],
+      },
+      {
+        id: "chery:tiggo8plusnew",
+        series: "瑞虎8 PLUS",
+        title: "全新瑞虎8PLUS配置",
+        url: "https://www.chery.cn/m/vehicles/tiggo8plusnew/carconfig/",
+        year: "",
+        checked: now,
+        sha256: sha,
+        trims: [{
+          name: "乘风版",
+          price: "12.19",
+          year: "",
+          power: "鲲鹏290TGDI自动",
+          values: {
+            "长(mm)": "4730", "宽(mm)": "1860", "高(mm)": "1745", "轴距(mm)": "2710",
+          },
+        }],
+      },
+      {
+        id: "hongqi:evil",
+        series: "红旗H9",
+        title: "红旗H9",
+        url: "https://evil.invalid/ParameterConfig/H9",
+        year: "",
+        checked: now,
+        sha256: sha,
+        trims: [{ name: "豪华MAX", price: "32.98", year: "", values: { "长(mm)": "5137", "宽(mm)": "1904", "轴距(mm)": "3060", "整备质量(kg)": "999" } }],
+      },
+    ],
+  };
+  h.state.trimFeeds = [feed];
+  h.initializeRows([
+    {
+      ...row("汽车之家+懂车帝", 2026, "红旗HS5 2026款 2.0T 两驱旗韵Pro版"),
+      品牌: "红旗", 车系: "红旗HS5", 官方指导价: "17.68万",
+      "长(mm)": "4785", "宽(mm)": "1905", "轴距(mm)": "2870",
+      "整备质量(kg)": "汽车之家:1710|懂车帝:1735",
+      "离去角(°)": "汽车之家:21|懂车帝:22",
+      "最小离地间隙(mm)": "汽车之家:200|懂车帝:190",
+    },
+    {
+      ...row("汽车之家+懂车帝", 2025, "捷途X70 PLUS 2025款 1.5T 6DCT 精英型5座"),
+      品牌: "捷途", 车系: "捷途X70 PLUS", 官方指导价: "11.19万",
+      "长(mm)": "4749", "宽(mm)": "1900", "轴距(mm)": "2745",
+      "满载质量(kg)": "汽车之家:2190|懂车帝:2150",
+    },
+    {
+      ...row("汽车之家+懂车帝", 2025, "星途揽月C-DM 2025款 180超长续航Max四驱 6座"),
+      品牌: "星途", 车系: "星途揽月C-DM", 官方指导价: "20.99万",
+      "长(mm)": "5010", "宽(mm)": "1940", "轴距(mm)": "2900",
+      "后电动机最大功率(kW)": "汽车之家:230|懂车帝:225",
+      "系统综合功率(kW)": "汽车之家:455|懂车帝:450",
+    },
+    {
+      ...row("汽车之家+懂车帝", 2025, "瑞虎8 PLUS 2025款 290TGDI DCT乘风版"),
+      品牌: "奇瑞", 车系: "瑞虎8 PLUS", 官方指导价: "12.19万",
+      "长(mm)": "懂车帝:4730|汽车之家:4705", "宽(mm)": "1860", "高(mm)": "懂车帝:1745|汽车之家:1747", "轴距(mm)": "2710",
+    },
+    {
+      ...row("汽车之家+懂车帝", 2026, "红旗H9 2026款 豪华MAX"),
+      品牌: "红旗", 车系: "红旗H9", 官方指导价: "32.98万",
+      "长(mm)": "5137", "宽(mm)": "1904", "轴距(mm)": "3060",
+      "整备质量(kg)": "汽车之家:1875|懂车帝:1890",
+    },
+  ]);
+
+  const hs5 = h.state.rows.find(r => r["车系"] === "红旗HS5");
+  assert.equal(hs5["整备质量(kg)"], "1710");
+  assert.equal(hs5["离去角(°)"], "21");
+  assert.equal(hs5["最小离地间隙(mm)"], "200");
+  assert.equal(h.fieldNotes(hs5).get("离去角(°)").status, "采用官网值");
+
+  const jt = h.state.rows.find(r => r["车系"] === "捷途X70 PLUS");
+  assert.equal(jt["满载质量(kg)"], "2190");
+  assert.equal(h.fieldNotes(jt).get("满载质量(kg)").status, "采用官网值");
+
+  const ex = h.state.rows.find(r => r["车系"] === "星途揽月C-DM");
+  assert.equal(ex["后电动机最大功率(kW)"], "230");
+  assert.equal(ex["系统综合功率(kW)"], "455");
+  assert.equal(h.fieldNotes(ex).get("后电动机最大功率(kW)").status, "采用官网值");
+
+  const ch = h.state.rows.find(r => r["车系"] === "瑞虎8 PLUS");
+  assert.equal(ch["长(mm)"], "4730");
+  assert.equal(ch["高(mm)"], "1745");
+  assert.equal(h.fieldNotes(ch).get("长(mm)").status, "采用官网值");
+
+  const evil = h.state.rows.find(r => r["车系"] === "红旗H9");
+  assert.ok(h.flagged(h.fieldNotes(evil).get("整备质量(kg)")), "tampered OEM URL must be ignored");
+});
+
+test("round-5 reconciliation resolves price rounding, seat/mirror/lidar/steering/transmission/engine/warranty/screen-noise aliases while preserving genuine conflicts", () => {
+  const { hooks: h } = catalogueApp();
+  h.initializeRows([
+    {
+      ...row("懂车帝+汽车之家+易车", 2026, "大众ID3样本"),
+      品牌: "大众", 车系: "大众ID.3", 能源类型: "纯电动",
+      "官方指导价": "懂车帝:13.8388万|汽车之家:13.84万",
+      "厂商": "懂车帝:大众安徽|汽车之家:大众汽车(安徽)|易车:大众汽车安徽",
+      "前/后扶手": "汽车之家:前排|易车:第一排",
+      "中央安全气囊": "汽车之家:前排|易车:第一排",
+      "电动吸合车门": "汽车之家:前排|易车:第一排",
+      "车内化妆镜": "懂车帝:副驾化妆镜|汽车之家:副驾驶",
+      "零重力座椅": "汽车之家:副驾|易车:副驾驶",
+      "USB/Type-C接口数量": "汽车之家:前排|易车:前排2个",
+      "激光雷达品牌": "懂车帝:HESAI禾赛科技|汽车之家:禾赛科技",
+      "环保标准": "懂车帝:国IV|汽车之家:国四",
+      "前排座椅功能": "懂车帝:加热(主驾)|汽车之家:加热(仅驾驶位)",
+      "变速箱类型": "汽车之家:自动(AT)|易车:自动变速箱(AT)",
+      "进气形式": "懂车帝:机械+涡轮双增压|汽车之家:机械+涡轮增压",
+      "发动机型号": "懂车帝:1.5129马力|汽车之家:FBL|易车:EA211-FBL",
+      "后排液晶屏幕尺寸": "汽车之家:21.5英寸|易车:4K(3840×2160)",
+    },
+    {
+      ...row("懂车帝+汽车之家+易车", 2026, "海狮宋Pro样本"),
+      品牌: "比亚迪", 车系: "宋Pro DM", 能源类型: "插电式混合动力",
+      "官方指导价": "懂车帝:7.999万|汽车之家:8.00万",
+      "车内化妆镜": "懂车帝:主驾化妆镜|汽车之家:主驾位",
+      "导航辅助驾驶": "懂车帝:高快领航|汽车之家:高速路段",
+      "激光雷达品牌": "汽车之家:Innovusion图达通|易车:Seyond图达通",
+      "前排座椅功能": "懂车帝:通风(主驾)|汽车之家:通风(仅驾驶位)",
+      "变速箱类型": "懂车帝:AMT（组合10挡）|汽车之家:机械式自动变速箱(AMT)",
+      "发动机特有技术": "懂车帝:VVT-i|汽车之家:VVT-iE,VVT-i",
+      "发动机型号": "汽车之家:BHE15|易车:BHE15-EFZ",
+      "首任车主电池组质保": "懂车帝:首任车主终身质保（责任免除条款以官方为准）|易车:非营运车：终身质保(年行驶里程≤3万公里)（责任免除条款以官方为准）",
+    },
+    {
+      ...row("懂车帝+汽车之家+易车", 2026, "探索06单挡DHT样本"),
+      品牌: "奇瑞", 车系: "探索06 C-DM", 能源类型: "插电式混合动力",
+      "官方指导价": "懂车帝:461.6007万|汽车之家:461.601万|易车:461.60万",
+      "变速箱类型": "懂车帝:1挡DHT|汽车之家:混合动力专用变速箱(DHT)",
+      "挡位数": "懂车帝:1|汽车之家:无级变速",
+      "发动机特有技术": "懂车帝:CVVT|汽车之家:CVVT连续可变正时系统和CVVL进气连续可变升程技术",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2026, "本田CRV涡轮样本"),
+      品牌: "本田", 车系: "本田CR-V", 能源类型: "汽油", 官方指导价: "18.59万",
+      "进气形式": "涡轮增压",
+      "发动机特有技术": "懂车帝:VTEC|汽车之家:VTEC TURBO",
+    },
+    {
+      ...row("懂车帝+易车", 2026, "iCAR后驱单电机样本"),
+      品牌: "iCAR", 车系: "iCAR超级V23", 能源类型: "纯电动", 官方指导价: "10.98万",
+      "电机布局": "后置",
+      "电机类型": "懂车帝:永磁/同步|易车:后永磁同步",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2026, "启源厂商样本"),
+      品牌: "长安启源", 车系: "长安Lumin", 能源类型: "纯电动", 官方指导价: "4.99万",
+      "厂商": "懂车帝:长安启源|汽车之家:长安汽车",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2026, "蓝电厂商样本"),
+      品牌: "蓝电", 车系: "蓝电E5 PLUS", 能源类型: "插电式混合动力", 官方指导价: "11.98万",
+      "厂商": "懂车帝:赛力斯汽车|汽车之家:赛力斯蓝电汽车",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2026, "英力士厂商样本"),
+      品牌: "英力士", 车系: "英力士掷弹兵", 能源类型: "汽油", 官方指导价: "80.80万",
+      "厂商": "懂车帝:INEOS|汽车之家:英力士",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2026, "吉利几何厂商样本"),
+      品牌: "吉利几何", 车系: "吉利几何E萤火虫", 能源类型: "纯电动", 官方指导价: "6.98万",
+      "厂商": "懂车帝:吉利几何|汽车之家:吉利汽车·新能源",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2026, "真实冲突守护样本A"),
+      品牌: "测试", 车系: "守护车A", 能源类型: "汽油",
+      "官方指导价": "懂车帝:13.99万|汽车之家:14.99万",
+      "零重力座椅": "汽车之家:副驾驶|易车:第一排",
+      "USB/Type-C接口数量": "汽车之家:前排2个|易车:前排4个",
+      "环保标准": "懂车帝:国IV|汽车之家:国VI",
+      "转向类型": "汽车之家:电子电传助力|易车:线控转向",
+      "变速箱类型": "3挡DHT",
+      "挡位数": "懂车帝:1|汽车之家:无级变速",
+      "进气形式": "自然吸气",
+      "发动机特有技术": "懂车帝:VTEC|汽车之家:VTEC TURBO",
+      "发动机型号": "懂车帝:1.5L 95马力 增程式|汽车之家:H15R|易车:H15RP",
+      "驱动方式": "双电机四驱",
+      "电机布局": "前+后",
+      "电机类型": "懂车帝:永磁/同步|易车:后永磁同步",
+      "后排液晶屏幕尺寸": "懂车帝:7|易车:14.2",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2026, "真实冲突守护样本B"),
+      品牌: "测试", 车系: "守护车B", 能源类型: "汽油",
+      "官方指导价": "懂车帝:13.84万|汽车之家:13.8万",
+      "环保标准": "懂车帝:国VI|汽车之家:欧VI",
+      "挡位数": "懂车帝:6|汽车之家:7",
+      "发动机型号": "汽车之家:CA4GC20TD-31|易车:CA4GC20TD-38",
+    },
+  ]);
+
+  const id3 = h.state.rows.find(r => r["车型名称"].includes("大众ID3样本"));
+  for (const col of [
+    "官方指导价", "厂商", "前/后扶手", "中央安全气囊", "电动吸合车门", "车内化妆镜", "零重力座椅",
+    "USB/Type-C接口数量", "激光雷达品牌", "环保标准", "前排座椅功能", "变速箱类型",
+    "进气形式", "发动机型号", "后排液晶屏幕尺寸",
+  ]) {
+    assert.ok(!h.flagged(h.fieldNotes(id3).get(col)), `${col} should resolve on ID3 sample`);
+  }
+  assert.equal(id3["官方指导价"], "13.8388万");
+  assert.equal(id3["厂商"], "大众安徽");
+  assert.equal(id3["USB/Type-C接口数量"], "前排2个");
+  assert.equal(id3["激光雷达品牌"], "HESAI禾赛科技");
+  assert.equal(id3["进气形式"], "机械+涡轮双增压");
+  assert.equal(id3["发动机型号"], "EA211-FBL");
+  assert.equal(id3["后排液晶屏幕尺寸"], "21.5英寸");
+
+  const byd = h.state.rows.find(r => r["车型名称"].includes("海狮宋Pro样本"));
+  for (const col of [
+    "官方指导价", "车内化妆镜", "导航辅助驾驶", "激光雷达品牌", "前排座椅功能",
+    "变速箱类型", "发动机特有技术", "发动机型号", "首任车主电池组质保",
+  ]) {
+    assert.ok(!h.flagged(h.fieldNotes(byd).get(col)), `${col} should resolve on BYD sample`);
+  }
+  assert.equal(byd["官方指导价"], "7.999万");
+  assert.equal(byd["导航辅助驾驶"], "高速路段");
+  assert.equal(byd["激光雷达品牌"], "Seyond图达通");
+  assert.equal(byd["变速箱类型"], "AMT（组合10挡）");
+  assert.equal(byd["发动机特有技术"], "VVT-iE,VVT-i");
+  assert.equal(byd["发动机型号"], "BHE15-EFZ");
+  assert.match(byd["首任车主电池组质保"], /非营运车年行驶里程≤3万公里/);
+
+  const dht = h.state.rows.find(r => r["车型名称"].includes("探索06单挡DHT样本"));
+  assert.equal(dht["官方指导价"], "461.6007万");
+  assert.equal(dht["挡位数"], "1");
+  assert.ok(!h.flagged(h.fieldNotes(dht).get("挡位数")));
+  assert.ok(!h.flagged(h.fieldNotes(dht).get("发动机特有技术")));
+  assert.equal(dht["发动机特有技术"], "CVVT连续可变正时系统和CVVL进气连续可变升程技术");
+
+  const crv = h.state.rows.find(r => r["车型名称"].includes("本田CRV涡轮样本"));
+  assert.ok(!h.flagged(h.fieldNotes(crv).get("发动机特有技术")));
+  assert.equal(crv["发动机特有技术"], "VTEC TURBO");
+
+  const icar = h.state.rows.find(r => r["车型名称"].includes("iCAR后驱单电机样本"));
+  assert.ok(!h.flagged(h.fieldNotes(icar).get("电机类型")));
+  assert.equal(icar["电机类型"], "后永磁同步");
+
+  assert.equal(h.state.rows.find(r => r["车型名称"].includes("启源厂商样本"))["厂商"], "长安启源");
+  assert.equal(h.state.rows.find(r => r["车型名称"].includes("蓝电厂商样本"))["厂商"], "赛力斯蓝电");
+  assert.equal(h.state.rows.find(r => r["车型名称"].includes("英力士厂商样本"))["厂商"], "英力士");
+  assert.equal(h.state.rows.find(r => r["车型名称"].includes("吉利几何厂商样本"))["厂商"], "吉利几何");
+
+  const guardA = h.state.rows.find(r => r["车型名称"].includes("真实冲突守护样本A"));
+  for (const col of [
+    "官方指导价", "零重力座椅", "USB/Type-C接口数量", "环保标准", "转向类型",
+    "挡位数", "发动机特有技术", "发动机型号", "电机类型", "后排液晶屏幕尺寸",
+  ]) {
+    assert.ok(h.flagged(h.fieldNotes(guardA).get(col)), `${col} must remain flagged on guardA`);
+  }
+  const guardB = h.state.rows.find(r => r["车型名称"].includes("真实冲突守护样本B"));
+  for (const col of ["官方指导价", "环保标准", "挡位数", "发动机型号"]) {
+    assert.ok(h.flagged(h.fieldNotes(guardB).get(col)), `${col} must remain flagged on guardB`);
+  }
+});
+
+test("ARCFOX OEM trim table verifies provenance, backfills 前排座椅放平 for S3, and satisfies front_seat_flat filter while rejecting tampered URLs", () => {
+  const { hooks: h } = catalogueApp();
+  const now = Math.floor(Date.now() / 1000);
+  const sha = "a".repeat(64);
+  const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
+  h.state.config = cfg;
+  h.state.trimFeeds = [{
+    version: 1,
+    checked: now,
+    documents: [
+      {
+        id: "arcfox:s3",
+        series: "极狐贝塔S3",
+        title: "极狐贝塔S3",
+        url: "https://www.arcfox.com.cn/deployment-ARCFOXS3.html",
+        checked: now,
+        sha256: sha,
+        trims: [
+          { name: "535MAX+换电版(整车购买)", price: "11.68", year: "", values: { "长(mm)": "4916", "宽(mm)": "1900", "高(mm)": "1480", "轴距(mm)": "2876", "前排座椅放平": "●" } },
+          { name: "535MAX+换电版(电池租用)", price: "7.68", year: "", values: { "长(mm)": "4916", "宽(mm)": "1900", "高(mm)": "1480", "轴距(mm)": "2876", "前排座椅放平": "●" } },
+          { name: "660荣耀版", price: "16.28", year: "", values: { "长(mm)": "4916", "宽(mm)": "1900", "高(mm)": "1480", "轴距(mm)": "2876", "前排座椅放平": "●" } },
+        ],
+      },
+      {
+        id: "arcfox:t5new",
+        series: "极狐 阿尔法T5",
+        title: "极狐 阿尔法T5",
+        url: "https://evil.invalid/deployment-ARCFOXT5.html",
+        checked: now,
+        sha256: sha,
+        trims: [
+          { name: "1215睿享版", price: "11.98", year: "", values: { "长(mm)": "4760", "宽(mm)": "1936", "轴距(mm)": "2845", "前排座椅放平": "●" } },
+        ],
+      },
+    ],
+  }];
+  h.initializeRows([
+    {
+      ...row("懂车帝+汽车之家+易车", 2026, "极狐贝塔S3 2026款 535 MAX+换电版（整车购买）"),
+      品牌: "ARCFOX极狐", 车系: "极狐贝塔S3", 能源类型: "纯电动", 官方指导价: "11.68万",
+      "长(mm)": "4916", "宽(mm)": "1900", "高(mm)": "1480", "轴距(mm)": "2876",
+    },
+    {
+      ...row("汽车之家+易车", 2026, "极狐贝塔S3 2026款 535 MAX+换电版（电池租用）"),
+      品牌: "ARCFOX极狐", 车系: "极狐贝塔S3", 能源类型: "纯电动", 官方指导价: "7.68万",
+      "长(mm)": "4916", "宽(mm)": "1900", "高(mm)": "1480", "轴距(mm)": "2876",
+    },
+    {
+      ...row("汽车之家+易车", 2026, "26款 改款 660荣耀版"),
+      品牌: "ARCFOX极狐", 车系: "极狐贝塔S3", 能源类型: "纯电动", 官方指导价: "16.28万",
+      "长(mm)": "4916", "宽(mm)": "1900", "高(mm)": "1480", "轴距(mm)": "2876",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2026, "增程版 1215 睿享版"),
+      品牌: "ARCFOX极狐", 车系: "极狐 阿尔法T5", 能源类型: "增程式", 官方指导价: "11.98万",
+      "长(mm)": "4760", "宽(mm)": "1936", "轴距(mm)": "2845",
+    },
+  ]);
+
+  const s3Full = h.state.rows.find(r => r["车型名称"].includes("整车购买"));
+  const s3Baas = h.state.rows.find(r => r["车型名称"].includes("电池租用"));
+  const s3Glory = h.state.rows.find(r => r["车型名称"].includes("660荣耀版"));
+  const t5Evil = h.state.rows.find(r => r["车系"] === "极狐 阿尔法T5");
+
+  for (const r of [s3Full, s3Baas, s3Glory]) {
+    assert.equal(r["前排座椅放平"], "●");
+    const note = h.fieldNotes(r).get("前排座椅放平");
+    assert.equal(note.status, "采用官网值");
+    assert.equal(note.official.url, "https://www.arcfox.com.cn/deployment-ARCFOXS3.html");
+  }
+  assert.equal(t5Evil["前排座椅放平"], undefined, "tampered ARCFOX URL must not backfill 前排座椅放平");
+
+  // Enable ONLY front_seat_flat condition and confirm all 3 verified S3 trims pass!
+  h.clearAllFilters();
+  h.state.saleScope = "all";
+  h.state.rangeFilters = {};
+  h.state.featureFilters = { front_seat_flat: true };
+  const filtered = h.getFilteredRows();
+  assert.equal(filtered.length, 3);
+  assert.ok(filtered.every(r => r["车系"] === "极狐贝塔S3"));
+});
+
+test("E-CVT rejects simulated 6-12 gear reconciliation and Exeed OEM matcher preserves EV vs REEV boundary", () => {
+  const { hooks: h } = catalogueApp();
+  const now = Math.floor(Date.now() / 1000);
+  const sha = "d".repeat(64);
+  h.state.trimFeeds = [{
+    version: 1,
+    checked: now,
+    documents: [{
+      id: "exeed:et",
+      series: "星纪元 ET",
+      title: "星纪元 ET",
+      url: "https://www.exeedcars.com/xt/et/config/",
+      year: "",
+      checked: now,
+      sha256: sha,
+      trims: [{
+        name: "纯电版 Max四驱",
+        price: "22.98",
+        year: "2025",
+        values: { "长(mm)": "4955", "宽(mm)": "1975", "轴距(mm)": "3000", "系统综合功率(kW)": "353" },
+      }],
+    }],
+  }];
+  h.initializeRows([
+    {
+      ...row("懂车帝+汽车之家", 2025, "E-CVT真实冲突样本"),
+      变速箱类型: "电子无级变速箱(E-CVT)",
+      挡位数: "汽车之家:无级变速|懂车帝:10",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2025, "E-CVT单挡样本"),
+      变速箱类型: "电子无级变速箱(E-CVT)",
+      挡位数: "汽车之家:无级变速|懂车帝:1",
+    },
+    {
+      ...row("汽车之家+懂车帝", 2025, "星纪元 ET 2025款 增程版 Max四驱"),
+      品牌: "星途", 车系: "星纪元 ET", 能源类型: "增程式", 官方指导价: "22.98万",
+      "长(mm)": "4955", "宽(mm)": "1975", "轴距(mm)": "3000",
+      "系统综合功率(kW)": "汽车之家:345|懂车帝:340",
+    },
+  ]);
+
+  const ecvtConflict = h.state.rows.find(r => r["车型名称"].includes("E-CVT真实冲突样本"));
+  assert.ok(h.flagged(h.fieldNotes(ecvtConflict).get("挡位数")), "E-CVT must not accept simulated 10-gear conflict");
+
+  const ecvtSingle = h.state.rows.find(r => r["车型名称"].includes("E-CVT单挡样本"));
+  assert.equal(ecvtSingle["挡位数"], "1");
+  assert.ok(!h.flagged(h.fieldNotes(ecvtSingle).get("挡位数")));
+
+  const exReev = h.state.rows.find(r => r["车系"] === "星纪元 ET");
+  assert.ok(h.flagged(h.fieldNotes(exReev).get("系统综合功率(kW)")), "Exeed pure-EV OEM trim must not overwrite REEV row");
+});
+
+test("conflicted gearbox blocks CVT gear reconciliation and Hongqi/Jetour/ARCFOX reject mismatched powertrain or energy", () => {
+  const { hooks: h } = catalogueApp();
+  const now = Math.floor(Date.now() / 1000);
+  const sha = "e".repeat(64);
+  h.state.trimFeeds = [{
+    version: 1,
+    checked: now,
+    documents: [
+      {
+        id: "hongqi:hs5",
+        series: "红旗HS5",
+        title: "红旗HS5",
+        url: "https://hongqi.faw.cn/ParameterConfig/HS5",
+        checked: now,
+        sha256: sha,
+        trims: [{
+          name: "两驱旗韵Pro版", price: "17.68", year: "", drive: "前置前驱",
+          values: { "长(mm)": "4785", "宽(mm)": "1905", "轴距(mm)": "2870", "整备质量(kg)": "1710" },
+        }],
+      },
+      {
+        id: "jetour:X70PLUS2024",
+        series: "捷途X70 PLUS",
+        title: "全新一代捷途X70PLUS",
+        url: "https://www.jetour.com.cn/vehicles/X70PLUS2024/",
+        checked: now,
+        sha256: sha,
+        trims: [{
+          name: "精英版", price: "11.19", year: "", power: "1.5TCI-6DCT",
+          values: { "长(mm)": "4749", "宽(mm)": "1900", "轴距(mm)": "2745", "满载质量(kg)": "2190" },
+        }],
+      },
+      {
+        id: "arcfox:t5new",
+        series: "极狐 阿尔法T5",
+        title: "极狐 阿尔法T5",
+        url: "https://www.arcfox.com.cn/deployment-ARCFOXT5.html",
+        checked: now,
+        sha256: sha,
+        trims: [{
+          name: "660MAX", price: "15.58", year: "",
+          values: { "长(mm)": "4690", "宽(mm)": "1936", "轴距(mm)": "2845", "前排座椅放平": "●" },
+        }],
+      },
+    ],
+  }];
+  h.initializeRows([
+    {
+      ...row("懂车帝+汽车之家", 2025, "变速箱冲突守护样本"),
+      变速箱类型: "汽车之家:电子无级变速箱(E-CVT)|懂车帝:8挡手自一体(AT)",
+      挡位数: "汽车之家:无级变速|懂车帝:1",
+    },
+    {
+      ...row("汽车之家+懂车帝", 2026, "红旗HS5 2026款 2.0T 后驱旗韵Pro版"),
+      品牌: "红旗", 车系: "红旗HS5", 官方指导价: "17.68万", 驱动方式: "前置后驱",
+      "长(mm)": "4785", "宽(mm)": "1905", "轴距(mm)": "2870",
+      "整备质量(kg)": "汽车之家:1710|懂车帝:1735",
+    },
+    {
+      ...row("汽车之家+懂车帝", 2025, "捷途X70 PLUS 2025款 2.0T 8AT 精英型5座"),
+      品牌: "捷途", 车系: "捷途X70 PLUS", 官方指导价: "11.19万",
+      "长(mm)": "4749", "宽(mm)": "1900", "轴距(mm)": "2745",
+      "满载质量(kg)": "汽车之家:2190|懂车帝:2150",
+    },
+    {
+      ...row("汽车之家+懂车帝", 2025, "极狐 阿尔法T5 2025款 660MAX"),
+      品牌: "ARCFOX极狐", 车系: "极狐 阿尔法T5", 能源类型: "增程式", 官方指导价: "15.58万",
+      "长(mm)": "4690", "宽(mm)": "1936", "轴距(mm)": "2845",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2025, "CVT与6AT矛盾守护样本"),
+      变速箱类型: "无级变速(CVT)",
+      变速箱: "6AT",
+      挡位数: "汽车之家:无级变速|懂车帝:10",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2025, "CVT与10挡DHT矛盾守护样本"),
+      变速箱类型: "无级变速(CVT)",
+      变速箱: "10挡DHT",
+      挡位数: "汽车之家:无级变速|懂车帝:10",
+    },
+    {
+      ...row("懂车帝+汽车之家", 2026, "极狐 阿尔法T5 2026款 660MAX"),
+      品牌: "ARCFOX极狐", 车系: "极狐 阿尔法T5", 能源类型: "纯电动", 官方指导价: "15.58万",
+      "长(mm)": "4690", "宽(mm)": "1936", "轴距(mm)": "2845",
+      "前排座椅放平": "不支持",
+    },
+    {
+      ...row("懂车帝", 2026, "天窗含否定冲突守护样本"),
+      "天窗类型": "不可开启全景天窗 / 分段式不可开启天窗 / 无",
+    },
+  ]);
+
+  const gbConflict = h.state.rows.find(r => r["车型名称"].includes("变速箱冲突守护样本"));
+  assert.ok(h.flagged(h.fieldNotes(gbConflict).get("挡位数")), "conflicted gearbox must block CVT gear reconciliation");
+
+  const cvt6at = h.state.rows.find(r => r["车型名称"].includes("CVT与6AT矛盾守护样本"));
+  assert.ok(h.flagged(h.fieldNotes(cvt6at).get("挡位数")), "6AT in 变速箱 must block CVT gear reconciliation");
+
+  const cvt10dht = h.state.rows.find(r => r["车型名称"].includes("CVT与10挡DHT矛盾守护样本"));
+  assert.ok(h.flagged(h.fieldNotes(cvt10dht).get("挡位数")), "10挡DHT in 变速箱 must block CVT gear reconciliation");
+
+  const hqRwd = h.state.rows.find(r => r["车系"] === "红旗HS5");
+  assert.ok(h.flagged(h.fieldNotes(hqRwd).get("整备质量(kg)")), "Hongqi FWD OEM trim must not match RWD row");
+
+  const jt20 = h.state.rows.find(r => r["车系"] === "捷途X70 PLUS");
+  assert.ok(h.flagged(h.fieldNotes(jt20).get("满载质量(kg)")), "Jetour 1.5T 6DCT trim must not match 2.0T 8AT row");
+
+  const afReev = h.state.rows.find(r => r["车系"] === "极狐 阿尔法T5" && r["能源类型"] === "增程式");
+  assert.equal(afReev["前排座椅放平"], undefined, "ARCFOX unlabeled OEM trim must not match REEV row even without 增程 in title");
+
+  const afNeg = h.state.rows.find(r => r["车系"] === "极狐 阿尔法T5" && r["能源类型"] === "纯电动");
+  assert.equal(afNeg["前排座椅放平"], "不支持", "OEM backfill must never overwrite explicit negative evidence");
+
+  const sunroofNeg = h.state.rows.find(r => r["车型名称"].includes("天窗含否定冲突守护样本"));
+  assert.ok(h.flagged(h.fieldNotes(sunroofNeg).get("天窗类型")), "sunroof detail merge must preserve conflict when negative token is present");
 });
