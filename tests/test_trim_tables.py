@@ -1,5 +1,6 @@
 """Manufacturer configuration parsing and bounded fallback, without network IO."""
 import copy
+import hashlib
 import json
 from pathlib import Path
 
@@ -145,6 +146,146 @@ def test_mg_menu_drives_future_models_without_allowing_urls():
         tables.mg_table("mg7", "MG7", mg_data())
 
 
+def _mg_answer(series, slug, text):
+    return (f'<link rel="canonical" href="{tables.MG}faq/{slug}.html">'
+            f'<div class="geo-hero__copy"><p class="geo-eyebrow">产品向 · {series}</p>'
+            f'<h1>名爵{series}操控怎么样？</h1><div class="geo-meta">上汽MG 更新于 2026/08/10</div>'
+            f'<div class="geo-direct-answer"><strong>直接回答</strong><p>{text}</p></div></div>'
+            '<footer>最小转弯半径3米，风阻系数0.39Cd</footer>').encode()
+
+
+def test_mg_optional_evidence_discovers_verified_models_and_preserves_claim_scope():
+    cases = {"mg88": "MG 88", "mg88x": "MG 88X"}
+    menu = json.dumps([dict(modal=k, name=v) for k, v in cases.items()]).encode()
+    docs = {f"data/carconfig-{k}.json": json.dumps(dict(json.loads(mg_data()), title=v)).encode()
+            for k, v in cases.items()}
+    question = '<a href="/faq/handling.html">MG88是后驱吗？操控怎么样？</a>'
+    index = (f'<div class="doc-index-group">{question}{question}'
+             '<a href="/faq/drag.html">名爵MG 88风阻系数是多少？</a>'
+             '<a href="/faq/other.html">MG8风阻系数是多少？</a>'
+             '<a href="https://other.invalid/faq/bad.html">MG88风阻系数是多少？</a>'
+             '<a href="/faq/../bad.html">MG88风阻系数是多少？</a></div>').encode()
+    car = ('<link rel="canonical" href="/vehicles/sedan/mg88x.html"><title>名爵MG88X_配置</title>'
+           '<div class="scene-table-x-label-desc-item">整车风阻系数低至0.213Cd</div>'
+           '<div class="scene-table-x-label-desc-item">机盖降低风阻系数0.12Cd</div>').encode()
+    site = {**docs, "data/carconfigmenu.json": menu, "faq/index.html": index,
+            "faq/handling.html": _mg_answer("MG88", "handling", "MG88转向精准，最小转弯半径5.45m（开启小圈转向功能后的极限值）。"),
+            "faq/drag.html": _mg_answer("MG88", "drag", "MG88风阻系数约0.24Cd，风阻每降低10%，续航可提高。"),
+            "": b'<a href="/vehicles/sedan/mg88x.html?vehicle=mg88x"></a>'
+                b'<a href="/vehicles/sedan/mg88.html?vehicle=mg88x"></a>',
+            "vehicles/sedan/mg88x.html": car}
+    calls = []
+
+    def read(url):
+        if not url.startswith(tables.MG):
+            return b"{}"
+        calls.append(url.removeprefix(tables.MG))
+        return site[calls[-1]]
+
+    data = tables.refresh(fetch=read)
+    assert sorted(calls) == sorted(site)
+    first, second = data["documents"]
+    assert first["trims"] == tables.mg_table("mg88", cases["mg88"], docs["data/carconfig-mg88.json"])["trims"]
+    assert first["seriesFacts"] == [
+        dict(field="风阻系数(Cd)", value="0.24", qualifier="约", url=tables.MG+"faq/drag.html",
+             date="2026-08-10", sha256=hashlib.sha256(site["faq/drag.html"]).hexdigest()),
+        dict(field="最小转弯半径(m)", value="5.45", qualifier="开启小圈转向功能后的极限值",
+             url=tables.MG+"faq/handling.html", date="2026-08-10",
+             sha256=hashlib.sha256(site["faq/handling.html"]).hexdigest())]
+    assert second["seriesFacts"] == [
+        dict(field="风阻系数(Cd)", value="0.213", qualifier="低至", url=tables.MG+"vehicles/sedan/mg88x.html",
+             date="", sha256=hashlib.sha256(car).hexdigest())]
+
+    calls.clear()
+    site["faq/handling.html"] = _mg_answer("MG88", "handling", "MG88风阻系数0.26Cd。")
+    assert "seriesFacts" not in tables.refresh(fetch=read)["documents"][0]
+
+
+def test_mg_series_evidence_rejects_unbound_pages_comparisons_and_deltas():
+    url = tables.MG + "faq/turning.html"
+    for name, link in (("MG88X", url), ("MG88", url.replace("www.", "evil.")),
+                       ("MG88", url + "?other"), ("MG88", url.replace("turning", "other"))):
+        with pytest.raises(ValueError):
+            tables.mg_series_facts("MG88", link, _mg_answer(name, "turning", f"{name}风阻系数0.23Cd。"))
+    for text in ("MG88机盖降低风阻系数0.22Cd", "MG88风阻系数下降0.21Cd", "MG88风阻系数低至0.03Cd",
+                 "MG88最小转弯半径降低3m", "MG88风阻系数约0.22m", "MG88风阻系数0.22Cd/0.24Cd",
+                 "MG88最小转弯半径5.2m（选装）", "MG88旗舰版，风阻系数0.22Cd",
+                 "MG88运动模式下，最小转弯半径5.20m", "MG88开启小圈转向功能。最小转弯半径5.45m",
+                 "MG88优于Model 3，风阻系数0.20Cd", "MG88高配版本，风阻系数0.20Cd",
+                 "MG88舒适模式，转向精准，最小转弯半径5.2m（开启小圈转向功能后的极限值）",
+                 "MG88运动状态下，转向精准，最小转弯半径5.2m（开启小圈转向功能后的极限值）",
+                 "MG88装19英寸轮胎，转向精准，最小转弯半径5.2m（开启小圈转向功能后的极限值）",
+                 "MG88与Model 3同场测试，转向精准，最小转弯半径5.2m（开启小圈转向功能后的极限值）",
+                 "MG88搭配另一组轮胎，风阻系数0.20Cd",
+                 "MG88最小转弯半径5.2m，需开启小圈转向功能", "MG88风阻系数0.20Cd，仅运动模式下",
+                 "MG88风阻系数0.21Cd。仅顶配车型适用", "MG88风阻系数0.23Cd，另购轮胎套件时",
+                 "MG88风阻系数0.22Cd，这在同级别轿车中处于领先水平。选装套件时适用",
+                 "MG88与MG88X相比，最小转弯半径5.2m", "MG88与竞品测试，风阻系数0.22Cd"):
+        assert not tables.mg_series_facts("MG88", url, _mg_answer("MG88", "turning", text))
+    body = _mg_answer("MG88", "turning", "MG88开启特殊转向功能后，最小转弯半径5.42米。")
+    assert tables.mg_series_facts("MG88", url, body)[0]["qualifier"] == "开启特殊转向功能后"
+
+
+@pytest.mark.parametrize("status", ["http_403", "http_429"])
+def test_mg_optional_refusal_stops_probes_without_evicting_tables_or_refreshing_old_facts(status):
+    import time
+    calls = []
+
+    def read(url):
+        if not url.startswith(tables.MG):
+            return b"{}"
+        calls.append(url)
+        if url.endswith("carconfigmenu.json"):
+            return json.dumps([dict(modal="current", name="2026款MG4"), dict(modal="old", name="MG8")]).encode()
+        if url.endswith("carconfig-current.json"):
+            return mg_data()
+        if url.endswith("carconfig-old.json"):
+            raise TimeoutError()
+        raise ValueError(status)
+
+    old = dict(id="mg:old", checked=int(time.time()) - 60, series="MG8", trims=[{"name": "cached"}],
+               seriesFacts=[{"value": "0.21"}])
+    data = tables.refresh(previous={"documents": [old]}, fetch=read)
+    assert [doc["id"] for doc in data["documents"]] == ["mg:current", "mg:old"]
+    assert all("seriesFacts" not in doc for doc in data["documents"]) and old["seriesFacts"]
+    assert data["pending"]["mgfacts:index"] == status
+    assert len(calls) == 4 and calls[-1] == tables.MG + "faq/index.html"
+    if status == "http_403":
+        calls.clear()
+        tables.refresh(previous=data, fetch=read)
+        assert tables.MG + "faq/index.html" not in calls
+
+
+def test_mg_optional_probes_are_bounded_and_only_use_remaining_budget(monkeypatch):
+    clock = [0]
+    monkeypatch.setattr(tables.time, "monotonic", lambda: clock[0])
+    names = {f"mg{i}": f"MG{i}" for i in range(81, 88)}
+    probes = []
+
+    def read(url):
+        if not url.startswith(tables.MG):
+            return b"{}"
+        if url.endswith("carconfigmenu.json"):
+            return json.dumps([dict(modal=k, name=v) for k, v in names.items()]).encode()
+        if url.endswith(".json"):
+            code = url.split("carconfig-")[1].split(".")[0]
+            return json.dumps(dict(json.loads(mg_data()), title=names[code])).encode()
+        probes.append(url)
+        clock[0] += 1
+        if url.endswith("faq/index.html"):
+            links = "".join(f'<a href="/faq/{k}.html">{v}风阻系数是多少？</a>' for k, v in names.items())
+            return f'<div class="doc-index-group">{links}</div>'.encode()
+        if url == tables.MG:
+            return "".join(f'<a href="/vehicles/sedan/{k}.html"></a>' for k in names).encode()
+        return b"changed layout"
+
+    result = tables.refresh(fetch=read)
+    assert len(probes) == 8 and len(result["documents"]) == len(names)
+    probes.clear()
+    result = tables.refresh(fetch=read, total_budget=1)
+    assert probes == [tables.MG + "faq/index.html"] and len(result["documents"]) == len(names)
+
+
 def test_deepal_requires_exact_series_and_row_width():
     def line(name, *values):
         cells = "".join(f"<div>{n}</div>" for n in values)
@@ -181,12 +322,21 @@ def test_xpeng_excludes_cockpit_and_requires_valid_table():
              "data": [{"name": "基础信息", "data": [
                  {"name": "长/宽/高（mm）", "data": ["4500/1900/1500"]},
                  {"name": "智能座舱图灵AI芯片*1颗（有效算力 750TOPS）", "data": ["○", "○"]},
+                 {"name": "高通骁龙SA8295P高性能座舱芯片", "data": ["●", "○"]},
                  {"name": "辅助驾驶图灵AI芯片*1（有效算力 750TOPS）", "data": ["●", "-"]},
                  {"name": "辅助驾驶图灵AI芯片*2颗（有效算力 1500TOPS）", "data": ["○", "●"]},
              ]}]}
     payload = json.dumps([1, "5:"+json.dumps(["$", "x", None, {"configdata": [sheet]}])])
     html = f"<title>2026款小鹏G7参数配置表</title><script>self.__next_f.push({payload})</script>".encode()
     parsed = tables.xpeng_table("g7_2026", html)
+    assert parsed["trims"][0]["values"]["车载智能芯片"] == "高通骁龙SA8295P"
+    assert "车载智能芯片" not in parsed["trims"][1]["values"]
+    for mark in ("●", "○", "-"):
+        sheet["data"][0]["data"][2]["data"] = [mark]
+        packet = json.dumps([1, "5:" + json.dumps(["$", "x", None, {"configdata": [sheet]}])])
+        updated = tables.xpeng_table("g7_2026", html.replace(payload.encode(), packet.encode()))
+        assert [t["values"].get("车载智能芯片") for t in updated["trims"]] == [
+            "高通骁龙SA8295P" if mark == "●" else None] * 2
     assert parsed["trims"][0]["chips"] == [["●", "1颗图灵AI芯片", 750, "辅助驾驶"],
                                             ["○", "2颗图灵AI芯片", 1500, "辅助驾驶"]]
     assert parsed["trims"][1]["chips"] == [["●", "2颗图灵AI芯片", 1500, "辅助驾驶"]]
@@ -574,6 +724,74 @@ def test_im_galaxy_byd_and_zeekr_adapters_parse_valid_and_reject_promo_or_bad():
     zk_doc = tables.zeekr_table("GMY_007__03", "5", "焕新极氪007", "2026焕新款", zk_raw)
     assert zk_doc["series"] == "极氪007" and zk_doc["trims"][0]["price"] == "20.39"
     assert zk_doc["trims"][0]["year"] == "2026" and zk_doc["trims"][0]["values"]["高(mm)"] == "1450"
+
+
+def _im_fixture(slug, rows):
+    content = []
+    for row in rows:
+        cells = []
+        for item in row:
+            value, span = item if isinstance(item, tuple) else (item, 1)
+            node = ({"type": "vehicleOption", "attrs": {"option": value}}
+                    if value in {"selected", "unselect"} else {"type": "text", "text": value})
+            cells.append({"type": "tableCell", "attrs": {"colspan": span}, "content": [node]})
+        content.append({"type": "tableRow", "content": cells})
+    value = json.dumps({"type": "doc", "content": [{"type": "table", "content": content}]})
+    return json.dumps({"data": {"blocks": {"key": f"OfficialWebsiteVehicleKv_{slug}ConfigTable",
+                                          "value": value}}}).encode()
+
+
+def test_im_versioned_catalogues_bind_series_and_standard_cockpit_scope():
+    rows = [
+        ["全新一代 智己L6", "Max", "Ultra"],
+        ["官方指导价(元)", "209,900", "269,900"],
+        [("基本参数", 3)],
+        ["长*宽*高(mm)", ("4924*1960*1474", 2)],
+        ["最小转弯半径(m)*1", "4.69", "4.39"],
+        [("整车性能", 3)],
+        ["CLTC综合工况续航里程(km)*2", "725", "840*3"],
+        [("音响及座椅系统", 3)],
+        ["16声学单元音响系统", "selected", "selected"],
+        [("超炫智能驾舱", 3)],
+        ["主驾27.1英寸MiniLED臻彩驾舱屏(4884*1002)", "selected", "unselect"],
+        ["副驾16.2英寸MiniLED沉浸娱乐屏(2880*1080)", "unselect", "selected"],
+        ["高通骁龙®SA8295P", "selected", "unselect"],
+        [("IMAD智能硬件系统", 3)],
+        ["高通骁龙8295芯片", ("selected", 2)],
+    ]
+    doc = tables.im_table("l6m2", _im_fixture("l6m2", rows))
+    first, second = [trim["values"] for trim in doc["trims"]]
+    assert first["车载智能芯片"] == "高通骁龙SA8295P" and "车载智能芯片" not in second
+    assert first["主驾驾舱屏尺寸(in)"] == "27.1" and "主驾驾舱屏尺寸(in)" not in second
+    assert [v["最小转弯半径(m)"] for v in [first, second]] == ["4.69", "4.39"]
+    assert [v["CLTC纯电续航(km)"] for v in [first, second]] == ["725", "840"]
+    assert not any("扬声器" in k or "中控" in k for v in [first, second] for k in v)
+    with pytest.raises(ValueError):
+        tables.im_table("l6m1", _im_fixture("l6m2", rows))
+    for bad in [["全新智己LS6", "Max", "Ultra"], ["版本", "L6Max", "LS6Ultra"],
+                ["版本", "L60Max", "L60Ultra"], ["版本", "Max", "Ultra"]]:
+        with pytest.raises(ValueError):
+            tables.im_table("l6m2", _im_fixture("l6m2", [bad, *rows[1:]]))
+
+    rows[10] = ["主驾26.3英寸全画幅数字驾舱屏(4320*720)", ("selected", 2)]
+    rows[12] = ["高通骁龙8295芯片", ("selected", 2)]
+    for slug, code in [("l6m1", "L6"), ("ls6m1", "LS6")]:
+        rows[0] = ["版本", code + " Max", code + " Ultra"]
+        second = tables.im_table(slug, _im_fixture(slug, rows))["trims"][1]["values"]
+        assert second["车载智能芯片"] == "高通骁龙8295" and second["主驾驾舱屏尺寸(in)"] == "26.3"
+
+
+def test_im_range_extender_uses_only_explicit_electric_range_for_matching():
+    rows = [["智己LS8 超级增程", "52Max+"], ["官方指导价(元)", "261,800"],
+            [("基本参数", 2)], ["长*宽*高(mm)", "5085*2000*1807"],
+            [("整车性能", 2)], ["CLTC综合工况续航里程(km)*2", "1573"]]
+    def values():
+        return tables.im_table("ls8", _im_fixture("ls8", rows))["trims"][0]["values"]
+    assert "CLTC纯电续航(km)" not in values()
+    rows.append(["CLTC综合工况纯电续航里程(km)*2", "355"])
+    assert values()["CLTC纯电续航(km)"] == "355"
+    rows.append(["CLTC综合工况纯电续航里程(km)*2", "430"])
+    assert "CLTC纯电续航(km)" not in values()
 
 
 def test_im_table_variants_and_byd_price_label_fallbacks():

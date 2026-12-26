@@ -33,7 +33,10 @@ IM_API = "https://www.immotors.com/website/api/portal/generalParameters/v3/getGe
 IM_URL = "https://www.immotors.com/website/vehicle_config/{}"
 IM_MODELS = {
     "l7": "智己L7",
+    "l6m2": "智己L6",
+    "l6m1": "智己L6",
     "l6": "智己L6",
+    "ls6m1": "智己LS6",
     "ls6": "智己LS6",
     "ls7": "智己LS7",
     "ls8": "智己LS8",
@@ -420,6 +423,113 @@ def mg_table(code, name, raw):
                  year[1] if year else "")
 
 
+def mg_faq_links(raw, series):
+    """Use the manufacturer's question index, never arbitrary URLs in an answer."""
+    page = BeautifulSoup(raw.decode("utf8"), "html.parser")
+    links = {}
+    for link in page.select(".doc-index-group a[href]"):
+        path = link["href"]
+        if not re.fullmatch(r"/faq/[a-z0-9_-]{2,96}\.html", path):
+            continue
+        question = compact(link.get_text()).removeprefix("名爵")
+        match = re.fullmatch(r"(MG[A-Za-z0-9]+)(?:的)?(风阻系数|最小转弯半径|(?:是后驱吗\?)?操控)"
+                             r"(?:是多少|多大|多少|怎么样)\?", question, re.I)
+        if match and match[1].upper() in series:
+            links[MG + path[1:]] = ("操控" in match[2], match[1].upper())
+    return [(name, url) for url, (_general, name) in sorted(links.items(), key=lambda item: item[1][0])]
+
+
+def mg_vehicle_links(raw, codes):
+    page = BeautifulSoup(raw.decode("utf8"), "html.parser")
+    links = {}
+    for link in page.select('a[href^="/vehicles/"]'):
+        match = re.fullmatch(r"(/vehicles/[a-z0-9_-]{2,24}/([a-z0-9_-]{2,24})\.html)"
+                             r"(?:\?vehicle=([a-z0-9_-]{2,24}))?", link["href"])
+        if match and match[2] in codes and (not match[3] or codes.get(match[3]) == codes[match[2]]):
+            links.setdefault(MG + match[1][1:], codes[match[2]])
+    return [(name, url) for url, name in links.items()]
+
+
+def mg_series_facts(series, url, raw):
+    """Extract qualified series claims separately from version-specific trim readings."""
+    page = BeautifulSoup(raw.decode("utf8"), "html.parser")
+    canonical = page.select('link[rel="canonical"]')
+    require(len(canonical) == 1 and canonical[0].get("href") in {url, "/" + url.removeprefix(MG)})
+    name = re.escape(series) + r"(?![a-zA-Z0-9])"
+    date = ""
+    if re.fullmatch(re.escape(MG) + r"faq/[a-z0-9_-]{2,96}\.html", url):
+        heroes = page.select(".geo-hero__copy")
+        require(len(heroes) == 1)
+        hero = heroes[0]
+        require(hero.h1 and re.match(r"(?:名爵)?" + name, compact(hero.h1.get_text()), re.I))
+        scope = hero.select_one(".geo-eyebrow")
+        require(scope and compact(scope.get_text()).split("·")[-1].upper() == series)
+        meta = hero.select_one(".geo-meta")
+        stamp = meta and re.fullmatch(r"上汽MG更新于(20\d\d/\d\d/\d\d)", compact(meta.get_text()))
+        require(stamp)
+        date = datetime.strptime(stamp[1], "%Y/%m/%d").date().isoformat()
+        answers = hero.select(".geo-direct-answer")
+        require(len(answers) == 1)
+        texts = [compact(answers[0].get_text()).removeprefix("直接回答")]
+        require(re.match(r"(?:名爵)?" + name, texts[0], re.I))
+    else:
+        require(re.fullmatch(re.escape(MG) + r"vehicles/[a-z0-9_-]{2,24}/[a-z0-9_-]{2,24}\.html", url))
+        require(page.title and re.match(r"(?:名爵)?" + name, compact(page.title.get_text()), re.I))
+        texts = [compact(node.get_text()) for node in page.select(".scene-table-x-label-desc-item")]
+
+    digest = hashlib.sha256(raw).hexdigest()
+    facts = []
+    for text in texts:
+        if len(text) > 1500 or re.search(r"竞品|对手|相比|对比|优于|不及|其他车型|同级车|部分车型|仅限|20\d\d款|"
+                                         r"版(?!本)|(?:部分|特定|不同|高配|低配)版本|(?:高|低)配车型", text):
+            continue
+        if any(model.upper() != series for model in re.findall(r"MG[a-z0-9]+", text, re.I)):
+            continue
+        # Keep mode preconditions with the reading rather than treating them
+        # as a disposable clause and publishing an unconditional minimum.
+        mode_pattern = r"(?:开启|启用|关闭|切换至)[\u4e00-\u9fff]{2,20}(?:后|时|下)"
+        text = re.sub("(" + mode_pattern + r"),(?=(?:整车)?(?:风阻系数|最小转弯半径))", r"\1", text)
+        for segment in re.finditer(r"[^,;。!?]+", text):
+            clause = segment[0]
+            clause = re.sub(r"^(?:名爵)?" + name + r"的?", "", clause, flags=re.I)
+            match = re.fullmatch(
+                "(" + mode_pattern + ")?"
+                r"(?:整车)?(风阻系数|最小转弯半径)(?:为|是|:)?(约为?|低至|仅为?|可低至)?"
+                r"(\d{1,2}(?:\.\d{1,4})?)(Cd|m|米)(?:\(([\u4e00-\u9fff]{2,28})\))?", clause, re.I)
+            if not match:
+                continue
+            mode, label, approx, value, unit, condition = match.groups()
+            if (label == "风阻系数") != (unit.lower() == "cd"):
+                continue
+            # The answer may qualify a number *after* the unit. Only accept
+            # unqualified trailing prose when the rest of the sentence is an
+            # independent aerodynamic explanation. Any mode/trim restriction
+            # elsewhere in the answer still invalidates that extraction.
+            tail = text[segment.end():].strip("。!?")
+            if tail:
+                explanation = tail.split("。", 1)[0]
+                if (label != "风阻系数" or not re.fullmatch(
+                        r",(?:这(?:一数值|一成绩)?在同级(?:别)?(?:轿车|车型)中(?:处于|达到)(?:领先|优秀)水平"
+                        r"|风阻每降低\d+%,续航可(?:提高|提升)(?:\d+%)?)", explanation)
+                        or re.search(r"模式|状态下|开[启关]|启用|关闭|切换|仅|适用|配备|选装|需|限于|"
+                                     r"轮胎|轮圈|高配|低配|顶配|版本|条件下|情况下|前提|取决于", tail)):
+                    continue
+            if condition and (mode or not re.fullmatch(r"(?:开启|启用|关闭|切换至)[\u4e00-\u9fff]+(?:后|时|下|极限值)", condition)):
+                continue
+            # Accept a later radius only after a complete, scope-neutral
+            # introductory clause. Unknown prose can qualify the whole sentence.
+            if segment.start():
+                prior = text[:segment.start()]
+                if (label != "最小转弯半径" or not condition or "转向" not in condition
+                        or not re.fullmatch(r"(?:名爵)?" + name + r"(?:转向精准|指向性好|转向灵活|转向轻盈),",
+                                            prior, re.I)):
+                    continue
+            for field in extract(label, value):
+                qualifier = "，".join(part for part in (approx, mode, condition) if part)
+                facts.append(dict(field=field, value=value, qualifier=qualifier, url=url, sha256=digest, date=date))
+    return facts
+
+
 def deepal_table(code, raw):
     doc = BeautifulSoup(raw.decode("utf8"), "html.parser")
     titles = doc.select('[class*="mainTitle___"]')
@@ -499,6 +609,12 @@ def xpeng_sheet(slug, raw, title, sheet, model, year):
             if not isinstance(values, list) or not values:
                 continue
             if not re.search("选装|升级包|主题", group["name"]):
+                # Some sheets name the cockpit processor in the feature label.
+                # A separate whole-car compute package is not a cockpit processor.
+                cockpit = re.fullmatch(r"(高通(?:骁龙)?(?:SA)?\d{4}[A-Z]?)(?:高性能)?(?:智能)?座舱芯片", name)
+                if cockpit and len(values) in {1, len(names)}:
+                    marks = values * len(names) if len(values) == 1 else values
+                    lines.append(("座舱芯片", [cockpit[1] if mark == "●" else "" for mark in marks]))
                 # A one-cell shared specification on this template spans every trim.
                 lines.append((name, values * len(names) if len(values) == 1 else values))
             if len(values) != len(names) or "座舱" in name:
@@ -1075,22 +1191,33 @@ def _tiptap_text(node):
 def im_table(slug, raw):
     require(slug in IM_MODELS)
     envelope = json.loads(raw)
-    value = ((envelope.get("data") or {}).get("blocks") or {}).get("value")
+    blocks = (envelope.get("data") or {}).get("blocks") or {}
+    if "key" in blocks or re.search(r"m\d+$", slug):
+        require(blocks.get("key") == f"OfficialWebsiteVehicleKv_{slug}ConfigTable")
+    value = blocks.get("value")
     require(isinstance(value, str) and value)
     doc = json.loads(value)
     tables = [n for n in doc.get("content") or () if isinstance(n, dict) and n.get("type") == "table"]
     require(tables)
     rows = []
+    headers = []
+    group_rows = set()
     for tr in tables[0].get("content") or ():
         if not isinstance(tr, dict) or tr.get("type") != "tableRow":
             continue
         expanded = []
-        for cell in tr.get("content") or ():
+        cells = tr.get("content") or ()
+        texts = []
+        for cell in cells:
             span = int((cell.get("attrs") or {}).get("colspan") or 1)
             require(1 <= span <= 24)
-            expanded.extend([compact(_tiptap_text(cell))] * span)
+            if not expanded and span > 1:
+                group_rows.add(len(rows))
+            texts.append(_tiptap_text(cell))
+            expanded.extend([compact(texts[-1])] * span)
         if expanded:
             rows.append(expanded)
+            headers.append(texts)
     price_idx = next(
         (i for i, r in enumerate(rows)
          if len(r) >= 2
@@ -1100,25 +1227,58 @@ def im_table(slug, raw):
     )
     require(price_idx is not None and price_idx >= 1)
     header_idx = price_idx - 1
+    # The series may be in a banner, the header, or each trim name. Keep
+    # whitespace here to distinguish a model code from a following generation.
+    series = IM_MODELS[slug]
+    code = series.removeprefix("智己")
+    tokens = re.compile(r"(?<![a-z0-9])LS?\d+", re.I)
+    header_codes = [{m.upper() for m in tokens.findall(text)}
+                    for row in headers[:price_idx] for text in row]
+    require(set().union(*header_codes) == {code})
+    if not any(tokens.search(row[0]) for row in headers[:price_idx]):
+        require(all(tokens.search(text) for text in headers[header_idx][1:]))
     names = [n for n in rows[header_idx][1:] if n]
     width = len(names)
     require(0 < width <= 24 and len(set(names)) == width)
     require(len(rows[header_idx]) == width + 1 and len(rows[price_idx]) == width + 1)
     prices = [re.sub(r"[¥,起]", "", v) for v in rows[price_idx][1:]]
     entries = [[] for _ in range(width)]
-    for r in rows[price_idx + 1:]:
+    extra = [{} for _ in range(width)]
+    # On range extenders CLTC combined distance includes fuel. Only the
+    # explicitly electric row is a usable trim identity anchor there.
+    bev = slug in {"l6", "l6m1", "l6m2", "ls6", "ls6m1", "ls7", "l7"} and not any(
+        re.search(r"增程|混动|油箱|发动机|纯电续航", cell) for row in rows for cell in row)
+    group = ""
+    for index, r in enumerate(rows[price_idx + 1:], price_idx + 1):
+        label = re.sub(r"\*\d+$", "", r[0])
+        if index in group_rows:
+            group = label
+            continue
         if len(r) != width + 1:
             continue
         if any(bad in r[0] for bad in ("限时", "权益", "补贴", "优惠", "置换", "焕新")):
             continue
-        for i in range(width):
-            entries[i].append((r[0], r[i + 1]))
-    series = IM_MODELS[slug]
+        for i, cell in enumerate(r[1:]):
+            entries[i].append((label, cell))
+            if cell == "●" and group in {"超炫智能驾舱", "下一代智能驾舱", "旗舰阔幕智能座舱", "智能系统"}:
+                chip = re.fullmatch(r"高通骁龙®?((?:SA)?\d{4}[A-Z]?)(?:旗舰)?(?:芯片)?", label)
+                if chip:
+                    entries[i].append(("座舱芯片", "高通骁龙" + chip[1]))
+                panel = re.fullmatch(r"主驾(\d{1,2}(?:\.\d+)?)英寸(?:全画幅数字|MiniLED臻彩)?驾舱屏"
+                                     r"(?:\(\d{3,5}[*×]\d{3,5}\))?", label)
+                if panel and 5 <= float(panel[1]) <= 60:
+                    extra[i].setdefault("主驾驾舱屏尺寸(in)", set()).add(panel[1])
+            if group in {"整车性能", "动力系统"} and (label == "CLTC综合工况纯电续航里程(km)"
+                                                  or (bev and label == "CLTC综合工况续航里程(km)")):
+                distance = re.fullmatch(r"([1-9]\d{1,3})(?:\*\d+)?", cell)
+                if distance and int(distance[1]) <= 2000:
+                    extra[i].setdefault("CLTC纯电续航(km)", set()).add(distance[1])
     trims = []
     for i in range(width):
         fields = catalogue_fields(entries[i])
         if len(fields) < 2:
             continue
+        fields.update({key: next(iter(values)) for key, values in extra[i].items() if len(values) == 1})
         drive = next((plain(v) for k, v in entries[i] if plain(k) == "驱动形式" and plain(v)), "")
         item = dict(name=names[i], price=price(prices[i]), values=fields, year="")
         if drive:
@@ -2323,6 +2483,46 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
         if fam_hima_ex:
             hima_exhausted = True
 
+    # Only use freshly verified menu/table pairs. Optional requests run last so
+    # they cannot starve other hosts or evict cached trim tables on refusal.
+    mg_docs = [doc for doc in documents if doc["id"].startswith("mg:")]
+
+    def supplement_mg():
+        _, pend, pzd, _, collect, defer_item, _ = make_context()
+        deadline = step_deadline(12)
+        codes = {doc["id"].split(":")[1]: compact(doc["series"]).upper() for doc in mg_docs}
+        facts = {series: {} for series in codes.values()}
+
+        def read(key, fn):
+            if not defer_item("mgfacts", key, deadline):
+                return collect(key, fn)
+
+        def probe(links):
+            for series, url in links:
+                if "mgfacts" in pzd:
+                    break
+                key = "mgfacts:" + url.removeprefix(MG)
+                for fact in read(key, lambda: mg_series_facts(series, url, fetch(url))) or []:
+                    # Do not pick an arbitrary reading from conflicting official pages.
+                    field = fact["field"]
+                    prior = facts[series].setdefault(field, fact)
+                    if prior and (prior["value"], prior["qualifier"]) != (fact["value"], fact["qualifier"]):
+                        facts[series][field] = None
+
+        faq = read("mgfacts:index", lambda: mg_faq_links(fetch(MG + "faq/index.html"), facts))
+        probe((faq or [])[:4])
+        if "mgfacts" not in pzd and any(len(fields) < 2 for fields in facts.values()):
+            vehicles = read("mgfacts:vehicles", lambda: mg_vehicle_links(fetch(MG), codes))
+            probe([(s, u) for s, u in vehicles or [] if len(facts[s]) < 2][:2])
+        pending.update(pend)
+        for doc in mg_docs:
+            readings = [item for item in facts[compact(doc["series"]).upper()].values() if item]
+            if readings:
+                doc["seriesFacts"] = readings
+
+    if mg_docs and "mg" not in paused and time.monotonic() < overall_deadline:
+        run_isolated(supplement_mg)
+
     # When discovery times out there is no per-model request to record a
     # failure. Keep only the affected catalogue's prior entries. A successful
     # menu omission, incompatible schema or access refusal is not an outage.
@@ -2359,6 +2559,9 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
             elif any(pending.get(dep) in outages for dep in upstream):
                 pending[key] = "menu_unavailable"
         if key in pending and pending[key] not in blocked:
+            if family == "mg" and "seriesFacts" in doc:
+                # A cached trim sheet cannot vouch for an unrefreshed FAQ.
+                doc = {k: v for k, v in doc.items() if k != "seriesFacts"}
             documents.append(doc)
             current.add(key)
     return {"version": 1, "checked": now, "documents": documents, "pending": pending}
