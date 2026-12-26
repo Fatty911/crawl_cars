@@ -9268,6 +9268,12 @@ const CarsCore = (() => {
     var series = String(row["车系"] || "").trim();
     var year = String(row["年款"] || "").trim();
     var model = String(row["车型名称"] || "").trim();
+    if (series && series !== "-" && model && model !== "-" && !cleanText(model).includes(cleanText(series))) {
+      var strippedModel = stripCardSeriesLeadCandidates(model, cardSeriesLeadCandidates(row, null, true));
+      if (strippedModel && strippedModel !== model) {
+        model = strippedModel;
+      }
+    }
     var parts = [];
     var stem = cleanText(brand).replace(/汽车$/, "");
     if (brand && brand !== "-" && stem && !(series && cleanText(series).startsWith(stem)) &&
@@ -12495,7 +12501,124 @@ const CarsCore = (() => {
     });
   }
 
-  function stripCardSeriesLead(text, token) {
+  var CARD_SERIES_POWERTRAIN_SUFFIX = /[\s\-·・]*(?:插电式混(?:合动力|动)|插电混动|插混|增程(?:版)?|纯电(?:版)?|混动(?:版)?|新能源|燃油(?:版)?|DM-?[ip]|DM|C-DM|EM-P|PHEV|EV|REEV|HEV|Hi4)$/i;
+
+  function spuDeclaredSingleEnergy(group) {
+    if (!group || String(group.key || "").indexOf("series|") !== 0) { return ""; }
+    var name = String(group.name || "").trim();
+    var declared = "";
+    if (/(?:^|[\s\u4e00-\u9fa50-9\-])(?:EV|纯电)$/i.test(name)) { declared = "纯电动"; }
+    else if (/(?:^|[\s\u4e00-\u9fa50-9\-])(?:PHEV|插电式?混动|插混)$/i.test(name)) { declared = "插电式混合动力"; }
+    else if (/(?:^|[\s\u4e00-\u9fa50-9\-])(?:增程|REEV)$/i.test(name)) { declared = "增程式"; }
+    if (!declared) { return ""; }
+    var rows = group.rows || [];
+    if (!rows.length || !rows.every(function (r) { return skuEnergy(r) === declared; })) { return ""; }
+    return declared;
+  }
+
+  function cardSeriesLeadCandidates(row, group, losslessOnly) {
+    var raw = [];
+    var seen = new Map();
+    function push(value, requireYear) {
+      var text = String(value || "").replace(/\s+/g, " ").trim();
+      var key = cleanText(text);
+      if (!key) { return; }
+      var existing = seen.get(key);
+      if (!existing) {
+        var item = { text: text, requireYear: Boolean(requireYear) };
+        seen.set(key, item);
+        raw.push(item);
+      } else if (!requireYear && existing.requireYear) {
+        existing.requireYear = false;
+      }
+    }
+    var brand = String(row && row["品牌"] || "").trim();
+    var canonicalBrand = brand ? normBrand(brand, row && row["车系"]) : "";
+    var brands = [brand, canonicalBrand].filter(function (v, i, arr) { return Boolean(v) && arr.indexOf(v) === i; });
+    var groupName = String(group && group.name || "").replace(/\s+/g, " ").trim();
+    var rowSeries = String(row && row["车系"] || "").replace(/\s+/g, " ").trim();
+    var groupRows = (group && group.rows) || (row ? [row] : []);
+    var singleEnergy = group ? spuDeclaredSingleEnergy(group) : "";
+    var allPhev = groupRows.length > 0 && groupRows.every(function (r) { return skuEnergy(r) === "插电式混合动力"; });
+    var allNev = groupRows.length > 0 && groupRows.every(function (r) {
+      var e = skuEnergy(r);
+      return e === "纯电动" || e === "插电式混合动力" || e === "增程式";
+    });
+    var hasDmI = groupRows.some(function (item) { return /DM-?i/i.test(String(item && item["车型名称"] || "")); });
+    var hasDmP = groupRows.some(function (item) { return /DM-?p/i.test(String(item && item["车型名称"] || "")); });
+    var mixedDmSubvariants = hasDmI && hasDmP;
+    var anchorPool = [];
+    if (groupName) { anchorPool.push({ text: groupName, isHeader: true }); }
+    if (rowSeries && (!groupName || cleanText(rowSeries) !== cleanText(groupName))) {
+      // Only allow row["车系"] to strip directly when there is no SPU header,
+      // rowSeries carries no powertrain suffix, or the SPU header proves a single energy.
+      var rowHasSuffix = CARD_SERIES_POWERTRAIN_SUFFIX.test(rowSeries);
+      if (!groupName || !rowHasSuffix || Boolean(singleEnergy)) {
+        anchorPool.push({ text: rowSeries, isHeader: !groupName });
+      }
+    }
+    anchorPool.forEach(function (entry) {
+      var series = entry.text;
+      push(series);
+      if (!losslessOnly && entry.isHeader && allNev) {
+        push(series + "新能源", true);
+        push(series + " 新能源", true);
+      }
+      brands.forEach(function (b) {
+        push(b + series);
+        push(b + " " + series);
+        if (!losslessOnly && entry.isHeader) {
+          var bClean = cleanText(b).replace(/汽车$/, "");
+          var sClean = cleanText(series);
+          if (bClean && sClean.indexOf(bClean) === 0 && sClean.length - bClean.length >= 2) {
+            var noBrand = stripCardSeriesLead(series, b);
+            if (noBrand !== series && cleanText(noBrand).length >= 2) { push(noBrand, true); }
+            else if (series.indexOf(b) === 0 && cleanText(series.slice(b.length)).length >= 2) {
+              push(series.slice(b.length).trim(), true);
+            }
+          }
+        }
+      });
+      var stem = series;
+      var matchedSuffixes = [];
+      while (CARD_SERIES_POWERTRAIN_SUFFIX.test(stem)) {
+        var matched = CARD_SERIES_POWERTRAIN_SUFFIX.exec(stem);
+        var next = stem.replace(CARD_SERIES_POWERTRAIN_SUFFIX, "").trim();
+        if (cleanText(next).length < 2) { break; }
+        matchedSuffixes.push(matched[0]);
+        stem = next;
+      }
+      if (stem !== series) {
+        push(stem);
+        brands.forEach(function (b) { push(b + stem); push(b + " " + stem); });
+        if (!losslessOnly && entry.isHeader) {
+          var suffixText = matchedSuffixes.join(" ");
+          var variants = [];
+          if (/(?:DM-?[ip]|DM)/i.test(suffixText) && allPhev) {
+            variants = ["DM", "新能源"];
+            if (!mixedDmSubvariants) {
+              if (hasDmI) { variants.push("DM-i"); }
+              if (hasDmP) { variants.push("DM-p"); }
+            }
+          } else if (singleEnergy === "插电式混合动力" && /(?:PHEV|C-DM|EM-P|插|混动|Hi4)/i.test(suffixText)) {
+            variants = ["PHEV", "C-DM", "插电式混动", "插电混动", "插混", "新能源"];
+          } else if (singleEnergy === "纯电动" && /(?:EV|纯电)/i.test(suffixText)) {
+            variants = ["EV", "纯电", "新能源"];
+          } else if (singleEnergy === "增程式" && /(?:增程|REEV)/i.test(suffixText)) {
+            variants = ["增程", "增程版", "REEV", "新能源"];
+          }
+          variants.forEach(function (v) {
+            push(stem + v);
+            push(stem + " " + v);
+            brands.forEach(function (b) { push(b + stem + v); push(b + " " + stem + " " + v); });
+          });
+        }
+      }
+    });
+    return raw.sort(function (a, b) { return cleanText(b.text).length - cleanText(a.text).length; });
+  }
+
+  function stripCardSeriesLead(text, token, requireYear) {
     var target = cleanText(token);
     if (!target) { return text; }
     var acc = "";
@@ -12508,32 +12631,37 @@ const CarsCore = (() => {
     if (acc !== target) { return text; }
     var rest = text.slice(index);
     if (!rest.trim()) { return text; }
+    // Never split an ASCII hyphenated compound such as DM-i / DM-p / C-DM.
+    if (/^-[a-z0-9]/i.test(rest)) { return text; }
     if (!/^[\s·・\-/（(]/.test(rest) && !/^(?:19|20)?\d{2}\s*款/.test(rest)) {
       return text;
     }
     var stripped = rest.replace(/^[\s·・\-/]+/, "").trim();
+    if (requireYear && !/^(?:19|20)?\d{2}\s*款/.test(stripped)) { return text; }
     if (/^(?:(?:19|20)?\d{2}\s*款)?$/.test(stripped)) { return text; }
     return stripped;
+  }
+
+  function stripCardSeriesLeadCandidates(text, candidates) {
+    var current = text;
+    var changed = true;
+    while (changed) {
+      changed = false;
+      candidates.forEach(function (cand) {
+        var token = typeof cand === "string" ? cand : cand.text;
+        var requireYear = typeof cand === "string" ? false : Boolean(cand.requireYear);
+        var next = stripCardSeriesLead(current, token, requireYear);
+        if (next !== current) { current = next; changed = true; }
+      });
+    }
+    return current;
   }
 
   function formatCardSkuBaseTitle(row, group) {
     var text = String(row["车型名称"] || "").replace(SKU_SOURCE_PREFIX, "").replace(/\s+/g, " ").trim();
     if (!text) { return "未命名车型"; }
     if (group && String(group.key || "").indexOf("series|") === 0) {
-      var brand = String(row["品牌"] || "").trim();
-      var series = String(row["车系"] || "").trim();
-      var groupName = String(group.name || "").trim();
-      var candidates = [brand + series, brand && series ? brand + " " + series : "", groupName, series]
-        .filter(function (v, idx, arr) { return Boolean(v && cleanText(v)) && arr.indexOf(v) === idx; })
-        .sort(function (a, b) { return cleanText(b).length - cleanText(a).length; });
-      var changed = true;
-      while (changed) {
-        changed = false;
-        candidates.forEach(function (cand) {
-          var next = stripCardSeriesLead(text, cand);
-          if (next !== text) { text = next; changed = true; }
-        });
-      }
+      text = stripCardSeriesLeadCandidates(text, cardSeriesLeadCandidates(row, group));
     }
     var year = modelYear(row);
     text = text.replace(/(^|[\s（(])\s*(\d{2})\s*款/g, function (_match, prefix, yy) {
@@ -12545,8 +12673,29 @@ const CarsCore = (() => {
     return text.replace(/\s+/g, " ").trim();
   }
 
+  function stripRedundantSpuEnergyTag(title, declaredEnergy) {
+    if (!declaredEnergy) { return title; }
+    var re = declaredEnergy === "纯电动"
+      ? /^((?:19|20)\d{2}款)\s+(?:纯电版?|EV)\s+(.+)$/i
+      : declaredEnergy === "插电式混合动力"
+        ? /^((?:19|20)\d{2}款)\s+(?:插电式?混动版?|插混版?|PHEV|混动版?)\s+(.+)$/i
+        : declaredEnergy === "增程式"
+          ? /^((?:19|20)\d{2}款)\s+(?:增程版?|REEV)\s+(.+)$/i
+          : null;
+    if (!re) { return title; }
+    var match = re.exec(title);
+    if (!match) { return title; }
+    var tail = match[2].trim();
+    if (!tail || /^[版型款]$/.test(tail)) { return title; }
+    return (match[1] + " " + tail).replace(/\s+/g, " ").trim();
+  }
+
   function formatCardGroupSkuTitles(group) {
     var titles = group.rows.map(function (row) { return formatCardSkuBaseTitle(row, group); });
+    var declaredEnergy = spuDeclaredSingleEnergy(group);
+    if (declaredEnergy) {
+      titles = titles.map(function (t) { return stripRedundantSpuEnergyTag(t, declaredEnergy); });
+    }
     var spuUsesKm = titles.some(function (t) { return /\d{3,4}(?:\.\d+)?\s*km(?![a-zA-Z0-9])/i.test(t); });
     if (!spuUsesKm) { return titles; }
     return titles.map(function (title, idx) {

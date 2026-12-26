@@ -9641,3 +9641,110 @@ test("conflicted gearbox blocks CVT gear reconciliation and Hongqi/Jetour/ARCFOX
   const sunroofNeg = h.state.rows.find(r => r["车型名称"].includes("天窗含否定冲突守护样本"));
   assert.ok(h.flagged(h.fieldNotes(sunroofNeg).get("天窗类型")), "sunroof detail merge must preserve conflict when negative token is present");
 });
+
+test("card and table SKU naming stays uniform across powertrain-suffixed SPUs (MG 07 EV, DM-i, PHEV) without dropping multi-energy distinctions", () => {
+  const { hooks: h, elements } = loadAppForTest();
+  h.state.config = {
+    conditions: [],
+    reviewedEvidence: {
+      seriesLabels: [["名爵", "MG07", "纯电动", "MG 07 EV"]],
+    },
+  };
+  h.initializeRows([
+    // MG 07 EV: merged rows carry 车系="MG 07 EV" + 车型名称="MG 07 2026款 纯电 ...";
+    // unmerged pair (drive_mismatch) has 懂车帝 "610 旗舰版" and 汽车之家 "MG 07 2026款 纯电 610 旗舰版".
+    { ...row("懂车帝+汽车之家", 2026, "MG 07 2026款 纯电 845 激光雷达版"), 品牌: "MG", 车系: "MG 07 EV", 能源类型: "纯电动", 官方指导价: "14.99万", 驱动方式: "前置前驱" },
+    { ...row("懂车帝+汽车之家", 2026, "MG 07 2026款 纯电 650 舒享版"), 品牌: "MG", 车系: "MG 07 EV", 能源类型: "纯电动", 官方指导价: "11.69万", 驱动方式: "前置前驱" },
+    { ...row("仅懂车帝", 2026, "610 旗舰版"), 品牌: "MG", 车系: "MG 07 EV", 能源类型: "纯电动", 官方指导价: "13.69万", 驱动方式: "后置后驱" },
+    { ...row("仅汽车之家", 2026, "MG 07 2026款 纯电 610 旗舰版"), 品牌: "名爵", 车系: "MG 07", 能源类型: "纯电动", 官方指导价: "13.69万", 驱动方式: "前置前驱" },
+    // MG 07 hybrid SPU (does NOT declare EV/PHEV in SPU name -> keeps 混动)
+    { ...row("仅汽车之家", 2026, "MG 07 2026款 混动 245 舒享版"), 品牌: "名爵", 车系: "MG 07", 能源类型: "插电式混合动力", 官方指导价: "10.89万" },
+    // Hyphenated DM-i series must never leave an orphan "i " prefix
+    { ...row("懂车帝+汽车之家", 2025, "海狮05 DM-i 2025款 DM-i 75KM豪华型"), 品牌: "比亚迪", 车系: "海狮05DM", 能源类型: "插电式混合动力", 官方指导价: "11.28万" },
+    // Cross-source powertrain alias (帕萨特PHEV vs 帕萨特插电混动)
+    { ...row("懂车帝+汽车之家", 2026, "帕萨特插电混动 2026款 ePro 豪华版"), 品牌: "大众", 车系: "帕萨特PHEV", 能源类型: "插电式混合动力", 官方指导价: "21.99万" },
+    // Generic 新能源 suffix + brand-stripped stem (year-following strips, trim badge stays)
+    { ...row("仅汽车之家", 2027, "魏牌 蓝山新能源 2027款 登峰版 五座"), 品牌: "魏牌", 车系: "魏牌 蓝山", 能源类型: "插电式混合动力", 官方指导价: "29.98万" },
+    { ...row("仅汽车之家", 2026, "Amalfi 2026款 3.9T V8 标准版"), 品牌: "法拉利", 车系: "法拉利Amalfi", 能源类型: "汽油", 官方指导价: "259.80万" },
+    { ...row("仅懂车帝", 2026, "GLC 300 L 4MATIC 动感型"), 品牌: "奔驰", 车系: "奔驰GLC", 能源类型: "汽油", 官方指导价: "47.93万" },
+    // Mixed DM-i + DM-p inside one DM SPU must keep both sub-variants distinct
+    { ...row("仅懂车帝", 2025, "宋Pro DM-i 2025款 115KM 尊荣型"), 品牌: "比亚迪", 车系: "宋Pro DM", 能源类型: "插电式混合动力", 官方指导价: "12.98万" },
+    { ...row("仅懂车帝", 2025, "宋Pro DM-p 2025款 215KM 四驱旗舰型"), 品牌: "比亚迪", 车系: "宋Pro DM", 能源类型: "插电式混合动力", 官方指导价: "18.98万" },
+    // EV-named SPU with partial unknown/missing 能源类型 must NOT strip 纯电
+    { ...row("仅汽车之家", 2026, "星海 EV 2026款 纯电 550 标准版"), 品牌: "东风风行", 车系: "星海 EV", 能源类型: "纯电动", 官方指导价: "12.99万" },
+    { ...row("仅汽车之家", 2026, "星海 EV 2026款 纯电 650 旗舰版"), 品牌: "东风风行", 车系: "星海 EV", 能源类型: "", 官方指导价: "14.99万" },
+    // Multi-energy 新能源 SPU containing both EV and DM-i rows must preserve EV and DM-i
+    { ...row("仅懂车帝", 2025, "宋PLUS EV 2025款 520KM 豪华型"), 品牌: "比亚迪", 车系: "宋PLUS EV", 能源类型: "纯电动", 官方指导价: "14.98万" },
+    { ...row("仅懂车帝", 2025, "宋PLUS DM-i 2025款 112KM 尊贵型"), 品牌: "比亚迪", 车系: "宋PLUS DM-i", 能源类型: "插电式混合动力", 官方指导价: "13.58万" },
+    // Joined alphanumeric EV250 badge must never be split by energy-tag stripping
+    { ...row("仅汽车之家", 2026, "风神 EV 2026款 EV250 舒享版"), 品牌: "东风风神", 车系: "风神 EV", 能源类型: "纯电动", 官方指导价: "11.98万" },
+    // Mixed gas + 新能源 SPU must not strip 新能源 from the NEV trim
+    { ...row("仅汽车之家", 2026, "探岳 2026款 330TSI 两驱豪华版"), 品牌: "大众", 车系: "探岳", 能源类型: "汽油", 官方指导价: "20.79万" },
+    { ...row("仅汽车之家", 2026, "探岳新能源 2026款 GTE 尊贵版"), 品牌: "大众", 车系: "探岳", 能源类型: "插电式混合动力", 官方指导价: "24.29万" },
+  ]);
+
+  const groups = h.groupRowsBySeries(h.state.rows);
+  groups.forEach(g => h.state.expandedSeries.add(g.key));
+  h.renderCards(groups);
+
+  const bySpu = new Map();
+  for (const card of elements.get("cardList").children) {
+    const spu = card.children[0].children[0].textContent;
+    const detail = card.children[2];
+    const titles = detail ? detail.children.map(node => node.children[0].textContent) : [];
+    bySpu.set(spu, titles);
+  }
+
+  assert.deepEqual(
+    bySpu.get("MG 07 EV").slice().sort(),
+    ["2026款 610 旗舰版", "2026款 610 旗舰版", "2026款 650 舒享版", "2026款 845 激光雷达版"],
+    "MG 07 EV SKUs must share uniform YYYY款 + trim naming without residual MG 07 or redundant 纯电"
+  );
+  assert.deepEqual(bySpu.get("MG 07"), ["2026款 混动 245 舒享版"], "non-energy-suffixed MG 07 must keep 混动");
+  assert.deepEqual(bySpu.get("海狮05DM"), ["2025款 DM-i 75KM豪华型"], "DM-i hyphenated lead must strip cleanly without orphan 'i '");
+  assert.deepEqual(bySpu.get("帕萨特PHEV"), ["2026款 ePro 豪华版"], "cross-source 插电混动 lead must strip cleanly");
+  assert.deepEqual(bySpu.get("魏牌 蓝山"), ["2027款 登峰版 五座"], "trailing 新能源 lead must strip cleanly");
+  assert.deepEqual(bySpu.get("法拉利Amalfi"), ["2026款 3.9T V8 标准版"], "brand-stripped series stem before year must strip cleanly");
+  assert.deepEqual(bySpu.get("奔驰GLC"), ["2026款 GLC 300 L 4MATIC 动感型"], "brand-stripped series stem without following year must preserve trim badge");
+  assert.deepEqual(bySpu.get("风神 EV"), ["2026款 EV250 舒享版"], "joined EV250 badge must stay intact");
+  assert.deepEqual(
+    bySpu.get("探岳").slice().sort(),
+    ["2026款 330TSI 两驱豪华版", "探岳新能源 2026款 GTE 尊贵版"],
+    "mixed gas + NEV SPU must not strip 新能源"
+  );
+  assert.deepEqual(
+    bySpu.get("宋Pro DM").slice().sort(),
+    ["DM-i 2025款 115KM 尊荣型", "DM-p 2025款 215KM 四驱旗舰型"],
+    "mixed DM-i/DM-p SPU must preserve both sub-variants without collapsing titles"
+  );
+  assert.deepEqual(
+    bySpu.get("星海 EV").slice().sort(),
+    ["2026款 纯电 550 标准版", "2026款 纯电 650 旗舰版"],
+    "EV-named SPU with any unknown 能源类型 row must not strip 纯电"
+  );
+  // Also verify direct synthetic multi-energy 新能源 group preserves EV and DM-i
+  const songRows = h.state.rows.filter(r => String(r["车系"] || "").startsWith("宋PLUS"));
+  const syntheticMultiEnergy = { key: "series|比亚迪|宋PLUS新能源", name: "宋PLUS新能源", rows: songRows };
+  h.state.expandedSeries.add(syntheticMultiEnergy.key);
+  h.renderCards([syntheticMultiEnergy]);
+  const multiCard = elements.get("cardList").children[0];
+  const multiTitles = multiCard.children[2].children.map(node => node.children[0].textContent).sort();
+  assert.deepEqual(
+    multiTitles,
+    ["DM-i 2025款 112KM 尊贵型", "EV 2025款 520KM 豪华型"],
+    "multi-energy 新能源 SPU must never strip row-level EV or DM-i tags"
+  );
+
+  const mgMerged = h.state.rows.find(r => r["车系"] === "MG 07 EV" && r["车型名称"].includes("845"));
+  assert.equal(
+    h.formatTableModelDisplayName(mgMerged, ["车型名称"]),
+    "MG 07 EV 2026款 纯电 845 激光雷达版",
+    "table display name must not duplicate MG 07 EV MG 07"
+  );
+  const sealDm = h.state.rows.find(r => r["车系"] === "海狮05DM");
+  assert.equal(
+    h.formatTableModelDisplayName(sealDm, ["车型名称"]),
+    "比亚迪 海狮05 DM-i 2025款 DM-i 75KM豪华型",
+    "table display name must preserve DM-i without duplicating 海狮05DM"
+  );
+});
