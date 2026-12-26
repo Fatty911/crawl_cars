@@ -992,6 +992,12 @@
   ],
   "conditions": [
     {
+      "id": "exclude_hima",
+      "type": "pagesExclusion",
+      "label": "屏蔽鸿蒙智行",
+      "defaultEnabled": true
+    },
+    {
       "id": "energy_type",
       "type": "pagesChoice",
       "label": "能源类型",
@@ -1072,6 +1078,12 @@
       "unit": "kg",
       "defaultMin": "",
       "defaultMax": "2200"
+    },
+    {
+      "id": "exclude_rear_torsion_beam",
+      "type": "pagesExclusion",
+      "label": "屏蔽后悬挂扭力梁",
+      "defaultEnabled": true
     },
     {
       "id": "rear_wheel_steering",
@@ -1450,7 +1462,10 @@
         {
           "id": "identity",
           "label": "车型身份",
-          "conditionIds": [],
+          "desktopGroupId": "smart",
+          "conditionIds": [
+            "exclude_hima"
+          ],
           "columns": [
             "品牌",
             "车系",
@@ -2048,6 +2063,7 @@
           "desktopGroupId": "smart",
           "conditionIds": [
             "drive_mode",
+            "exclude_rear_torsion_beam",
             "rear_wheel_steering",
             "turning_radius"
           ],

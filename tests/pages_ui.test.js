@@ -1236,6 +1236,11 @@ test("per-source range aliases merge only for electrified rows and never treat 9
 });
 
 function row(source, year, name) {
+  // Generic filter fixtures meet the center's mandatory startup requirement.
+  return {...rowWithoutStartup(source, year, name), "远程启动": "●"};
+}
+
+function rowWithoutStartup(source, year, name) {
   return {
     "数据来源": source,
     "品牌": "测试品牌",
@@ -2156,7 +2161,7 @@ test("Pages restore-default semantics are schema-driven for range and energy con
   assert.equal(elements.get("globalSearch").value, "");
   assert.equal(Object.keys(hooks.state.featureFilters).length,
     config.conditions.filter((condition) => (condition.type === "pagesChoice" && (condition.defaultValues || []).length > 0) ||
-      ["feature", "pagesFeature", "pagesEquipment"].includes(condition.type) && condition.defaultEnabled !== false).length);
+      ["feature", "pagesFeature", "pagesEquipment", "pagesExclusion"].includes(condition.type) && condition.defaultEnabled !== false).length);
 });
 
 test("Pages first load renders and applies acceleration, speed, and EV range defaults", () => {
@@ -3249,7 +3254,7 @@ test("typed App startup actions survive initializeRows without admitting unrelat
     [{ "手机App远程控制 - 车辆启动": "●" }, true],
     [{ "手机App远程控制 - 车辆启动": "选装" }, true]
   ].forEach(([fields, expected]) => {
-    const source = Object.freeze(Object.assign(row("懂车帝", 2026, "启动管线反例"), fields));
+    const source = Object.freeze(Object.assign(rowWithoutStartup("懂车帝", 2026, "启动管线反例"), fields));
     const before = JSON.stringify(source);
     hooks.initializeRows([source]);
     hooks.state.featureFilters.remote_control = true;
@@ -3616,7 +3621,7 @@ test("known remote-operation parents prove startup only through explicit start a
       ["远程控制", false], ["支持", false], ["●", false],
       ["车辆启动|选装", true], ["车辆启动|不支持", false]
     ].forEach(([value, expected]) => {
-      const input = Object.freeze(Object.assign(row("汽车之家", 2026, "已知远程操作父列"), { [parent]: value }));
+      const input = Object.freeze(Object.assign(rowWithoutStartup("汽车之家", 2026, "已知远程操作父列"), { [parent]: value }));
       const before = JSON.stringify(input);
       hooks.initializeRows([input]);
       assert.equal(hooks.conditionMatches(hooks.state.rows[0], condition), expected, parent + ":" + value);
@@ -3625,7 +3630,7 @@ test("known remote-operation parents prove startup only through explicit start a
     hooks.initializeRows([Object.assign(row("汽车之家", 2026, "启动否定"), { [parent]: "车辆启动", "远程启动": "不支持" })]);
     assert.equal(hooks.conditionMatches(hooks.state.rows[0], condition), false, "dedicated denial wins");
   });
-  hooks.initializeRows([Object.assign(row("汽车之家", 2026, "营销文案"), { "销售说明": "车辆启动" })]);
+  hooks.initializeRows([Object.assign(rowWithoutStartup("汽车之家", 2026, "营销文案"), { "销售说明": "车辆启动" })]);
   assert.equal(hooks.conditionMatches(hooks.state.rows[0], condition), false);
 });
 
@@ -5107,11 +5112,108 @@ test("consolidates warranty, V2L discharge, and rear seat folding aliases cleanl
   assert.equal(hooks.state.columns.includes("后排座椅放倒比例"), false);
 });
 
+test("data source explains center eligibility and sales scope only explains unknown status", () => {
+  const html = fs.readFileSync(path.join(__dirname, "../docs/index.html"), "utf8");
+  const sale = html.match(/id="saleScopeSection"[\s\S]*?<p class="scope-note">([^<]+)<\/p>/)[1];
+  assert.equal(sale, "销售状态未知仅在“近三年全部”中显示。");
+  const source = html.match(/class="result-intro"[\s\S]*?<small class="scope-note">([^<]+)<\/small>/)[1];
+  assert.match(source, /按北京时间滚动保留近36个月上市的车型。纯电车型最高有效续航须超过300 km，续航未知不据此剔除。/);
+  assert.match(source, /燃油手动挡/);
+  assert.match(source, /远程启动/);
+});
+
+test("center requires startup and excludes fuel MT through changes, refresh, history and export", async () => {
+  const {hooks:h, elements, downloads} = catalogueApp();
+  const car = (name, fields) => ({...rowWithoutStartup("懂车帝",2026,name), 能源类型:"汽油", ...fields});
+  const source = [
+    car("汽油手动",{远程启动:"●", 变速箱类型:"懂车帝:5挡手动|手动变速箱(MT)"}),
+    car("柴油手动",{远程启动:"选装", 能源类型:"柴油", 变速器:"6挡 手动(MT)"}),
+    car("自动",{远程启动:"●", 变速箱类型:"8挡手自一体(AT)"}),
+    car("机械自动",{远程启动:"选装", 变速箱类型:"机械式自动变速箱(AMT)"}),
+    car("电动手动",{能源类型:"纯电动", 手机App远程控制:"车辆启动", 变速箱类型:"手动(MT)"}),
+    car("手动座椅",{发动机远程启动:"支持", 变速箱类型:"双离合(DCT)"}),
+    car("明确否定",{远程启动:"不支持", 手机App远程控制:"发动机启动"}),
+    car("仅远程空调",{手机App远程控制:"空调控制", 无钥匙启动:"●"}),
+    car("未提供",{})
+  ];
+  const original = JSON.stringify(source);
+  h.initializeRows(source);
+  h.clearAllFilters();
+  const core = elements.get("coreConditionList");
+  const checkbox = () => descendants(core).find(el => el.type==="checkbox" && el.dataset.conditionId==="remote_start");
+  const names = () => Array.from(h.getFilteredRows(), x=>x.车型名称).sort();
+  const expected = ["自动","机械自动","电动手动","手动座椅"].sort();
+  assert.equal(h.state.rows.length, source.length);
+  assert.equal(elements.get("totalCount").textContent, String(source.length));
+  assert.equal(elements.get("visibleCount").textContent, String(expected.length));
+  assert.deepEqual(names(),expected);
+  for (const event of ["change", "refresh"]) {
+    const input = checkbox();
+    assert.ok(input.checked && input.disabled);
+    input.checked = false;
+    if (event==="change") core.dispatch("change",{target:input});
+    else elements.get("applyFilterRefresh").dispatch("click");
+    assert.ok(checkbox().checked && h.state.featureFilters.remote_start);
+    assert.deepEqual(names(),expected);
+  }
+  const saved = {...h.snapshotFilters(),saleScope:"all",featureFilters:Object.freeze({remote_start:false})};
+  h.applySnapshot(saved);
+  assert.equal(saved.featureFilters.remote_start,false);
+  assert.ok(checkbox().checked && checkbox().disabled);
+  assert.deepEqual(names(),expected);
+  h.exportCurrentJson();
+  assert.deepEqual(JSON.parse(await downloads.at(-1).text()).map(r=>r.车型名称).sort(),expected);
+  elements.get("tableMode").dispatch("click");
+  const input = checkbox();
+  assert.equal(input.disabled,false);
+  input.checked = false;
+  core.dispatch("change",{target:input});
+  assert.deepEqual(names(),source.map(r=>r.车型名称).sort());
+  elements.get("centerMode").dispatch("click");
+  assert.ok(checkbox().checked && checkbox().disabled);
+  assert.deepEqual(names(),expected);
+  assert.equal(JSON.stringify(source),original);
+});
+
+test("five HIMA makes and rear torsion beams have independent default exclusions", () => {
+  const {hooks:h,elements} = catalogueApp();
+  const examples = [
+    ["智界","智界R7"], ["鸿蒙智行","享界S9"], ["AITO","问界M7"],
+    ["尚界","尚界H5"], ["尊界","尊界S800"], ["AITO问界","问界M5"]
+  ];
+  const others = [
+    {...row("易车",2026,"示界样本"),品牌:"示界",前悬挂形式:"扭力梁",后悬挂形式:"多连杆式独立悬架"},
+    {...row("易车",2026,"后悬未报"),品牌:"启境"},
+    {...row("懂车帝",2026,"后悬一"),后悬挂形式:"纵臂扭转梁式非独立悬挂"},
+    {...row("汽车之家",2026,"后悬二"),后悬挂形式:"扭力梁式非独立悬架"},
+    {...row("汽车之家",2026,"整体桥"),后悬挂形式:"整体桥式非独立悬架"}
+  ];
+  h.initializeRows(examples.map(([品牌,车系]) => ({...row("易车",2026,车系),品牌,车系})).concat(others));
+  h.renderEverything();
+  const exclusions = ["exclude_hima","exclude_rear_torsion_beam"];
+  const controls = [elements.get("coreConditionList"),elements.get("centerConditionList")];
+  const input = i => descendants(controls[i]).find(el=>el.type==="checkbox" && el.dataset.conditionId===exclusions[i]);
+  for (const i of [0,1]) assert.ok(input(i).checked && !input(i).disabled);
+  h.state.rangeFilters = {};
+  h.state.featureFilters = {remote_start:true,exclude_hima:true,exclude_rear_torsion_beam:true};
+  h.renderEverything();
+  assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称).sort(),["示界样本","后悬未报","整体桥"].sort());
+  for (const i of [0,1]) {
+    const target = input(i);
+    target.checked = false;
+    controls[i].dispatch("change",{target});
+    assert.equal(h.getFilteredRows().length,examples.length + (i ? 5 : 3));
+  }
+  h.restoreDefaultFilters();
+  for (const i of [0,1]) assert.equal(input(i).checked,true);
+});
+
 test("core vs common condition split and clearCoreFilters/restoreCoreDefaults only affect common conditions", () => {
   const { elements, hooks } = loadAppForTest();
   hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
   const expectedCoreIds = [
     "remote_start",
+    "exclude_hima",
     "bluetooth_key",
     "auto_headlight",
     "tire_pressure_display",
@@ -5142,18 +5244,23 @@ test("core vs common condition split and clearCoreFilters/restoreCoreDefaults on
   assert.equal(hooks.getFilteredRows().length, 0);
   assert.ok(Object.keys(hooks.state.rangeFilters).length > 0);
 
-  // Clear button clears common conditions but keeps all 6 core conditions active
+  assert.ok(commonRendered.includes("exclude_rear_torsion_beam"));
+  assert.equal(hooks.state.featureFilters.exclude_rear_torsion_beam, true);
+  // Clearing common conditions keeps all core conditions active.
   elements.get("clearCoreFilters").dispatch("click");
   assert.equal(Object.keys(hooks.state.rangeFilters).length, 0);
   assert.deepEqual(Object.keys(hooks.state.featureFilters).sort(), expectedCoreIds.slice().sort());
   assert.equal(Object.keys(hooks.state.columnFilters).length, 0);
   assert.deepEqual(Array.from(hooks.getFilteredRows(), r => r["车型名称"]), ["满足核心的高价燃油车"]);
 
-  // User unchecks remote_start in core section; restore defaults must NOT re-check it
+  // Restoring common defaults preserves optional core choices and repairs mandatory ones.
+  delete hooks.state.featureFilters.exclude_hima;
   delete hooks.state.featureFilters.remote_start;
   hooks.state.featureFilters.front_seat_flat = true;
   elements.get("restoreCoreDefaults").dispatch("click");
-  assert.equal("remote_start" in hooks.state.featureFilters, false, "restoreCoreDefaults must preserve unchecked core condition");
+  assert.equal(hooks.state.featureFilters.remote_start, true);
+  assert.equal("exclude_hima" in hooks.state.featureFilters, false);
+  assert.equal(hooks.state.featureFilters.exclude_rear_torsion_beam, true);
   assert.equal(hooks.state.featureFilters.bluetooth_key, true, "restoreCoreDefaults must preserve checked core conditions");
   assert.equal("front_seat_flat" in hooks.state.featureFilters, false, "restoreCoreDefaults resets common conditions");
   assert.equal(hooks.state.featureFilters.city_navigation, true, "restoreCoreDefaults restores default common feature");
@@ -6994,9 +7101,9 @@ test("enumerations require names, keep observed subitems and never invent a door
 });
 
 test("remote details share one column and app service categories do not imply vehicle start",()=>{
-  const {hooks:h}=catalogueApp(),source={...row("仅易车",2026,"甲"),
+  const {hooks:h}=catalogueApp(),source={...rowWithoutStartup("仅易车",2026,"甲"),
     远程控制:"车门控制 / 车辆定位/寻车",远程控制功能:"● 车门控制|○ 空调控制",手机App远程控制:"车辆监控|服务预约"};
-  h.initializeRows([source,{...row("仅易车",2026,"乙"),远程控制功能:"○ 车辆启动"}]);
+  h.initializeRows([source,{...rowWithoutStartup("仅易车",2026,"乙"),远程控制功能:"○ 车辆启动"}]);
   const [a,b]=h.state.rows;
   assert.equal(a.远程控制,"● 车门控制|车辆定位/寻车|○ 空调控制");
   assert.equal(a.手机App远程控制,"车辆监控|服务预约");
@@ -8589,6 +8696,180 @@ test("OEM trim verification resolves MG 07 doors/height, BYD Seal 06 EV disputed
   assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get("长(mm)")));
 });
 
+test("manufacturer software, hardware and service roles stay separate, including distinct versions", () => {
+  const {hooks:h}=catalogueApp();
+  h.initializeRows([
+    {...row("汽车之家+易车",2026,"互联样本"),品牌:"别克",车载智能系统:"汽车之家:至境 OS|易车:eConnect"},
+    {...row("汽车之家+易车",2026,"感知样本"),品牌:"蔚来",辅助驾驶系统:"汽车之家:Aquila蔚来超感系统|易车:NOP"},
+    {...row("汽车之家+易车",2026,"版本样本"),品牌:"蔚来",辅助驾驶系统:"汽车之家:Aquila蔚来超感系统|易车:NOP|懂车帝:NOP+"},
+    {...row("汽车之家+易车",2026,"另一个系统"),品牌:"别克",车载智能系统:"汽车之家:至境 OS|易车:其它OS"}
+  ]);
+  const by=name=>h.state.rows.find(r=>r.车型名称===name);
+  const display=(name,key)=>h.formatTableCellDisplayText(key,by(name)[key],by(name));
+  assert.match(display("互联样本","车载智能系统"),/座舱系统：至境 OS[\s\S]*互联技术：eConnect/);
+  assert.match(display("感知样本","辅助驾驶系统"),/感知系统：AQUILA[\s\S]*领航功能：NOP/);
+  assert.ok(h.flagged(h.fieldNotes(by("版本样本")).get("辅助驾驶系统")));
+  assert.ok(h.flagged(h.fieldNotes(by("另一个系统")).get("车载智能系统")));
+});
+
+test("instrument size duplicated in a center screen list needs a matching separate instrument and two sources", () => {
+  const {hooks:h}=catalogueApp();
+  const field="中控屏幕尺寸", gauge="仪表屏幕尺寸(英寸)";
+  function read(instrument) {
+    const car={...row("仅易车",2026,"纯电旗舰"),"跨源归并ID":"synthetic-display",能源类型:"纯电动"};
+    h.initializeRows([{...car,车款ID:"123456",[gauge]:instrument,[field]:"35.4|15.6"},
+      {...car,数据来源:"仅汽车之家",车款ID:"654321",[field]:"15.6英寸"}]);
+    assert.equal(h.state.rows.length,1);
+    return h.state.rows[0];
+  }
+  const matched=read("35.4");
+  assert.equal(matched[field],"15.6");
+  assert.equal(h.fieldNotes(matched).get(field).facts.length,3);
+  assert.ok(h.flagged(h.fieldNotes(read("11.6")).get(field)));
+});
+
+test("official FAQ evidence stays qualified, bound to its series and out of numerical filters", () => {
+  const key="风阻系数(Cd)", now=Math.floor(Date.now()/1000);
+  const url="https://www.saicmg.com/faq/mg-mg88-design.html";
+  const fact={field:key,value:"0.23",url,qualifier:"约",date:"2026-09-11",sha256:"d".repeat(64)};
+  const source={...row("仅汽车之家",2026,"MG 88 2026款 旗舰版"),品牌:"名爵",车系:"MG 88",
+    "长(mm)":"4880","宽(mm)":"1890","官方指导价":"16万"};
+  function check(facts,patch={}) {
+    const {hooks:h}=catalogueApp();
+    h.state.trimFeeds=[{version:1,documents:[{
+      id:"mg:mg88",title:"MG 88",series:"MG 88",year:"2026",checked:now,sha256:"a".repeat(64),
+      url:"https://www.saicmg.com/configure.html?vehicle=mg88",seriesFacts:facts,
+      trims:[{name:"旗舰版",price:"16",values:{"长(mm)":"4880","宽(mm)":"1890"}}]
+    }]}];
+    h.initializeRows([{...source,...patch}]);
+    const r=h.state.rows[0];
+    return {h,r,n:h.fieldNotes(r).get(key)};
+  }
+  const {h,r,n}=check([fact]);
+  assert.equal(n.status,"官网车系参考");
+  assert.equal(n.official.url,url);
+  assert.equal(r[key],undefined);
+  assert.match(h.formatTableCellDisplayText(key,r[key],r),/约0\.23.*车系参考/);
+  const details=h.skuDetails(r,"旗舰版");
+  details.open=true;details.dispatch("toggle");
+  assert.ok(descendants(details).some(e=>e.tagName==="A" && e.href===url));
+  assert.equal(check([fact],{[key]:"0.26"}).r[key],"0.26");
+  for (const facts of [[{...fact,url:url.replace("mg88","mg8")}],[{...fact,url:url.replace(".com/",".com.example/")}],
+    [{...fact,value:"0.03"}],[fact,{...fact,value:"0.24"}]]) {
+    assert.notEqual(check(facts).n?.status,"官网车系参考");
+  }
+  assert.notEqual(check([fact],{"官方指导价":"14万"}).n?.status,"官网车系参考");
+});
+
+test("verified cockpit chip and single motor readings settle only the matching scopes", () => {
+  function project(patch={},values={}) {
+    const {hooks:h}=catalogueApp();
+    const dims={"长(mm)":"4900","宽(mm)":"1890","轴距(mm)":"2900"};
+    h.state.trimFeeds=[{version:1,documents:[{
+      id:"xp:p7n",checked:Math.floor(Date.now()/1000),sha256:"e".repeat(64),
+      title:"小鹏P7参数配置表",series:"小鹏P7",year:"",
+      url:"https://www.xiaopeng.com/p7n/configuration.html",
+      trims:[{name:"715Pro",price:"20",values:{...dims,"车载智能芯片":"高通骁龙SA8295P","电动机总功率(kW)":"250",...values}}]
+    }]}];
+    h.initializeRows([{...row("汽车之家+易车",2026,"小鹏P7 2026款 715Pro"),...dims,品牌:"小鹏汽车",车系:"小鹏P7",
+      能源类型:"纯电动",驱动电机数:"单电机",电机布局:"后置",驱动方式:"后置后驱",
+      "车载智能芯片":"汽车之家:高通骁龙8295P|易车:图灵","电动机总功率(kW)":"250",
+      "后电动机最大功率(kW)":"汽车之家:250|易车:160",...patch}]);
+    const r=h.state.rows[0];
+    return {r,h,n:h.fieldNotes(r)};
+  }
+  const chip="车载智能芯片",rear="后电动机最大功率(kW)";
+  const {r,n}=project();
+  assert.equal(r[chip],"高通骁龙8295P");
+  assert.equal(n.get(chip).facts.length,2);
+  assert.equal(r[rear],"250");
+  assert.equal(n.get(rear).resolution.kind,"powertrain");
+  assert.deepEqual(Array.from(n.get(rear).differingSources),["易车"]);
+  for (const patch of [{驱动电机数:"双电机"},{电机布局:"前置"},{驱动方式:"四驱"},{"前电动机最大功率(kW)":"90"}]) {
+    const {h,n}=project(patch);
+    assert.ok(h.flagged(n.get(rear)));
+  }
+  const alt=project({},{"车载智能芯片":"高通8155","电动机总功率(kW)":"210"});
+  assert.ok(alt.h.flagged(alt.n.get(chip)));
+  assert.ok(alt.h.flagged(alt.n.get(rear)));
+});
+
+test("catalogue torque separates electric power and hybrid motor totals only with corroboration", () => {
+  const field="最大扭矩(N·m)", geom={"长(mm)":"4910","宽(mm)":"1890","轴距(mm)":"2900"};
+  function check(hybrid,patch={}) {
+    const {hooks:h}=catalogueApp();
+    const values=hybrid ? {"最大功率(kW)":"130",[field]:"230","前电动机最大扭矩(N·m)":"350"}
+      : {"最大功率(kW)":"315",[field]:"670"};
+    h.state.trimFeeds=[{version:1,documents:[{
+      id:"mg:mg88",checked:Math.floor(Date.now()/1000),sha256:"e".repeat(64),title:"MG 88",series:"MG 88",
+      year:"2026",url:"https://www.saicmg.com/configure.html?vehicle=mg88",
+      trims:[{name:"旗舰",price:"20",values:{...geom,...values}}]
+    }]}];
+    h.initializeRows([{...row("汽车之家+易车",2026,"MG 88 2026款 旗舰"),...geom,品牌:"名爵",车系:"MG 88",
+      能源类型:hybrid?"插电式混合动力":"纯电动","最大功率(kW)":values["最大功率(kW)"],
+      [field]:hybrid?"易车:350|汽车之家:230":"易车:315|汽车之家:670",
+      "电动机总功率(kW)":hybrid?"165":"315","电机最大扭矩(N·m)":hybrid?"350":"670",
+      ...(hybrid?{"最大扭矩转速(rpm)":"2000-4000","前电动机最大扭矩(N·m)":"350","电动机总扭矩(N·m)":"350"}:{}),
+      ...patch}]);
+    const r=h.state.rows[0], n=h.fieldNotes(r).get(field);
+    return {r,n,pending:h.flagged(n)};
+  }
+  const bev=check(false), hybrid=check(true);
+  assert.equal(bev.r[field],"670");
+  assert.deepEqual(Array.from(bev.n.differingSources),["易车"]);
+  assert.equal(hybrid.r[field],"230");
+  assert.equal(hybrid.r["电动机总扭矩(N·m)"],"350");
+  assert.equal(hybrid.n.differingSources,undefined);
+  assert.ok(check(false,{"电动机总功率(kW)":"295"}).pending);
+  assert.ok(check(true,{"最大扭矩转速(rpm)":""}).pending);
+  assert.ok(check(true,{"前电动机最大扭矩(N·m)":"380"}).pending);
+});
+
+test("IM generations require matching range, battery and drive, without equating cockpit and center screens", () => {
+  const dims={"长(mm)":"4924","宽(mm)":"1960","轴距(mm)":"2950"};
+  function verify(patch={}) {
+    const {hooks:h}=catalogueApp();
+    h.state.trimFeeds=[{version:1,documents:[{
+      id:"im:l6m2",title:"智己L6",series:"智己L6",year:"",checked:Math.floor(Date.now()/1000),sha256:"e".repeat(64),
+      url:"https://www.immotors.com/website/vehicle_config/l6m2",
+      trims:[{price:"23",name:"高定限量版(76kWh)",drive:"超级后驱",values:{
+        ...dims,"CLTC纯电续航(km)":"725","电池能量(kWh)":"76","车载智能芯片":"高通骁龙SA8295P","主驾驾舱屏尺寸(in)":"27.1"}}]
+    }]}];
+    h.initializeRows([{...row("汽车之家+易车",2026,"2026款 725km 后驱高定限量版"),...dims,品牌:"智己汽车",车系:"智己L6",
+      能源类型:"纯电动",官方指导价:"23万",驱动方式:"后置后驱","纯电续航(km)":"CLTC:725","电池能量(kWh)":"76",
+      车载智能芯片:"汽车之家:高通骁龙8295P|易车:高通骁龙8295",中控屏幕尺寸:"汽车之家:27.1英寸|易车:26.3英寸",...patch}]);
+    const r=h.state.rows[0], notes=h.fieldNotes(r);
+    assert.ok(h.flagged(notes.get("中控屏幕尺寸")));
+    return [r["车载智能芯片"],notes.get("中控屏幕尺寸").relatedScreen?.value];
+  }
+  assert.deepEqual(verify(),["高通骁龙8295P","27.1"]);
+  for (const difference of [{"电池能量(kWh)":"93"},{"纯电续航(km)":"CLTC:850"},{驱动方式:"双电机四驱"}]) {
+    const [chip,screen]=verify(difference);
+    assert.match(chip,/\|/);
+    assert.equal(screen,undefined);
+  }
+});
+
+test("laser edition labels keep powertrain and chip variants distinct", () => {
+  const {hooks:h}=catalogueApp(), field="车载智能芯片";
+  h.state.trimFeeds=[{version:1,documents:[{
+    id:"deep:L06",checked:Math.floor(Date.now()/1000),sha256:"e".repeat(64),
+    title:"深蓝L06参数配置表",series:"深蓝L06",year:"2027",
+    url:"https://deepal.com.cn/car/configuration?car=L06&source=1&sort=1",
+    trims:[{name:"680Ultra+激光",price:"18",values:{"最小转弯半径(m)":"5.8","长(mm)":"4810","宽(mm)":"1890"}}]
+  }]}];
+  const car={...row("汽车之家+易车",2027,"深蓝L06 2027款 680Ultra+激光版"),品牌:"深蓝汽车",车系:"深蓝L06",
+    能源类型:"纯电动",官方指导价:"18万","长(mm)":"4810","宽(mm)":"1890"};
+  h.initializeRows([{...car,[field]:"汽车之家:高通骁龙8295|易车:高通骁龙8295*2"}]);
+  assert.equal(h.state.rows[0]["最小转弯半径(m)"],"5.8");
+  assert.equal(h.state.rows[0][field],"高通骁龙8295*2");
+  for (const name of ["680Ultra激光版","680Ultra+版"]) {
+    h.initializeRows([{...car,车型名称:name,[field]:"汽车之家:高通骁龙8295P|易车:高通骁龙8295*2"}]);
+    assert.equal(h.state.rows[0]["最小转弯半径(m)"],undefined);
+    assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get(field)));
+  }
+});
+
 test("official backfill populates only missing turning radius and drag coefficient from verified OEM trims", () => {
   const {hooks:h} = catalogueApp();
   const now = Math.floor(Date.now() / 1000);
@@ -8750,7 +9031,8 @@ test("Part B refinements resolve corroborated wide entry, NIO/BYD OS, parent-sub
   assert.ok(!h.flagged(h.fieldNotes(zk).get("无钥匙进入范围")));
   const et5 = h.state.rows.find(r => r["车型名称"].includes("蔚来ET5样本"));
   assert.ok(!h.flagged(h.fieldNotes(et5).get("车载智能系统")));
-  assert.equal(et5["车载智能系统"], "SkyOS·天枢");
+  assert.equal(et5["车载智能系统"], "NT.Cedar S 雪松");
+  assert.ok(h.fieldNotes(et5).get("车载智能系统").presentation.includes("底层操作系统：SkyOS·天枢"));
   assert.ok(!h.flagged(h.fieldNotes(et5).get("电芯品牌")));
   assert.equal(et5["电芯品牌"], "宁德时代(时代上汽)");
   const fsRow = h.state.rows.find(r => r["车型名称"].includes("方程S样本"));
