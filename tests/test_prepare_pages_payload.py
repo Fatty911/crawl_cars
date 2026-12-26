@@ -629,21 +629,56 @@ def test_visible_component_conflicts_and_true_many_to_many_stay_fail_closed():
         (dict(base_left, 车型名称="皓影 2026款 Pro 四驱版 5座", **{"座位数(个)": "5"}), component_row("仅懂车帝", "Pro 四驱版 6座", **{"座位数(个)": "6"})),
         (dict(base_left, 车型名称="皓影 2026款 Pro 四驱版 5座", **{"座位数(个)": "5"}), component_row("仅懂车帝", "Pro 四驱版 7座", **{"座位数(个)": "7"})),
         (dict(base_left, 驱动形式="前置四驱"), component_row("仅懂车帝", "Pro 两驱版", 驱动形式="两驱")),
-        (dict(base_left, 激光雷达="支持"), component_row("仅懂车帝", "Pro 四驱版", 激光雷达="-")),
+        # 激光雷达用显式否定“无”（“-”会被 keep_value 裁成未填占位符，prepare/audit 均不按冲突处理）
+        (dict(base_left, 激光雷达="支持"), component_row("仅懂车帝", "Pro 四驱版", 激光雷达="无")),
         (dict(base_left, 能源类型="纯电动"), component_row("仅懂车帝", "Pro 四驱版", 能源类型="汽油")),
         (dict(base_left, 级别="紧凑型SUV"), component_row("仅懂车帝", "Pro 四驱版", 级别="中型轿车")),
         (dict(base_left, 车体结构="承载式"), component_row("仅懂车帝", "Pro 四驱版", 车体结构="非承载式")),
         (dict(base_left, 车型名称="皓影 2026款 Pro 四驱版 73kWh"), component_row("仅懂车帝", "Pro 四驱版 66kWh")),
         (dict(base_left, 车型名称="皓影 2026款 Pro 四驱版 700km"), component_row("仅懂车帝", "Pro 四驱版 600km")),
     ]
+    from scripts.audit_pages_payload import _annotation_violations
+
     for left, right in conflict_cases:
         with_id = MODULE.prepare_rows([left, right], 2022)
         assert all("跨源归并ID" not in row for row in with_id)
+        _exp, missing, unsafe, mismatch, _stats = _annotation_violations(with_id)
+        assert missing == set() and unsafe == set() and mismatch == set()
 
     right_a = component_row("仅懂车帝", "Pro 四驱版 智享")
     right_b = component_row("仅懂车帝", "Pro 四驱版 智领")
     ambiguous = MODULE.prepare_rows([base_left, right_a, right_b], 2022)
     assert all("跨源归并ID" not in row for row in ambiguous)
+
+
+def test_prepare_and_audit_agree_when_unfilled_lidar_placeholder_is_stripped():
+    from scripts.audit_pages_payload import _annotation_violations
+
+    autohome = component_row(
+        "仅汽车之家",
+        "海狮05 DM-i 2026款 DM-i 220启航版",
+        车系="海狮05DM-i",
+        品牌="比亚迪",
+        能源类型="插电式混合动力",
+        官方指导价="10.98万",
+        激光雷达数量="-",
+    )
+    dongchedi = component_row(
+        "仅懂车帝",
+        "DM-i 220KM启航版",
+        车系="海狮05DM",
+        品牌="比亚迪",
+        能源类型="插电式混合动力",
+        官方指导价="10.98万",
+        激光雷达数量="1个",
+    )
+    prepared = MODULE.prepare_rows([autohome, dongchedi], 2022)
+    assert prepared[0].get("跨源归并ID")
+    assert prepared[0]["跨源归并ID"] == prepared[1]["跨源归并ID"]
+    _expected, missing, unsafe, mismatch, _stats = _annotation_violations(prepared)
+    assert missing == set()
+    assert unsafe == set()
+    assert mismatch == set()
 
 
 def test_strict_existing_multi_conflicts_stay_rejected():

@@ -602,6 +602,8 @@ def _lidar_presence(row: dict[str, Any]) -> set[str]:
     for field, value in row.items():
         if "激光雷达" not in str(field):
             continue
+        if not keep_value(value):
+            continue
         if positive_value(value):
             values.add("present")
         elif str(value if value is not None else "").strip() in _NEGATIVE_EQUIPMENT_VALUES:
@@ -3290,11 +3292,12 @@ def prepare_rows_with_stats(
             prepared_row["级别"] = level
             stats["vehicleLevelRemovedSegments"] += len(removed)
         prepared.append(prepared_row)
+    # 先裁掉空/占位符列再标注跨源归并ID，保证 prepare 与 audit_pages_payload 对齐
+    prepared = [{key: value for key, value in r.items() if keep_value(value)} for r in prepared]
     prepared, component_stats = annotate_safe_visible_components(
         prepared,
         absorption_scope=absorption_scope,
     )
-    prepared = [{key: value for key, value in r.items() if keep_value(value)} for r in prepared]
     stats.update(component_stats)
     prepared, provenance_stats = reconcile_source_provenance(
         prepared,
