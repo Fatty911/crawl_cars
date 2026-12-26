@@ -201,6 +201,57 @@ class CloudflarePayloadTests(unittest.TestCase):
         payload.verify_chunks(self.source, chunks, rows, 40)
         self.assertEqual(sum(chunk["rowCount"] for chunk in chunks), 2)
 
+    def test_market_observations_preserve_exact_bytes_and_original_binding(self):
+        self.setup_site([{"id": 1}])
+        relative = "data/market-observations.json"
+        raw = json.dumps([{"易车|1": {"配置": ["日期", "汉🚗" * 2000]}}],
+                         ensure_ascii=False, indent=2).encode()
+        (self.source / relative).write_bytes(raw)
+        path = self.source / "data/manifest.json"
+        manifest = json.loads(path.read_bytes())
+        original = {"path": relative, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
+        manifest["files"]["additionalDataAssets"] = [original]
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        for cap in (len(raw), 8192):
+            with self.subTest(cap=cap), mock.patch.object(payload, "CLOUDFLARE_MAX_BYTES", cap):
+                output = self.root / str(cap)
+                result = payload.prepare_payload(self.source, output, cap)
+                assets = payload.checked_assets(output, result)
+                if cap == len(raw):
+                    self.assertIn(relative, assets)
+                    self.assertEqual((output / relative).read_bytes(), raw)
+                    self.assertEqual(result["compressedDownloads"], [])
+                    continue
+                [item] = result["compressedDownloads"]
+                self.assertIn(item, result["files"]["additionalDataAssets"])
+                self.assertNotIn(relative, assets)
+                self.assertFalse((output / relative).exists())
+                self.assertEqual(item["path"], relative + ".gz")
+                self.assertEqual(item["originalPath"], relative)
+                self.assertEqual(item["originalSha256"], original["sha256"])
+                self.assertEqual(item["originalSize"], len(raw))
+                self.assertEqual(item["compression"], "gzip")
+                self.assertLessEqual(item["size"], cap)
+                self.assertEqual(gzip.decompress((output / item["path"]).read_bytes()), raw)
+        self.assertEqual((self.source / relative).read_bytes(), raw)
+        self.assertEqual(json.loads(path.read_bytes()), manifest)
+
+    def test_market_observations_reject_unbound_duplicate_and_tampered_input(self):
+        self.setup_site([{"id": 1}])
+        relative = "data/market-observations.json"
+        raw = b'[{"key":{}}]'
+        (self.source / relative).write_bytes(raw)
+        path = self.source / "data/manifest.json"
+        manifest = json.loads(path.read_bytes())
+        descriptor = {"path": relative, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+        for entries in ([], [descriptor, descriptor], [{"path": relative}],
+                        [dict(descriptor, sha256="0" * 64)]):
+            manifest["files"]["additionalDataAssets"] = entries
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                payload.prepare_payload(self.source, self.output)
+            self.assertFalse(self.output.exists())
+
     def test_unknown_oversized_asset_is_rejected_not_silently_dropped(self):
         self.setup_site(self.rows())
         (self.source / "opaque.bin").write_bytes(b"x" * 513)
@@ -252,6 +303,27 @@ class CloudflarePayloadTests(unittest.TestCase):
             payload.prepare_payload(self.source, self.output, 140)
         self.assertFalse(self.output.exists())
         self.assertEqual((self.source / "data/full.csv").read_bytes(), b"x" * 400)
+
+    def test_large_download_retries_compression_without_losing_original_bytes(self):
+        original = b"1234567890abcdef" * 16384
+        source = self.source / "data/latest.json"
+        source.write_bytes(original)
+        cap = len(gzip.compress(original, compresslevel=1, mtime=0)) - 1
+        with mock.patch.object(payload, "CLOUDFLARE_MAX_BYTES", cap):
+            item = payload.compress_exact_download(source, self.source)
+        packed = (self.source / item["path"]).read_bytes()
+        self.assertLessEqual(len(packed), cap)
+        self.assertEqual(gzip.decompress(packed), original)
+        self.assertEqual(item["originalSha256"], hashlib.sha256(original).hexdigest())
+
+    def test_over_limit_after_every_attempt_retains_original(self):
+        source = self.source / "data/latest.json"
+        source.write_bytes(b"[]")
+        with mock.patch.object(payload, "CLOUDFLARE_MAX_BYTES", 10):
+            with self.assertRaisesRegex(ValueError, "exceeds Cloudflare asset limit: latest.json"):
+                payload.compress_exact_download(source, self.source)
+        self.assertEqual(source.read_bytes(), b"[]")
+        self.assertFalse(source.with_name("latest.json.gz").exists())
 
     def test_gzip_name_collision_preserves_both_original_input_files(self):
         self.setup_site(self.rows())

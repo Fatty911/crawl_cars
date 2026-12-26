@@ -493,6 +493,15 @@ const CarsCore = (() => {
     });
   }
 
+  async function verifyPublishedBytes(bytes, size, digest, path) {
+    if (bytes.byteLength !== size) { throw new Error("分片文件大小不符: " + path); }
+    var hash = await window.crypto.subtle.digest("SHA-256", bytes);
+    var actual = Array.from(new Uint8Array(hash)).map(function (value) {
+      return value.toString(16).padStart(2, "0");
+    }).join("");
+    if (actual !== digest) { throw new Error("分片校验失败: " + path); }
+  }
+
   function loadPublishedChunks(chunks, expectedCount) {
     if (!Array.isArray(chunks) || !chunks.length || !Number.isInteger(expectedCount) || expectedCount < 0) {
       return Promise.reject(new Error("分片清单或总行数无效"));
@@ -526,19 +535,13 @@ const CarsCore = (() => {
       return fetch(descriptor.path, { cache: "no-store" }).then(function (response) {
         if (!response.ok) { throw new Error("HTTP " + response.status + " " + descriptor.path); }
         return response.arrayBuffer();
-      }).then(function (bytes) {
-        if (bytes.byteLength !== descriptor.size) { throw new Error("分片文件大小不符: " + descriptor.path); }
-        return window.crypto.subtle.digest("SHA-256", bytes).then(function (hash) {
-          var actual = Array.from(new Uint8Array(hash)).map(function (value) {
-            return value.toString(16).padStart(2, "0");
-          }).join("");
-          if (actual !== descriptor.sha256) { throw new Error("分片校验失败: " + descriptor.path); }
-          var rows = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-          if (!Array.isArray(rows) || rows.length !== descriptor.rowCount) {
-            throw new Error("分片行数不符: " + descriptor.path);
-          }
-          parts[index] = rows;
-        });
+      }).then(async function (bytes) {
+        await verifyPublishedBytes(bytes, descriptor.size, descriptor.sha256, descriptor.path);
+        var rows = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+        if (!Array.isArray(rows) || rows.length !== descriptor.rowCount) {
+          throw new Error("分片行数不符: " + descriptor.path);
+        }
+        parts[index] = rows;
       }).then(worker).catch(function (error) {
         failed = true;
         throw error;
@@ -14064,14 +14067,46 @@ const CarsCore = (() => {
   var SOFTWARE = new Set(["哨兵模式/千里眼", "辅助驾驶系统", "辅助驾驶操作系统", "辅助驾驶路段",
     "导航辅助驾驶", "NOA城市领航", "高速辅助驾驶", "OTA升级", "远程启动", "车载智能系统", "手机App远程控制", "远程控制"]);
 
-  function loadMarket(manifest) {
+  async function loadMarket(manifest) {
+    var path = "data/market-observations.json";
     var assets = (manifest.files || {}).additionalDataAssets || [];
-    var found = assets.filter(function (item) { return item.path === "data/market-observations.json"; });
-    if (!found.length) { return Promise.resolve(null); }
-    if (found.length !== 1) { return Promise.reject(new Error("动态证据清单重复")); }
-    return loadPublishedChunks([Object.assign({}, found[0], {rowCount:1})], 1).then(function (rows) {
-      return rows[0];
+    var found = assets.filter(function (item) {
+      return item.path === path || item.path === path + ".gz" || item.originalPath === path;
     });
+    var compressed = (manifest.compressedDownloads || []).some(function (item) {
+      return item.originalPath === path || item.path === path + ".gz";
+    });
+    if (!found.length && !compressed) { return null; }
+    if (found.length !== 1) { throw new Error("动态证据清单缺失或重复"); }
+    var item = found[0];
+    var rows;
+    if (item.path === path && !compressed && !item.compression) {
+      rows = await loadPublishedChunks([Object.assign({}, item, {rowCount:1})], 1);
+    } else {
+      if (item.path !== path + ".gz" || item.originalPath !== path || item.compression !== "gzip"
+          || !Number.isSafeInteger(item.size) || item.size <= 0 || !/^[a-f0-9]{64}$/.test(item.sha256)
+          || !Number.isSafeInteger(item.originalSize) || item.originalSize <= 0
+          || !/^[a-f0-9]{64}$/.test(item.originalSha256)) {
+        throw new Error("动态证据压缩清单无效");
+      }
+      var response = await fetch(item.path, {cache:"no-store"});
+      if (!response.ok) { throw new Error("HTTP " + response.status + " " + item.path); }
+      var bytes = await response.arrayBuffer();
+      // A host serving Content-Encoding: gzip may already have decoded the response.
+      var prefix = new Uint8Array(bytes, 0, Math.min(2, bytes.byteLength));
+      if (prefix[0] === 0x1f && prefix[1] === 0x8b) {
+        await verifyPublishedBytes(bytes, item.size, item.sha256, item.path);
+        var stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+        bytes = await new Response(stream).arrayBuffer();
+      }
+      await verifyPublishedBytes(bytes, item.originalSize, item.originalSha256, path);
+      rows = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(bytes));
+    }
+    if (!Array.isArray(rows) || rows.length !== 1 || !rows[0]
+        || typeof rows[0] !== "object" || Array.isArray(rows[0])) {
+      throw new Error("动态证据格式无效");
+    }
+    return rows[0];
   }
 
   function marketKey(row, source, id) {

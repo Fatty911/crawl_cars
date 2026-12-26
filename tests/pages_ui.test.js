@@ -211,6 +211,53 @@ function chunkResponse(bytes) {
   return { ok: true, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
 }
 
+function marketFixture(rows) {
+  const raw = Buffer.from(JSON.stringify(rows));
+  const zipped = require("node:zlib").gzipSync(raw);
+  const digest = data => require("node:crypto").createHash("sha256").update(data).digest("hex");
+  const path = "data/market-observations.json";
+  const original = {path, size:raw.length, sha256:digest(raw)};
+  const item = {path:path + ".gz", compression:"gzip", size:zipped.length, sha256:digest(zipped),
+    originalPath:path, originalSize:raw.length, originalSha256:original.sha256};
+  return {raw, zipped, original, item, manifest:{files:{additionalDataAssets:[item]}, compressedDownloads:[item]}};
+}
+
+test("market observations survive native, mirrored gzip and HTTP-decoded delivery", async () => {
+  const app = loadAppForTest();
+  const evidence = {"易车|1|甲|乙|2026":{"经销商参考价":["2026-12-24", "batch", "10.8万"]}};
+  const {raw, zipped, original, item, manifest} = marketFixture([evidence]);
+  assert.equal(await app.hooks.loadMarket({files:{}}), null);
+  for (const [source, path, bytes] of [
+    [{files:{additionalDataAssets:[original]}},original.path,raw],
+    [manifest,item.path,zipped], [manifest,item.path,raw]
+  ]) {
+    app.setFetch(async url => { assert.equal(url, path); return chunkResponse(bytes); });
+    assert.deepEqual(JSON.parse(JSON.stringify(await app.hooks.loadMarket(source))), evidence);
+  }
+});
+
+test("market evidence rejects broken transport, ambiguous manifests and invalid originals", async () => {
+  for (const problem of ["missing", "duplicate", "path", "digest", "size", "originalDigest",
+                          "originalSize", "truncated", "decodedTamper", "shape", "offline"]) {
+    const app = loadAppForTest();
+    const {raw, zipped, original, item, manifest} = marketFixture(problem === "shape" ? [[],{}] : [{a:{}}]);
+    if (problem === "missing") manifest.files.additionalDataAssets = [];
+    if (problem === "duplicate") manifest.files.additionalDataAssets.push(original);
+    if (problem === "path") item.path = "data/other.gz";
+    if (problem === "digest") item.sha256 = "0".repeat(64);
+    if (problem === "size") item.size += 1;
+    if (problem === "originalDigest") item.originalSha256 = "0".repeat(64);
+    if (problem === "originalSize") item.originalSize += 1;
+    app.setFetch(async () => {
+      if (problem === "offline") return {ok:false, status:404};
+      if (problem === "truncated") return chunkResponse(zipped.subarray(0, -1));
+      if (problem === "decodedTamper") return chunkResponse(Buffer.from(raw.toString().replace("a","b")));
+      return chunkResponse(zipped);
+    });
+    await assert.rejects(app.hooks.loadMarket(manifest), problem);
+  }
+});
+
 test("published chunks retain raw sequence despite out-of-order completion and use at most four fetches", async () => {
   const app = loadAppForTest();
   const rows = Array.from({ length: 13 }, (_, index) => ({ id: index, "原始字段": "车型" + index }));
@@ -387,6 +434,8 @@ function loadAppForTest(Clock = Date) {
   const context = {
     Date: Clock,
     Blob,
+    DecompressionStream,
+    Response,
     TextDecoder,
     TextEncoder,
     Uint8Array,
@@ -417,6 +466,7 @@ function loadAppForTest(Clock = Date) {
       sortSeriesGroups: sortSeriesGroups,
       renderCards: renderCards,
       initializeRows: initializeRows,
+      loadMarket: loadMarket,
       loadPublishedRows: loadPublishedRows,
       loadFilterConfig: loadFilterConfig,
       renderDownloads: renderDownloads,

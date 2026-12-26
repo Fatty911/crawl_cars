@@ -16,6 +16,7 @@ from prepare_cnb_pages import checked_assets, safe_path
 
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024
 CLOUDFLARE_MAX_BYTES = 25 * 1024 * 1024
+MARKET_ASSET = "data/market-observations.json"
 
 
 def local_path(root, value):
@@ -109,9 +110,17 @@ def compress_exact_download(path, staging):
     """Preserve every original byte, including CSV columns/order/quoting/BOM."""
     original_sha, original_size = digest_file(path)
     target = path.with_name(path.name + ".gz")
-    with path.open("rb") as source, target.open("xb") as raw:
-        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=1, mtime=0) as zipped:
-            shutil.copyfileobj(source, zipped, 1024 * 1024)
+    # Fast compression can exceed the file limit on large, repetitive snapshots.
+    # Retry only our own staging output, keeping existing downloads byte-stable.
+    for level in (1, 6, 9):
+        with path.open("rb") as source, target.open("xb") as raw:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=level, mtime=0) as zipped:
+                shutil.copyfileobj(source, zipped, 1024 * 1024)
+        if target.stat().st_size <= CLOUDFLARE_MAX_BYTES:
+            break
+        target.unlink()
+    else:
+        raise ValueError(f"complete compressed download exceeds Cloudflare asset limit: {path.name}")
     if digest_file(target, gzip.open) != (original_sha, original_size):
         raise ValueError("compressed download differs from its complete original")
     sha, size = digest_file(target)
@@ -151,6 +160,13 @@ def prepare_payload(source, output, max_bytes=DEFAULT_MAX_BYTES):
     if any(path.is_symlink() for path in source.rglob("*")):
         raise ValueError("input site must contain only regular files and directories")
     checked_assets(source, manifest)
+    market = [entry for entry in files.get("additionalDataAssets", [])
+              if entry["path"] == MARKET_ASSET]
+    if (source / MARKET_ASSET).exists():
+        if len(market) != 1 or not {"size", "sha256"} <= market[0].keys():
+            raise ValueError("market observations require one verified asset descriptor")
+    if (source / (MARKET_ASSET + ".gz")).exists():
+        raise ValueError("unexpected precompressed market observations in source")
     latest = load_rows(local_path(source, files.get("latestJson", "data/latest.json")))
     if manifest.get("rowCount") != len(latest):
         raise ValueError("manifest rowCount does not match the complete latest dataset")
@@ -183,7 +199,9 @@ def prepare_payload(source, output, max_bytes=DEFAULT_MAX_BYTES):
                 path.name == "latest.json" or path.name.startswith("latest_")
                 or path.name == "filtered.json" or path.name.startswith("filtered_"))
             size = path.stat().st_size
-            if size > max_bytes and (path.suffix.lower() == ".csv" or (
+            # Market observations are a single keyed object inside a one-row array.
+            # Preserve its exact serialized bytes, including all dated evidence.
+            if size > max_bytes and (relative == MARKET_ASSET or path.suffix.lower() == ".csv" or (
                     path.suffix == ".json" and (data_snapshot or relative in {latest_ref, filtered_ref}))):
                 compressed[relative] = compress_exact_download(path, staging)
             elif size > CLOUDFLARE_MAX_BYTES:
