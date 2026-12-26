@@ -361,6 +361,57 @@ def test_automatic_refresh_holds_refusals_and_isolates_changed_layout():
     assert len([url for url in calls if "xiaopeng" in url]) == 1
 
 
+def test_xpeng_uses_explicit_dsm_and_oms_marks_but_never_counts_a_bullet():
+    sheet = {"carType": {"data": ["Max", "Ultra"]}, "priceConfig": {"data": [210000, 240000]},
+             "data": [{"name": "基础信息", "data": [
+                 {"name": "长/宽/高（mm）", "data": ["4500/1900/1500"]},
+                 {"name": "毫米波雷达", "data": ["●", "●"]},
+                 {"name": "DSM摄像头", "data": ["●"]},
+                 {"name": "小鹏图灵AI智驾（NGP）", "data": ["●", "-"]}]},
+                 {"name": "升级包", "data": [
+                     {"name": "OMS舱内摄像头<br/>-舱内影像", "data": ["○", "●"]}]}]}
+    a, b = tables.xpeng_sheet("p7n", b"template", "title", sheet, "P7", "")["trims"]
+    assert a["driverFeatures"] == {"DSM": "●", "OMS": "○", "NGP": "●"}
+    assert b["driverFeatures"] == {"DSM": "●", "OMS": "●"}
+    assert not any("数量" in field for field in a["values"])
+
+
+def test_avatr_binds_selected_level_by_column_and_keeps_marketing_generation_separate():
+    fields = {"全国建议零售价": "￥229,900", "长*宽*高(mm)": "4855*1960*1467",
+              "轴距(mm)": "2940", "能源类型": "增程式混动", "驱动形式": "单电机后驱",
+              "CLTC纯电续航里程(km)": "250", "辅助驾驶系统": None}
+    params, cells = [], {}
+    for i, (name, val) in enumerate(fields.items()):
+        key = str(i)
+        params.append(dict(paramId=key, paramName=name, configId="cfg"))
+        cells[key] = dict(paramId=key, paramValueText=val, configId="cfg", carSubTypeId="trim")
+    choices = [{"value": "4", "label": "华为乾崑ADS SE"}, {"value": "1", "label": "华为乾崑ADS Max"}]
+    cells["6"]["paramValueEnum"] = choices
+    cfg = dict(configName="阿维塔 06 配置表CN_20260101", carTypeCode="06", languageType="1", configId="cfg")
+    trim = dict(subCarTypeId="trim", carSubTypeName="Max 增程版", configId="cfg", paramValueVOMap=cells)
+    init = dict(carConfigVO=cfg, paramGroupVOList=[dict(configId="cfg", paramVOList=params)], subCarVOList=[trim])
+    page = dict(page="/configuration", query={"car": "06"},
+                props={"pageProps": dict(carTypeCode="06", language="zh", initData=init)})
+
+    def parse():
+        raw = f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(page)}</script>'.encode()
+        return tables.avatr_table("06", raw)["trims"][0]
+
+    assert parse()["values"]["辅助驾驶系统"] == "华为乾崑ADSMax"
+    assert parse()["price"] == "22.99"
+    choices[0]["value"] = "1"
+    with pytest.raises(ValueError):
+        parse()
+    choices[0]["value"] = "4"
+    cells["6"]["carSubTypeId"] = "other"
+    with pytest.raises(ValueError):
+        parse()
+    raw = '<script id="__NEXT_DATA__">{"page":"/06"}</script><p>华为乾崑 ADS 5</p>'.encode()
+    assert tables.avatr_generation("06", raw)["value"] == "华为乾崑ADS5"
+    with pytest.raises(ValueError):
+        tables.avatr_generation("07", raw)
+
+
 def test_seed_covers_requested_tables_and_trims_have_identity():
     data = json.loads((Path(__file__).resolve().parents[1] / "docs/oem-trims.json").read_bytes())
     docs = {doc["id"]: doc for doc in data["documents"]}

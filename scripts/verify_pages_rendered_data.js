@@ -137,6 +137,8 @@ hooks.state.makerFeed=readConfig("oem-snapshot.json",require("../docs/oem-snapsh
 hooks.state.marketFeed=readConfig("data/market-observations.json",[])[0];
 hooks.state.equipmentSnapshot=readConfig("equipment-snapshot.json",require("../docs/equipment-snapshot.json"));
 hooks.state.trimFeeds=[readConfig("oem-trims.json",null),readConfig("oem-trims-live.json",null)];
+hooks.state.energyLabels=readConfig("energy-labels.json",null);
+hooks.state.trimObservations=readConfig("trim-observations.json",null);
 hooks.initializeRows(rows);
 if (process.argv[4] === "--sku-links") {
   const report = require("./sku_link_gaps.js").measure(hooks, process.argv[5]);

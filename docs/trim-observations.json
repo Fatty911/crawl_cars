@@ -1,0 +1,415 @@
+{
+  "version": 1,
+  "observedOn": "2026-12-26",
+  "records": [
+    {
+      "source": "汽车之家",
+      "id": "76879",
+      "seriesId": "5213",
+      "series": "小鹏P7",
+      "year": "2025",
+      "name": "702 Max",
+      "rawName": "2025款 702 Max",
+      "fullName": "小鹏P7 2025款 702 Max",
+      "price": "20.38",
+      "rawPrice": "20.38万",
+      "url": "https://car-web-api.autohome.com.cn/car/param/getParamConf?mode=1&site=1&seriesid=5213",
+      "sha256": "b4ae12bbd45eb49609137a196005c3c3db8033f147b6050a39d64a0b92644095",
+      "readings": {
+        "毫米波雷达数量": {
+          "standard": "3",
+          "optional": [],
+          "graded": true,
+          "raw": [
+            {
+              "field": "毫米波雷达数量",
+              "titleId": "125",
+              "name": "3个",
+              "value": "●"
+            }
+          ]
+        },
+        "车内摄像头数量": {
+          "standard": "1",
+          "optional": [
+            "2"
+          ],
+          "graded": true,
+          "raw": [
+            {
+              "field": "车内摄像头数量",
+              "titleId": "123",
+              "name": "1个",
+              "value": "●"
+            },
+            {
+              "field": "车内摄像头数量",
+              "titleId": "123",
+              "name": "2个",
+              "value": "○"
+            }
+          ]
+        },
+        "辅助驾驶系统": {
+          "standard": "XNGP",
+          "optional": [],
+          "graded": true,
+          "raw": [
+            {
+              "field": "辅助驾驶系统",
+              "titleId": "127",
+              "name": "XNGP",
+              "value": "●"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "source": "汽车之家",
+      "id": "76880",
+      "seriesId": "5213",
+      "series": "小鹏P7",
+      "year": "2025",
+      "name": "820 Max",
+      "rawName": "2025款 820 Max",
+      "fullName": "小鹏P7 2025款 820 Max",
+      "price": "22.38",
+      "rawPrice": "22.38万",
+      "url": "https://car-web-api.autohome.com.cn/car/param/getParamConf?mode=1&site=1&seriesid=5213",
+      "sha256": "b4ae12bbd45eb49609137a196005c3c3db8033f147b6050a39d64a0b92644095",
+      "readings": {
+        "毫米波雷达数量": {
+          "standard": "3",
+          "optional": [],
+          "graded": true,
+          "raw": [
+            {
+              "field": "毫米波雷达数量",
+              "titleId": "125",
+              "name": "3个",
+              "value": "●"
+            }
+          ]
+        },
+        "车内摄像头数量": {
+          "standard": "1",
+          "optional": [
+            "2"
+          ],
+          "graded": true,
+          "raw": [
+            {
+              "field": "车内摄像头数量",
+              "titleId": "123",
+              "name": "1个",
+              "value": "●"
+            },
+            {
+              "field": "车内摄像头数量",
+              "titleId": "123",
+              "name": "2个",
+              "value": "○"
+            }
+          ]
+        },
+        "辅助驾驶系统": {
+          "standard": "XNGP",
+          "optional": [],
+          "graded": true,
+          "raw": [
+            {
+              "field": "辅助驾驶系统",
+              "titleId": "127",
+              "name": "XNGP",
+              "value": "●"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "source": "汽车之家",
+      "id": "76791",
+      "seriesId": "5213",
+      "series": "小鹏P7",
+      "year": "2025",
+      "name": "750 四驱 Max",
+      "rawName": "2025款 750 四驱 Max",
+      "fullName": "小鹏P7 2025款 750 四驱 Max",
+      "price": "24.38",
+      "rawPrice": "24.38万",
+      "url": "https://car-web-api.autohome.com.cn/car/param/getParamConf?mode=1&site=1&seriesid=5213",
+      "sha256": "b4ae12bbd45eb49609137a196005c3c3db8033f147b6050a39d64a0b92644095",
+      "readings": {
+        "毫米波雷达数量": {
+          "standard": "3",
+          "optional": [],
+          "graded": true,
+          "raw": [
+            {
+              "field": "毫米波雷达数量",
+              "titleId": "125",
+              "name": "3个",
+              "value": "●"
+            }
+          ]
+        },
+        "车内摄像头数量": {
+          "standard": "1",
+          "optional": [
+            "2"
+          ],
+          "graded": true,
+          "raw": [
+            {
+              "field": "车内摄像头数量",
+              "titleId": "123",
+              "name": "1个",
+              "value": "●"
+            },
+            {
+              "field": "车内摄像头数量",
+              "titleId": "123",
+              "name": "2个",
+              "value": "○"
+            }
+          ]
+        },
+        "辅助驾驶系统": {
+          "standard": "XNGP",
+          "optional": [],
+          "graded": true,
+          "raw": [
+            {
+              "field": "辅助驾驶系统",
+              "titleId": "127",
+              "name": "XNGP",
+              "value": "●"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "source": "懂车帝",
+      "id": "257034",
+      "seriesId": "3352",
+      "series": "小鹏P7",
+      "year": "2025",
+      "name": "702 Max",
+      "rawName": "702 Max",
+      "price": "20.38",
+      "rawPrice": "20.38万",
+      "url": "https://www.dongchedi.com/motor/car_page/v4/get_entity_json/?car_id_list=257034",
+      "sha256": "74cf1380f1f4f8faac7afac065825a763b0620f942df61f83e1e0b88e6714c11",
+      "readings": {
+        "辅助驾驶系统": {
+          "standard": "XNGP",
+          "optional": [],
+          "graded": false,
+          "raw": [
+            {
+              "field": "辅助驾驶操作系统",
+              "key": "driving_assist_op_system_v4_XNGP",
+              "value": "XNGP"
+            }
+          ]
+        },
+        "毫米波雷达数量": {
+          "standard": "3",
+          "optional": [],
+          "graded": false,
+          "raw": [
+            {
+              "field": "毫米波雷达数量",
+              "key": "millimeter_wave_radar_v4_3",
+              "value": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "source": "懂车帝",
+      "id": "257035",
+      "seriesId": "3352",
+      "series": "小鹏P7",
+      "year": "2025",
+      "name": "820 Max",
+      "rawName": "820 Max",
+      "price": "22.38",
+      "rawPrice": "22.38万",
+      "url": "https://www.dongchedi.com/motor/car_page/v4/get_entity_json/?car_id_list=257035",
+      "sha256": "7f9f0cfc120ebb0e9176dd3d67cf932ef4e3673b3292b6b218880a90501e670c",
+      "readings": {
+        "辅助驾驶系统": {
+          "standard": "XNGP",
+          "optional": [],
+          "graded": false,
+          "raw": [
+            {
+              "field": "辅助驾驶操作系统",
+              "key": "driving_assist_op_system_v4_XNGP",
+              "value": "XNGP"
+            }
+          ]
+        },
+        "毫米波雷达数量": {
+          "standard": "3",
+          "optional": [],
+          "graded": false,
+          "raw": [
+            {
+              "field": "毫米波雷达数量",
+              "key": "millimeter_wave_radar_v4_3",
+              "value": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "source": "懂车帝",
+      "id": "257036",
+      "seriesId": "3352",
+      "series": "小鹏P7",
+      "year": "2025",
+      "name": "750 四驱 Max",
+      "rawName": "750 四驱 Max",
+      "price": "24.38",
+      "rawPrice": "24.38万",
+      "url": "https://www.dongchedi.com/motor/car_page/v4/get_entity_json/?car_id_list=257036",
+      "sha256": "53dc1002245a8ad99500b0b0a0345019a145cecaaef1bb07b7e2144886662689",
+      "readings": {
+        "辅助驾驶系统": {
+          "standard": "XNGP",
+          "optional": [],
+          "graded": false,
+          "raw": [
+            {
+              "field": "辅助驾驶操作系统",
+              "key": "driving_assist_op_system_v4_XNGP",
+              "value": "XNGP"
+            }
+          ]
+        },
+        "毫米波雷达数量": {
+          "standard": "3",
+          "optional": [],
+          "graded": false,
+          "raw": [
+            {
+              "field": "毫米波雷达数量",
+              "key": "millimeter_wave_radar_v4_3",
+              "value": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "source": "汽车之家",
+      "id": "77106",
+      "seriesId": "7491",
+      "series": "极氪007",
+      "year": "2026",
+      "name": "后驱Max版 75kWh",
+      "rawName": "2026款 后驱Max版 75kWh",
+      "fullName": "极氪007 2026款 后驱Max版 75kWh",
+      "price": "20.39",
+      "rawPrice": "20.39万",
+      "url": "https://car-web-api.autohome.com.cn/car/param/getParamConf?mode=1&site=1&seriesid=7491",
+      "sha256": "158064fef152e73dc44affa1093ec55d7f42fa362cbb82436f1cdf30794e7501",
+      "readings": {
+        "无钥匙进入功能": {
+          "standard": "前排",
+          "optional": [
+            "全车"
+          ],
+          "graded": true,
+          "raw": [
+            {
+              "field": "无钥匙进入功能",
+              "titleId": "156",
+              "name": "前排",
+              "value": "●"
+            },
+            {
+              "field": "无钥匙进入功能",
+              "titleId": "156",
+              "name": "全车",
+              "value": "○"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "source": "汽车之家",
+      "id": "77104",
+      "seriesId": "7491",
+      "series": "极氪007",
+      "year": "2026",
+      "name": "四驱Max版 75kWh",
+      "rawName": "2026款 四驱Max版 75kWh",
+      "fullName": "极氪007 2026款 四驱Max版 75kWh",
+      "price": "23.39",
+      "rawPrice": "23.39万",
+      "url": "https://car-web-api.autohome.com.cn/car/param/getParamConf?mode=1&site=1&seriesid=7491",
+      "sha256": "158064fef152e73dc44affa1093ec55d7f42fa362cbb82436f1cdf30794e7501",
+      "readings": {
+        "无钥匙进入功能": {
+          "standard": "前排",
+          "optional": [
+            "全车"
+          ],
+          "graded": true,
+          "raw": [
+            {
+              "field": "无钥匙进入功能",
+              "titleId": "156",
+              "name": "前排",
+              "value": "●"
+            },
+            {
+              "field": "无钥匙进入功能",
+              "titleId": "156",
+              "name": "全车",
+              "value": "○"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "source": "汽车之家",
+      "id": "79966",
+      "seriesId": "7738",
+      "series": "深蓝L07",
+      "year": "2027",
+      "name": "670智行AI激光版",
+      "rawName": "2027款 670智行AI激光版",
+      "fullName": "深蓝L07 2027款 670智行AI激光版",
+      "price": "15.59",
+      "rawPrice": "15.59万",
+      "url": "https://car-web-api.autohome.com.cn/car/param/getParamConf?mode=1&site=1&seriesid=7738",
+      "sha256": "70afcbeb2ea6595cfc816d0d2e99e3bbe675c1b85866e2697b50cf0951e9f3d3",
+      "readings": {
+        "无钥匙进入功能": {
+          "standard": "全车",
+          "optional": [],
+          "graded": true,
+          "raw": [
+            {
+              "field": "无钥匙进入功能",
+              "titleId": "178",
+              "name": "全车",
+              "value": "●"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

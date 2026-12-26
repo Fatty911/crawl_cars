@@ -8696,6 +8696,110 @@ test("OEM trim verification resolves MG 07 doors/height, BYD Seal 06 EV disputed
   assert.ok(h.flagged(h.fieldNotes(h.state.rows[0]).get("长(mm)")));
 });
 
+test("energy labels require matching motor, CLTC range and a single observed pair of weights", () => {
+  const curb="整备质量(kg)",gross="满载质量(kg)",use="百公里耗电量(kWh/100km)";
+  const a={number:"GD20260123123456661",brand:"测试牌",series:"测试车系",model:"ABC7000EV1",
+    issued:"2026-01-01",batch:"401",rangeKm:"666",power:"240",curb:"1810",gross:"2310",consumption:"12.2",sha256:"e".repeat(64)};
+  const b={...a,number:"GD20260123123456662",curb:"1850"};
+  function check(entries,patch={}) {
+    const {hooks:h}=catalogueApp();
+    h.state.energyLabels={version:1,observedOn:"2026-02-01",records:entries};
+    h.initializeRows([{...row("汽车之家+易车",2026,"666 后驱版"),品牌:"测试",车系:"测试车系",
+      能源类型:"纯电动",驱动电机数:"单电机",驱动方式:"后置后驱","电动机总功率(kW)":"240",
+      "后电动机最大功率(kW)":"240","纯电续航(km)":"CLTC:666",
+      [curb]:"汽车之家:1810|易车:1975",[gross]:"汽车之家:2310|易车:2480",...patch}]);
+    const r=h.state.rows[0], n=h.fieldNotes(r);
+    return {r,n,flag:k=>h.flagged(n.get(k))};
+  }
+  const match=check([a,b]);
+  assert.equal(match.r[curb],"1810");
+  assert.equal(match.r[gross],"2310");
+  assert.deepEqual([...match.n.get(curb).differingSources],["易车"]);
+  assert.match(match.n.get(curb).checks[0],/1850\/2310/);
+  assert.ok(check([a,b],{[curb]:"汽车之家:1810|易车:1850",[gross]:"2310"}).flag(curb));
+  for (const patch of [{驱动电机数:"双电机"},{"纯电续航(km)":"WLTC:666"},{车型名称:"666纪念版"},
+      {品牌:"另牌"},{"后电动机最大功率(kW)":"245"},{[gross]:"易车:2310|汽车之家:2480"}]) {
+    assert.ok(check([a],patch).flag(curb));
+  }
+  assert.ok(check([a,a]).flag(curb));
+  const power={[curb]:"1810",[gross]:"2310",[use]:"汽车之家:12.2|易车:12.4"};
+  assert.equal(check([a],power).r[use],"12.2");
+  assert.ok(check([a,{...b,curb:"1810",consumption:"12.4"}],power).flag(use));
+});
+
+test("handbook evidence binds declared battery, series and edition and preserves a custom wake word", () => {
+  function check(capacity,year="2024") {
+    const {hooks:h}=catalogueApp();
+    const model="CSA7003DBEV9", numbers={"长(mm)":"5010","宽(mm)":"1960","轴距(mm)":"3100"};
+    const manualEvidence={year,series:"智己L7",url:"https://www.immotors.com/website/manual?type=l7m2&articleBookId=25",
+      sha256:"d".repeat(64),wakeWord:"Hello，智己",customizable:true,
+      models:[{code:model,rangeKm:"700",batteryKWh:"90",bindingRow:140,
+        bindingUrl:"https://app.sheitc.sh.gov.cn/res_base/sheitc_gov_cn_www/upload/cars/327133d66dd011f088c8fa163e8825cc.pdf#page=2",
+        massPairs:[["2100","2500"],["2120","2520"]]}]};
+    h.state.trimFeeds=[{version:1,documents:[{id:"im:l7",series:"智己L7",title:"智己L7",year:"",
+      url:"https://www.immotors.com/website/vehicle_config/l7",checked:Math.floor(Date.now()/1000),
+      sha256:"b".repeat(64),manualEvidence,trims:[{name:"L7Max",price:"20",values:numbers}]}]}];
+    h.state.energyLabels={version:1,observedOn:"2024-09-10",records:[{model,number:"GD20240411123456789",brand:"智己牌",
+      series:"智己L7",rangeKm:"700",power:"250",issued:"2024-03-01",batch:"380",curb:"2100",gross:"2500",
+      consumption:"13.5",sha256:"a".repeat(64)}]};
+    h.initializeRows([{...row("汽车之家+易车",2024,"2024款 700km 后驱Max"),...numbers,品牌:"智己汽车",车系:"智己L7",
+      "电池能量(kWh)":capacity,"电动机总功率(kW)":"250","后电动机最大功率(kW)":"250","纯电续航(km)":"CLTC:700",
+      能源类型:"纯电动",驱动电机数:"单电机",驱动方式:"后置后驱",语音助手唤醒词:"汽车之家:你好，智己|易车:哈喽，智己"}]);
+    return h.fieldNotes(h.state.rows[0]).get("语音助手唤醒词");
+  }
+  assert.equal(check("90").resolution.value,"Hello，智己");
+  assert.equal(check("70").resolution,undefined);
+  assert.equal(check("90","2023").resolution,undefined);
+});
+
+test("uncited old provider alternatives need both exact IDs, year, MSRP and explicit camera grades", () => {
+  function check(patch={},change={}) {
+    const {hooks:h}=catalogueApp(), dims={"长(mm)":"5010","轴距(mm)":"3000"};
+    h.state.trimFeeds=[{version:1,documents:[{id:"xp:p7n",series:"小鹏P7",title:"小鹏P7参数配置表",year:"",
+      url:"https://www.xiaopeng.com/p7n/configuration.html",checked:Math.floor(Date.now()/1000),sha256:"c".repeat(64),
+      trims:[{name:"680Max",price:"20",values:dims,driverFeatures:{DSM:"●",OMS:"○",NGP:"●",...change}}]}]}];
+    const core={series:"小鹏P7",name:"680 Max",price:"20",year:"2026",sha256:"b".repeat(64)};
+    const radar={standard:"3",optional:[],graded:true};
+    const ah={...core,id:"321",seriesId:"21",source:"汽车之家",readings:{"毫米波雷达数量":radar,
+      "车内摄像头数量":{standard:"1",optional:["2"],graded:true}},
+      url:"https://car-web-api.autohome.com.cn/car/param/getParamConf?mode=1&site=1&seriesid=21"};
+    const dc={...core,id:"456",seriesId:"56",source:"懂车帝",readings:{"毫米波雷达数量":{...radar,graded:false}},
+      url:"https://www.dongchedi.com/motor/car_page/v4/get_entity_json/?car_id_list=456",...patch};
+    h.state.trimObservations={version:1,observedOn:"2026-01-01",records:[ah,dc]};
+    h.initializeRows([{...row("汽车之家+懂车帝",2026,"小鹏P7 2026款 680 Max"),...dims,品牌:"小鹏汽车",车系:"小鹏P7",
+      "车款ID_汽车之家":"321","车款ID_懂车帝":"456",毫米波雷达数量:"3|5",车内摄像头数量:"1个 / 2个"}]);
+    const notes=h.fieldNotes(h.state.rows[0]);
+    return [notes.get("毫米波雷达数量(个)"),notes.get("车内摄像头数量(个)")];
+  }
+  assert.equal(check()[0].resolution.value,"3");
+  assert.deepEqual([...check()[1].presentation],["● 1","○ 2"]);
+  for (const bad of [{year:"2025"},{id:"789"},{price:"21"},{name:"680 Ultra"},{url:"https://invalid.example/"}]) {
+    assert.ok(check(bad).every(n=>!n.resolution));
+  }
+  assert.ok(!check({},{OMS:"●"})[1].resolution);
+});
+
+test("a vehicle-page ADS generation only complements a verified trim grade on the same model", () => {
+  const field="辅助驾驶系统";
+  function verdict(patch={},extra={}) {
+    const {hooks:h}=catalogueApp();
+    const dims={"长(mm)":"4830","宽(mm)":"1910","轴距(mm)":"2940"};
+    h.state.trimFeeds=[{version:1,documents:[{id:"avatr:06",series:"阿维塔06",title:"阿维塔06配置表CN_20261015",
+      url:"https://www.avatr.com/configuration?car=06",checked:Math.floor(Date.now()/1000),sha256:"f".repeat(64),
+      assistGeneration:{value:"华为乾崑ADS5",url:"https://www.avatr.com/06",sha256:"b".repeat(64),...patch},
+      trims:[{name:"Max增程版",drive:"单电机后驱",energy:"增程式",price:"20",
+        values:{...dims,"CLTC纯电续航(km)":"230",[field]:"华为乾崑ADSMax"}}]}]}];
+    h.initializeRows([{...row("汽车之家+易车",2026,"2026款 增程版 230km 后驱Max"),...dims,
+      品牌:"阿维塔",车系:"阿维塔06",能源类型:"增程式",驱动方式:"后置后驱","纯电续航(km)":"CLTC:230",
+      [field]:"汽车之家:华为乾崑ADS Max|易车:华为乾崑智驾 ADS 5",...extra}]);
+    return h.fieldNotes(h.state.rows[0]).get(field);
+  }
+  assert.deepEqual([...verdict().presentation],["车款配置：华为乾崑ADSMax","车系代际：华为乾崑ADS5"]);
+  assert.ok(!verdict({url:"https://www.avatr.com/07"}).resolution);
+  assert.ok(!verdict({},{"纯电续航(km)":"WLTC:230"}).resolution);
+  assert.ok(!verdict({},{[field]:"汽车之家:华为乾崑ADS Max|易车:华为乾崑ADS Pro"}).resolution);
+});
+
 test("manufacturer software, hardware and service roles stay separate, including distinct versions", () => {
   const {hooks:h}=catalogueApp();
   h.initializeRows([

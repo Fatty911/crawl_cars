@@ -16,9 +16,16 @@ import unicodedata
 from bs4 import BeautifulSoup
 import requests
 
+if __package__:
+    from .manual_evidence import im_manual_evidence
+else:
+    from manual_evidence import im_manual_evidence
+
 MG = "https://www.saicmg.com/"
 DEEPAL = "https://deepal.com.cn/car/configuration?car={}&source=1&sort=1"
 XPENG = "https://www.xiaopeng.com/{}/configuration.html"
+AVATR = "https://www.avatr.com/"
+AVATR_MODELS = ("06", "07")
 KIA = "https://www.kia.cn"
 KIA_SPECS = KIA + "/assets/~/media/files/genfiles/cmdc.js"
 KIA_VERSIONS = KIA + "/dyk/api/CARS/GetCarModelsWithCarSeriesInfo"
@@ -602,12 +609,22 @@ def xpeng_sheet(slug, raw, title, sheet, model, year):
     names = [plain(n) for n in sheet["carType"]["data"]]
     prices = sheet["priceConfig"]["data"]
     lines, chips = [], [[] for _ in names]
+    equipment = [{} for _ in names]
     for group in sheet["data"]:
         for item in group["data"]:
             values = item.get("data", [])
             name = plain(item["name"])
             if not isinstance(values, list) or not values:
                 continue
+            # These labels describe functions, not an explicit sensor count.
+            # Only an independent, trim-specific count table may supply numbers.
+            optional_group = re.search("选装|升级包|主题", group["name"])
+            feature = {"DSM摄像头": "DSM", "OMS舱内摄像头-舱内影像": "OMS",
+                       "小鹏图灵AI智驾(NGP)": "NGP"}.get(name)
+            if feature and len(values) in {1, len(names)}:
+                for i, mark in enumerate(values if len(values) > 1 else values * len(names)):
+                    if mark in ("●", "○") and (not optional_group or feature == "OMS"):
+                        equipment[i].setdefault(feature, set()).add(mark)
             if not re.search("选装|升级包|主题", group["name"]):
                 # Some sheets name the cockpit processor in the feature label.
                 # A separate whole-car compute package is not a cockpit processor.
@@ -631,7 +648,83 @@ def xpeng_sheet(slug, raw, title, sheet, model, year):
                     fact = [status, count + "颗" + chip, int(tops), "辅助驾驶" if explicit else "全车"]
                     if fact not in chips[i]:
                         chips[i].append(fact)
-    return table(model, XPENG.format(slug), raw, title, names, prices, lines, year, chips)
+    result = table(model, XPENG.format(slug), raw, title, names, prices, lines, year, chips)
+    for trim, choices in zip(result["trims"], equipment, strict=True):
+        flags = {k: next(iter(v)) for k, v in choices.items() if len(v) == 1}
+        if flags:
+            trim["driverFeatures"] = flags
+    return result
+
+
+def avatr_table(code, raw):
+    """Bind the selected trim by native column and parameter IDs, not visual position."""
+    require(code in AVATR_MODELS)
+    doc = BeautifulSoup(raw.decode("utf8"), "html.parser")
+    nodes = doc.select("script#__NEXT_DATA__[type='application/json']")
+    require(len(nodes) == 1)
+    page = json.loads(nodes[0].get_text())
+    props = page["props"]["pageProps"]
+    data = props["initData"]
+    cfg = data["carConfigVO"]
+    require(page["page"] == "/configuration" and page["query"].get("car") == props["carTypeCode"] ==
+            cfg["carTypeCode"] == code and props["language"] == "zh" and str(cfg["languageType"]) == "1")
+    title = compact(cfg["configName"])
+    series = "阿维塔" + code
+    header = re.fullmatch(re.escape(series) + r"(?:(20\d\d)款)?配置表CN(?:_\d{8})?", title)
+    require(header)
+    labels = {}
+    required = {"全国建议零售价", "长*宽*高(mm)", "轴距(mm)", "能源类型", "驱动形式",
+                "CLTC纯电续航里程(km)", "辅助驾驶系统"}
+    for group in data["paramGroupVOList"]:
+        for field in group.get("paramVOList") or ():
+            label = plain(field["paramName"])
+            if label not in required:
+                continue
+            require(label not in labels and field["paramId"] not in labels.values() and
+                    field["configId"] == group["configId"] == cfg["configId"])
+            labels[label] = field["paramId"]
+    require(labels.keys() == required)
+    trims, seen = [], set()
+    for car in data["subCarVOList"]:
+        key = car["subCarTypeId"]
+        require(key and key not in seen and car["configId"] == cfg["configId"])
+        seen.add(key)
+        fields = {}
+        for label, param in labels.items():
+            cell = car["paramValueVOMap"][param]
+            require(cell["configId"] == cfg["configId"] and cell["paramId"] == param and
+                    cell["carSubTypeId"] == key)
+            if label == "辅助驾驶系统" and cell.get("paramValueEnum"):
+                items = cell["paramValueEnum"]
+                require(not cell.get("paramValueText") and all(x["value"] in {"1", "4"} for x in items))
+                selected = [compact(x["label"]) for x in items if x["value"] == "1"]
+                require(len(selected) == 1)
+                fields[label] = selected[0]
+            else:
+                fields[label] = plain(cell["paramValueText"]).replace("\u2060", "")
+        drive = fields["驱动形式"]
+        energy = {"纯电动": "纯电动", "增程式混动": "增程式"}.get(fields["能源类型"])
+        distance = fields["CLTC纯电续航里程(km)"]
+        require(energy and re.fullmatch(r"\d{3,4}", distance) and re.fullmatch(
+            r"华为乾[崑坤](?:智驾)?ADS(?:Max|Pro|Ultra|SE)", fields["辅助驾驶系统"], re.I))
+        values = {name: value for label in ("长*宽*高(mm)", "轴距(mm)")
+                  for name, value in extract(label, fields[label]).items()}
+        require(len(values) == 4)
+        values.update({"CLTC纯电续航(km)": distance, "辅助驾驶系统": fields["辅助驾驶系统"]})
+        trims.append(dict(name=compact(car["carSubTypeName"]), drive=drive, energy=energy, year=header[1] or "",
+                          price=price(fields["全国建议零售价"].removeprefix("¥")), values=values))
+    return catalogue_table(series, title, AVATR + "configuration?car=" + code, hashlib.sha256(raw).hexdigest(), trims)
+
+
+def avatr_generation(code, raw):
+    require(code in AVATR_MODELS)
+    doc = BeautifulSoup(raw.decode("utf8"), "html.parser")
+    state = json.loads(doc.select_one("script#__NEXT_DATA__").get_text())
+    require(state["page"] == "/" + code)
+    names = {compact(x) for x in doc.stripped_strings
+             if re.fullmatch(r"华为乾[崑坤](?:智驾)?ADS\d{1,2}(?:\.\d+)?", compact(x))}
+    require(len(names) == 1)
+    return dict(value=names.pop(), url=AVATR + code, sha256=hashlib.sha256(raw).hexdigest())
 
 
 def xpeng_menu(data):
@@ -1260,6 +1353,10 @@ def im_table(slug, raw):
             continue
         for i, cell in enumerate(r[1:]):
             entries[i].append((label, cell))
+            if cell == "●" and group == "音响及座椅系统":
+                units = re.fullmatch(r"([1-9]\d?)声学单元音响系统", label)
+                if units:
+                    extra[i].setdefault("声学单元数量", set()).add(units[1])
             if cell == "●" and group in {"超炫智能驾舱", "下一代智能驾舱", "旗舰阔幕智能座舱", "智能系统"}:
                 chip = re.fullmatch(r"高通骁龙®?((?:SA)?\d{4}[A-Z]?)(?:旗舰)?(?:芯片)?", label)
                 if chip:
@@ -2307,6 +2404,37 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
             if defer_item("im", key, deadline):
                 continue
             add(key, lambda s=slug: im_table(s, fetch(IM_API.format(s))))
+        # Do not let a slow, unrelated model exhaust the handbook's allowance.
+        # It still follows the same host hold and overall deadline.
+        deadline = step_deadline(15)
+        for doc in docs:
+            if doc["id"] != "im:l7" or defer_item("im", "im:handbook", deadline):
+                continue
+
+            def fetch_section(url):
+                if time.monotonic() >= deadline:
+                    raise ValueError("handbook budget exhausted")
+                return fetch(url)
+
+            evidence = collect("im:handbook", lambda: im_manual_evidence(fetch_section))
+            if evidence and evidence["series"] == doc["series"]:
+                doc["manualEvidence"] = evidence
+        return docs, pend, pzd, ann, False
+
+    def run_avatr():
+        docs, pend, pzd, ann, collect, defer_item, add = make_context()
+        deadline = step_deadline(20)
+        for code in AVATR_MODELS:
+            key = "avatr:" + code
+            if not defer_item("avatr", key, deadline):
+                add(key, lambda c=code: avatr_table(c, fetch(AVATR + "configuration?car=" + c)))
+        for doc in docs:
+            code = doc["id"].split(":")[1]
+            key = doc["id"] + ":generation"
+            if not defer_item("avatr", key, deadline):
+                generation = collect(key, lambda c=code: avatr_generation(c, fetch(AVATR + c)))
+                if generation:
+                    doc["assistGeneration"] = generation
         return docs, pend, pzd, ann, False
 
     def run_galaxy():
@@ -2448,7 +2576,7 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
         ("kia", run_kia), ("chery", run_chery), ("mazda", run_mazda),
         ("changan", run_changan), ("im", run_im), ("galaxy", run_galaxy),
         ("hongqi", run_hongqi), ("jetour", run_jetour), ("exeed", run_exeed),
-        ("arcfox", run_arcfox),
+        ("arcfox", run_arcfox), ("avatr", run_avatr),
     ]
     # Starvation-free scheduling: families with no cached docs (when a prior
     # snapshot exists) or previously deferred by transient outages/budget run
@@ -2559,6 +2687,8 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
             elif any(pending.get(dep) in outages for dep in upstream):
                 pending[key] = "menu_unavailable"
         if key in pending and pending[key] not in blocked:
+            if family in ("im", "avatr"):
+                doc = {k: v for k, v in doc.items() if k not in ("manualEvidence", "assistGeneration")}
             if family == "mg" and "seriesFacts" in doc:
                 # A cached trim sheet cannot vouch for an unrefreshed FAQ.
                 doc = {k: v for k, v in doc.items() if k != "seriesFacts"}
