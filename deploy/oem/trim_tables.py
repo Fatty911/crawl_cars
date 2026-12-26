@@ -1,6 +1,8 @@
 """Verify public trim tables. No model submitted by a visitor can select a URL."""
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+import contextvars
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
@@ -567,8 +569,8 @@ def deepal_render(code, browser):
             raise ValueError("http_" + str(denied[0]))
 
 
-def download(url):
-    with requests.get(url, stream=True, allow_redirects=False, timeout=(4, 9)) as response:
+def _download_with(requester, url):
+    with requester.get(url, stream=True, allow_redirects=False, timeout=(4, 9)) as response:
         if response.status_code != 200:
             raise ValueError("http_" + str(response.status_code))
         data = bytearray()
@@ -576,6 +578,13 @@ def download(url):
             data.extend(chunk)
             require(len(data) <= 3000000)
         return bytes(data)
+
+
+_ACTIVE_SESSION = contextvars.ContextVar("_ACTIVE_SESSION", default=None)
+
+
+def download(url):
+    return _download_with(_ACTIVE_SESSION.get() or requests, url)
 
 
 def hima_menu(brand, raw):
@@ -1939,7 +1948,7 @@ def arcfox_table(slug, page_raw, api_raw):
     return catalogue_table(series, series, ARCFOX + page_name, digest, trims)
 
 
-def refresh(previous=None, fetch=download, render=None, versions=None, byd_render=None, zeekr_render=None, total_budget=210):
+def refresh(previous=None, fetch=download, render=None, versions=None, byd_render=None, zeekr_render=None, total_budget=210, max_workers=None):
     now = int(time.time())
     overall_deadline = time.monotonic() + total_budget
     def step_deadline(seconds):
@@ -1947,219 +1956,372 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
     previous = previous or {}
     pending = {}
     documents = []
-    blocked = {f"http_{status}" for status in HOLD} | {"access_on_hold"}
-    for key, reason in previous.get("pending", {}).items():
-        if reason in blocked:
-            pending[key] = "access_on_hold"
-    paused = {}
-
-    def collect(key, read):
-        family = key.split(":")[0]
-        if key in pending:
-            return None
-        if family in paused:
-            if paused[family] == "http_429":
-                pending.setdefault(key, "http_429")
-            return None
-        if time.monotonic() >= overall_deadline:
-            pending.setdefault(key, "budget")
-            return None
-        try:
-            return read()
-        except Exception as error:
-            status = str(error) if re.fullmatch(r"http_\d{3}", str(error)) else type(error).__name__
-            pending[key] = status
-            if status in blocked or status == "http_429":
-                paused[family] = status
-            return None
-
-    def defer_item(family, key, deadline):
-        reason = paused.get(family)
-        if reason in blocked:
-            return True
-        if reason == "http_429":
-            pending.setdefault(key, "http_429")
-            return True
-        if time.monotonic() >= deadline:
-            pending.setdefault(key, "budget")
-            return True
-        return False
-
-    def add(key, read):
-        record = collect(key, read)
-        if record:
-            documents.append(dict(record, checked=now, id=key))
-
-    menu = collect("mg:menu", lambda: mg_menu(fetch(MG + "data/carconfigmenu.json")))
-    for code, name in list((menu or {}).items())[:12]:
-        add("mg:" + code, lambda: mg_table(code, name, fetch(MG + "data/carconfig-" + code + ".json")))
-    menu = collect("xp:menu", lambda: xpeng_menu(fetch("https://www.xiaopeng.com/")))
-    for slug in list(dict.fromkeys(["p7n", "g7_2026"] + (menu or [])))[:12]:
-        add("xp:" + slug, lambda: xpeng_table(slug, fetch(XPENG.format(slug))))
-    if render:
-        codes = ["L06", "SL03", "L07"]
-        for code in codes:
-            key = "deep:" + code
-            body = collect(key, lambda: render(code))
-            if body:
-                add(key, lambda: deepal_table(code, body))
-                for new in deepal_menu(body):
-                    if new not in codes and len(codes) < 10:
-                        codes.append(new)
-        if paused.get("deep") == "http_429":
-            pending.setdefault("deep:menu", "http_429")
-        elif paused.get("deep") not in blocked and (
-            time.monotonic() >= overall_deadline
-            or any(pending.get("deep:" + c) == "budget" for c in codes)
-        ):
-            pending.setdefault("deep:menu", "budget")
-
-    # One host-wide budget, including the brand menus. collect() pauses all
-    # HIMA requests on refusal and retains the explicit hold across runs.
-    deadline = step_deadline(35)
     announced = {}
-    for brand in HIMA_BRANDS:
-        if time.monotonic() >= deadline or "hima" in paused:
-            break
-        prefix = "hima:" + brand + ":"
-        menu = collect(prefix + "menu", lambda: hima_menu(brand, fetch(HIMA + brand + "/")))
-        if menu:
-            announced[prefix + "menu"] = {prefix + slug for slug in menu}
-        for slug in menu or []:
-            key = prefix + slug
-            if defer_item("hima", key, deadline):
+    paused = {}
+    blocked = {f"http_{status}" for status in HOLD} | {"access_on_hold"}
+    outages = {"ReadTimeout", "ConnectTimeout", "ConnectionError", "TimeoutError",
+               "Timeout", "budget", "http_429", "http_500", "http_502", "http_503", "http_504"}
+    prev_pending_map = previous.get("pending", {}) if isinstance(previous.get("pending"), dict) else {}
+    initial_hold = {}
+    for key, reason in prev_pending_map.items():
+        if reason in blocked:
+            initial_hold[key] = "access_on_hold"
+            pending[key] = "access_on_hold"
+
+    prev_docs = [doc for doc in previous.get("documents", []) if isinstance(doc, dict)
+                 and isinstance(doc.get("id"), str)]
+    prev_family_docs = Counter(doc["id"].split(":")[0] for doc in prev_docs)
+    prev_retry_keys = {k for k, reason in prev_pending_map.items()
+                       if reason in outages or reason == "menu_unavailable"}
+    prev_retry_families = {k.split(":")[0] for k in prev_retry_keys}
+
+    def prioritize_items(items, key_fn):
+        if not prev_retry_keys:
+            return list(items)
+        return sorted(items, key=lambda item: 0 if key_fn(item) in prev_retry_keys else 1)
+
+    def make_context():
+        local_pending = {}
+        local_paused = {}
+        local_docs = []
+        local_announced = {}
+
+        def collect(key, read):
+            family = key.split(":")[0]
+            if key in initial_hold or key in local_pending:
+                return None
+            if family in local_paused:
+                if local_paused[family] == "http_429":
+                    local_pending.setdefault(key, "http_429")
+                return None
+            if time.monotonic() >= overall_deadline:
+                local_pending.setdefault(key, "budget")
+                return None
+            try:
+                return read()
+            except Exception as error:
+                status = str(error) if re.fullmatch(r"http_\d{3}", str(error)) else type(error).__name__
+                local_pending[key] = status
+                if status in blocked or status == "http_429":
+                    local_paused[family] = status
+                return None
+
+        def defer_item(family, key, deadline):
+            reason = local_paused.get(family)
+            if reason in blocked:
+                return True
+            if reason == "http_429":
+                local_pending.setdefault(key, "http_429")
+                return True
+            if time.monotonic() >= deadline:
+                local_pending.setdefault(key, "budget")
+                return True
+            return False
+
+        def add(key, read):
+            record = collect(key, read)
+            if record:
+                local_docs.append(dict(record, checked=now, id=key))
+
+        return local_docs, local_pending, local_paused, local_announced, collect, defer_item, add
+
+    def run_mg():
+        docs, pend, pzd, ann, collect, defer_item, add = make_context()
+        deadline = step_deadline(25)
+        menu = collect("mg:menu", lambda: mg_menu(fetch(MG + "data/carconfigmenu.json")))
+        items = prioritize_items(list((menu or {}).items())[:12], lambda pair: "mg:" + pair[0])
+        for code, name in items:
+            key = "mg:" + code
+            if defer_item("mg", key, deadline):
                 continue
-            url = HIMA + brand + "/" + slug + "/configuration/"
-            add(key, lambda: hima_table(brand, slug, fetch(url)))
+            add(key, lambda c=code, n=name: mg_table(c, n, fetch(MG + "data/carconfig-" + c + ".json")))
+        return docs, pend, pzd, ann, False
 
-    hima_exhausted = time.monotonic() >= deadline and paused.get("hima") not in blocked
-
-    # AITO operates its own catalogue independently of the HIMA brand menu.
-    deadline = step_deadline(20)
-    root = collect("aito:menu", lambda: fetch(AITO + "m8/configuration/"))
-    if root:
-        for slug in collect("aito:models", lambda: aito_menu(root)) or []:
-            key = "aito:wenjie:" + slug
-            if defer_item("aito", key, deadline):
+    def run_xp():
+        docs, pend, pzd, ann, collect, defer_item, add = make_context()
+        deadline = step_deadline(25)
+        menu = collect("xp:menu", lambda: xpeng_menu(fetch("https://www.xiaopeng.com/")))
+        slugs = prioritize_items(list(dict.fromkeys(["p7n", "g7_2026"] + (menu or [])))[:12],
+                                 lambda s: "xp:" + s)
+        for slug in slugs:
+            key = "xp:" + slug
+            if defer_item("xp", key, deadline):
                 continue
-            add(key, lambda: hima_table("wenjie", slug, root if slug == "m8" else
-                                        fetch(AITO + slug + "/configuration/"), aito=True))
+            add(key, lambda s=slug: xpeng_table(s, fetch(XPENG.format(s))))
+        return docs, pend, pzd, ann, False
 
-    # Cap the new adapters independently. A slow catalogue must not starve its peers.
-    for make in ("kia", "chery"):
+    def run_hima():
+        # One host-wide budget, including the brand menus. collect() pauses all
+        # HIMA requests on refusal and retains the explicit hold across runs.
+        docs, pend, pzd, ann, collect, defer_item, add = make_context()
+        deadline = step_deadline(35)
+        for brand in HIMA_BRANDS:
+            if time.monotonic() >= deadline or "hima" in pzd:
+                break
+            prefix = "hima:" + brand + ":"
+            menu = collect(prefix + "menu", lambda b=brand: hima_menu(b, fetch(HIMA + b + "/")))
+            if menu:
+                ann[prefix + "menu"] = {prefix + slug for slug in menu}
+            for slug in prioritize_items(menu or [], lambda s, p=prefix: p + s):
+                key = prefix + slug
+                if defer_item("hima", key, deadline):
+                    continue
+                url = HIMA + brand + "/" + slug + "/configuration/"
+                add(key, lambda b=brand, s=slug, u=url: hima_table(b, s, fetch(u)))
+        exhausted = time.monotonic() >= deadline and pzd.get("hima") not in blocked
+        return docs, pend, pzd, ann, exhausted
+
+    def run_aito():
+        # AITO operates its own catalogue independently of the HIMA brand menu.
+        docs, pend, pzd, ann, collect, defer_item, add = make_context()
+        deadline = step_deadline(25)
+        root = collect("aito:menu", lambda: fetch(AITO + "m8/configuration/"))
+        if root:
+            slugs = prioritize_items(collect("aito:models", lambda: aito_menu(root)) or [],
+                                     lambda s: "aito:wenjie:" + s)
+            for slug in slugs:
+                key = "aito:wenjie:" + slug
+                if defer_item("aito", key, deadline):
+                    continue
+                add(key, lambda s=slug: hima_table("wenjie", s, root if s == "m8" else
+                                                   fetch(AITO + s + "/configuration/"), aito=True))
+        return docs, pend, pzd, ann, False
+
+    def run_kia():
+        docs, pend, pzd, ann, collect, defer_item, add = make_context()
+        if versions is None:
+            return docs, pend, pzd, ann, False
+        deadline = step_deadline(25)
+        catalogue = collect("kia:specs", lambda: fetch(KIA_SPECS))
+        if not catalogue:
+            return docs, pend, pzd, ann, False
+        menu = collect("kia:menu", lambda: vehicle_menu(fetch(KIA + "/vehicles/"), "/vehicles/"))
+        for slug in prioritize_items(menu or [], lambda s: "kia:" + s):
+            key = "kia:" + slug
+            if defer_item("kia", key, deadline):
+                continue
+            def read_kia(s=slug):
+                page = fetch(KIA + "/vehicles/" + s + "/")
+                return kia_table(s, page, versions(kia_ids(page, s)), catalogue)
+            add(key, read_kia)
+        return docs, pend, pzd, ann, False
+
+    def run_chery():
+        docs, pend, pzd, ann, collect, defer_item, add = make_context()
+        deadline = step_deadline(25)
+        menu = collect("chery:menu", lambda: vehicle_menu(fetch(CHERY + "arrizo8/carconfig/"), "/m/vehicles/"))
+        for slug in prioritize_items(menu or [], lambda s: "chery:" + s):
+            key = "chery:" + slug
+            if defer_item("chery", key, deadline):
+                continue
+            if slug.startswith(("arrizo", "tiggo")):
+                add(key, lambda s=slug: chery_table(s, fetch(CHERY + s + "/carconfig/")))
+        return docs, pend, pzd, ann, False
+
+    def run_mazda():
+        docs, pend, pzd, ann, collect, defer_item, add = make_context()
+        sheet = collect("mazda:compare", lambda: mazda_sheet(fetch))
+        if sheet:
+            models = collect("mazda:models", lambda: mazda_models(sheet))
+            for title, binding in (models or {}).items():
+                slug = title.split()[1].lower()
+                add("mazda:" + slug, lambda t=title, b=binding: mazda_table(t, b, sheet))
+        return docs, pend, pzd, ann, False
+
+    def run_changan():
+        docs, pend, pzd, ann, collect, defer_item, add = make_context()
+        deadline = step_deadline(25)
+        items = prioritize_items(CHANGAN_MODELS.items(), lambda pair: "changan:" + pair[0])
+        for slug, (_, _, suffix) in items:
+            key = "changan:" + slug
+            if defer_item("changan", key, deadline):
+                continue
+            add(key, lambda s=slug, sf=suffix: changan_table(s, fetch(CHANGAN + s + "/" + sf)))
+        return docs, pend, pzd, ann, False
+
+    def run_im():
+        docs, pend, pzd, ann, collect, defer_item, add = make_context()
         deadline = step_deadline(20)
-        if make == "kia":
-            if versions is None:
+        for slug in prioritize_items(IM_MODELS, lambda s: "im:" + s):
+            key = "im:" + slug
+            if defer_item("im", key, deadline):
                 continue
-            catalogue = collect("kia:specs", lambda: fetch(KIA_SPECS))
-            if not catalogue:
+            add(key, lambda s=slug: im_table(s, fetch(IM_API.format(s))))
+        return docs, pend, pzd, ann, False
+
+    def run_galaxy():
+        docs, pend, pzd, ann, collect, defer_item, add = make_context()
+        deadline = step_deadline(35)
+        gal_slugs = collect("galaxy:menu", lambda: galaxy_menu(fetch(GALAXY_HOME)))
+        for slug in prioritize_items(gal_slugs or [], lambda s: "galaxy:" + s):
+            key = "galaxy:" + slug
+            if defer_item("galaxy", key, deadline):
                 continue
-            menu = collect("kia:menu", lambda: vehicle_menu(fetch(KIA + "/vehicles/"), "/vehicles/"))
-        else:
-            menu = collect("chery:menu", lambda: vehicle_menu(fetch(CHERY + "arrizo8/carconfig/"), "/m/vehicles/"))
-        for slug in menu or []:
-            key = make + ":" + slug
-            if defer_item(make, key, deadline):
+            add(key, lambda s=slug: galaxy_table(s, fetch(GALAXY + s)))
+        return docs, pend, pzd, ann, False
+
+    def run_hongqi():
+        docs, pend, pzd, ann, collect, defer_item, add = make_context()
+        deadline = step_deadline(35)
+        hq_codes = collect("hongqi:menu", lambda: hongqi_menu(fetch(HONGQI_MENU)))
+        if hq_codes is not None:
+            ann["hongqi:menu"] = {"hongqi:" + HONGQI_SLUGS[code][0] for code in hq_codes}
+        for code in prioritize_items(hq_codes or [], lambda c: "hongqi:" + HONGQI_SLUGS[c][0]):
+            slug, _series = HONGQI_SLUGS[code]
+            key = "hongqi:" + slug
+            if defer_item("hongqi", key, deadline):
                 continue
-            if make == "kia":
-                def read_kia():
-                    page = fetch(KIA + "/vehicles/" + slug + "/")
-                    return kia_table(slug, page, versions(kia_ids(page, slug)), catalogue)
-                add(key, read_kia)
-            elif slug.startswith(("arrizo", "tiggo")):
-                add(key, lambda: chery_table(slug, fetch(CHERY + slug + "/carconfig/")))
+            add(key, lambda c=code: hongqi_table(c, fetch(HONGQI_DETAIL.format(quote(c, safe="")))))
+        return docs, pend, pzd, ann, False
 
-    sheet = collect("mazda:compare", lambda: mazda_sheet(fetch))
-    if sheet:
-        models = collect("mazda:models", lambda: mazda_models(sheet))
-        for title, binding in (models or {}).items():
-            slug = title.split()[1].lower()
-            add("mazda:" + slug, lambda: mazda_table(title, binding, sheet))
+    def run_jetour():
+        docs, pend, pzd, ann, collect, defer_item, add = make_context()
+        deadline = step_deadline(35)
+        jt_slugs = collect("jetour:menu", lambda: jetour_menu(fetch(JETOUR_HOME)))
+        if jt_slugs is not None:
+            ann["jetour:menu"] = {"jetour:" + slug for slug in jt_slugs}
+        for slug in prioritize_items(jt_slugs or [], lambda s: "jetour:" + s):
+            key = "jetour:" + slug
+            if defer_item("jetour", key, deadline):
+                continue
+            add(key, lambda s=slug: jetour_table(s, fetch(JETOUR_API.format(s))))
+        return docs, pend, pzd, ann, False
 
-    deadline = step_deadline(20)
-    for slug, (_, _, suffix) in CHANGAN_MODELS.items():
-        key = "changan:" + slug
-        if defer_item("changan", key, deadline):
-            continue
-        add(key, lambda: changan_table(slug, fetch(CHANGAN + slug + "/" + suffix)))
-
-    deadline = step_deadline(15)
-    for slug in IM_MODELS:
-        key = "im:" + slug
-        if defer_item("im", key, deadline):
-            continue
-        add(key, lambda: im_table(slug, fetch(IM_API.format(slug))))
-
-    deadline = step_deadline(25)
-    gal_slugs = collect("galaxy:menu", lambda: galaxy_menu(fetch(GALAXY_HOME)))
-    for slug in gal_slugs or []:
-        key = "galaxy:" + slug
-        if defer_item("galaxy", key, deadline):
-            continue
-        add(key, lambda: galaxy_table(slug, fetch(GALAXY + slug)))
-
-    deadline = step_deadline(20)
-    hq_codes = collect("hongqi:menu", lambda: hongqi_menu(fetch(HONGQI_MENU)))
-    if hq_codes is not None:
-        announced["hongqi:menu"] = {"hongqi:" + HONGQI_SLUGS[code][0] for code in hq_codes}
-    for code in hq_codes or []:
-        slug, _series = HONGQI_SLUGS[code]
-        key = "hongqi:" + slug
-        if defer_item("hongqi", key, deadline):
-            continue
-        add(key, lambda: hongqi_table(code, fetch(HONGQI_DETAIL.format(quote(code, safe="")))))
-
-    deadline = step_deadline(20)
-    jt_slugs = collect("jetour:menu", lambda: jetour_menu(fetch(JETOUR_HOME)))
-    if jt_slugs is not None:
-        announced["jetour:menu"] = {"jetour:" + slug for slug in jt_slugs}
-    for slug in jt_slugs or []:
-        key = "jetour:" + slug
-        if defer_item("jetour", key, deadline):
-            continue
-        add(key, lambda: jetour_table(slug, fetch(JETOUR_API.format(slug))))
-
-    deadline = step_deadline(18)
-    ex_models = collect("exeed:menu", lambda: exeed_menu(fetch(EXEED + "/")))
-    if ex_models is not None:
-        announced["exeed:menu"] = {"exeed:" + slug for slug, _rel_path, _expected_name in ex_models}
-    for slug, rel_path, expected_name in ex_models or []:
-        key = "exeed:" + slug
-        if defer_item("exeed", key, deadline):
-            continue
-        add(key, lambda: exeed_table(slug, rel_path, expected_name, fetch(EXEED + rel_path + "/config/")))
-
-    deadline = step_deadline(25)
-    for slug, (page_name, _series) in ARCFOX_PAGES.items():
-        key = "arcfox:" + slug
-        if defer_item("arcfox", key, deadline):
-            continue
-        def read_arcfox(s=slug, pn=page_name):
-            page_raw = fetch(ARCFOX + pn)
-            vids = ",".join(str(vid) for vid, _, _ in arcfox_page_trims(page_raw))
-            api_raw = fetch(ARCFOX_API.format(vids))
-            return arcfox_table(s, page_raw, api_raw)
-        add(key, read_arcfox)
-
-    if byd_render:
+    def run_exeed():
+        docs, pend, pzd, ann, collect, defer_item, add = make_context()
         deadline = step_deadline(25)
-        b_menu = collect("byd:menu", lambda: byd_menu(fetch(BYD_MENU)))
-        for gid, gname, _net in b_menu or []:
-            key = "byd:" + gid
-            if defer_item("byd", key, deadline):
+        ex_models = collect("exeed:menu", lambda: exeed_menu(fetch(EXEED + "/")))
+        if ex_models is not None:
+            ann["exeed:menu"] = {"exeed:" + slug for slug, _rel_path, _expected_name in ex_models}
+        for slug, rel_path, expected_name in prioritize_items(ex_models or [], lambda item: "exeed:" + item[0]):
+            key = "exeed:" + slug
+            if defer_item("exeed", key, deadline):
                 continue
-            body = collect(key, lambda: byd_render(gid))
-            if body:
-                add(key, lambda: byd_table(gid, gname, body))
+            add(key, lambda s=slug, rp=rel_path, en=expected_name: exeed_table(s, rp, en, fetch(EXEED + rp + "/config/")))
+        return docs, pend, pzd, ann, False
 
-    if zeekr_render:
-        deadline = step_deadline(25)
-        z_items = collect("zeekr:menu", lambda: zeekr_render(deadline))
-        if time.monotonic() >= deadline and pending.get("zeekr:menu") not in blocked:
-            pending["zeekr:menu"] = "budget"
-        for code, mid, alias, year_name, raw_bytes in z_items or []:
-            key = "zeekr:" + code
-            add(key, lambda: zeekr_table(code, mid, alias, year_name, raw_bytes))
+    def run_arcfox():
+        docs, pend, pzd, ann, collect, defer_item, add = make_context()
+        deadline = step_deadline(95)
+        items = prioritize_items(ARCFOX_PAGES.items(), lambda pair: "arcfox:" + pair[0])
+        retry_items = []
+        for slug, (page_name, _series) in items:
+            key = "arcfox:" + slug
+            if defer_item("arcfox", key, deadline):
+                continue
+            def read_arcfox(s=slug, pn=page_name):
+                page_raw = fetch(ARCFOX + pn)
+                vids = ",".join(str(vid) for vid, _, _ in arcfox_page_trims(page_raw))
+                api_raw = fetch(ARCFOX_API.format(vids))
+                return arcfox_table(s, page_raw, api_raw)
+            add(key, read_arcfox)
+            if pend.get(key) in {"ConnectTimeout", "ReadTimeout", "ConnectionError"}:
+                retry_items.append((slug, page_name))
+        for slug, page_name in retry_items:
+            if "arcfox" in pzd:
+                break
+            key = "arcfox:" + slug
+            if defer_item("arcfox", key, deadline):
+                continue
+            pend.pop(key, None)
+            def read_arcfox_retry(s=slug, pn=page_name):
+                page_raw = fetch(ARCFOX + pn)
+                vids = ",".join(str(vid) for vid, _, _ in arcfox_page_trims(page_raw))
+                api_raw = fetch(ARCFOX_API.format(vids))
+                return arcfox_table(s, page_raw, api_raw)
+            add(key, read_arcfox_retry)
+        return docs, pend, pzd, ann, False
+
+    def run_browser_families():
+        docs, pend, pzd, ann, collect, defer_item, add = make_context()
+        if render:
+            codes = ["L06", "SL03", "L07"]
+            for code in codes:
+                key = "deep:" + code
+                body = collect(key, lambda c=code: render(c))
+                if body:
+                    add(key, lambda c=code, b=body: deepal_table(c, b))
+                    for new in deepal_menu(body):
+                        if new not in codes and len(codes) < 10:
+                            codes.append(new)
+            if pzd.get("deep") == "http_429":
+                pend.setdefault("deep:menu", "http_429")
+            elif pzd.get("deep") not in blocked and (
+                time.monotonic() >= overall_deadline
+                or any(pend.get("deep:" + c) == "budget" for c in codes)
+            ):
+                pend.setdefault("deep:menu", "budget")
+
+        if byd_render:
+            deadline = step_deadline(25)
+            b_menu = collect("byd:menu", lambda: byd_menu(fetch(BYD_MENU)))
+            for gid, gname, _net in prioritize_items(b_menu or [], lambda item: "byd:" + item[0]):
+                key = "byd:" + gid
+                if defer_item("byd", key, deadline):
+                    continue
+                body = collect(key, lambda g=gid: byd_render(g))
+                if body:
+                    add(key, lambda g=gid, gn=gname, b=body: byd_table(g, gn, b))
+
+        if zeekr_render:
+            deadline = step_deadline(25)
+            z_items = collect("zeekr:menu", lambda: zeekr_render(deadline))
+            if time.monotonic() >= deadline and pend.get("zeekr:menu") not in blocked:
+                pend["zeekr:menu"] = "budget"
+            for code, mid, alias, year_name, raw_bytes in z_items or []:
+                key = "zeekr:" + code
+                add(key, lambda c=code, m=mid, a=alias, y=year_name, r=raw_bytes: zeekr_table(c, m, a, y, r))
+        return docs, pend, pzd, ann, False
+
+    def run_isolated(fn):
+        if fetch is not download:
+            return fn()
+        with requests.Session() as session:
+            token = _ACTIVE_SESSION.set(session)
+            try:
+                return fn()
+            finally:
+                _ACTIVE_SESSION.reset(token)
+
+    http_tasks = [
+        ("mg", run_mg), ("xp", run_xp), ("hima", run_hima), ("aito", run_aito),
+        ("kia", run_kia), ("chery", run_chery), ("mazda", run_mazda),
+        ("changan", run_changan), ("im", run_im), ("galaxy", run_galaxy),
+        ("hongqi", run_hongqi), ("jetour", run_jetour), ("exeed", run_exeed),
+        ("arcfox", run_arcfox),
+    ]
+    # Starvation-free scheduling: families with no cached docs (when a prior
+    # snapshot exists) or previously deferred by transient outages/budget run
+    # first so tail adapters like arcfox/exeed are never permanently starved.
+    if prev_docs or prev_retry_families:
+        http_tasks.sort(key=lambda item: (
+            0 if ((prev_docs and prev_family_docs.get(item[0], 0) == 0)
+                  or item[0] in prev_retry_families) else 1
+        ))
+
+    workers = (6 if (fetch is download and total_budget > 0) else 1) if max_workers is None else max(1, int(max_workers))
+    hima_exhausted = False
+    results = []
+    if workers > 1 and time.monotonic() < overall_deadline:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [(name, pool.submit(run_isolated, fn)) for name, fn in http_tasks]
+            browser_result = run_isolated(run_browser_families)
+            for _name, fut in futures:
+                results.append(fut.result())
+            results.append(browser_result)
+    else:
+        for _name, fn in http_tasks:
+            results.append(run_isolated(fn))
+        results.append(run_isolated(run_browser_families))
+
+    for fam_docs, fam_pend, fam_paused, fam_ann, fam_hima_ex in results:
+        documents.extend(fam_docs)
+        for k, v in fam_pend.items():
+            pending.setdefault(k, v)
+        paused.update(fam_paused)
+        announced.update(fam_ann)
+        if fam_hima_ex:
+            hima_exhausted = True
 
     # When discovery times out there is no per-model request to record a
     # failure. Keep only the affected catalogue's prior entries. A successful
@@ -2171,8 +2333,6 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
         "galaxy": ("galaxy:menu",), "byd": ("byd:menu",), "zeekr": ("zeekr:menu",),
         "hongqi": ("hongqi:menu",), "jetour": ("jetour:menu",), "exeed": ("exeed:menu",),
     }
-    outages = {"ReadTimeout", "ConnectTimeout", "ConnectionError", "TimeoutError",
-               "Timeout", "budget", "http_429", "http_500", "http_502", "http_503", "http_504"}
     current = {doc["id"] for doc in documents}
     cached = [doc for doc in previous.get("documents", []) if isinstance(doc, dict)
               and isinstance(doc.get("id"), str)]
@@ -2184,6 +2344,8 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
                 or not 0 <= now - checked < 7 * DAY):
             continue
         family = key.split(":")[0]
+        if paused.get(family) in blocked:
+            continue
         upstream = ((key.rsplit(":", 1)[0] + ":menu",) if family == "hima" else dependencies.get(family, ()))
         if any(dep in announced and key not in announced[dep] for dep in upstream):
             continue

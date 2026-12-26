@@ -1006,3 +1006,108 @@ def test_refresh_enforces_overall_budget_and_preserves_cached_docs():
     res_zk2 = tables.refresh(prev_zk, fetch=lambda u: b"{}", zeekr_render=zeekr_partial_at_deadline, total_budget=0.05)
     assert res_zk2["pending"]["zeekr:menu"] == "budget"
     assert [d["id"] for d in res_zk2["documents"] if d["id"].startswith("zeekr:")] == ["zeekr:007"]
+
+
+def test_refresh_prioritizes_starved_uncached_families_and_supports_concurrent_hosts():
+    import time
+    now = int(time.time())
+    order = []
+
+    def tracking_fetch(url):
+        order.append(url)
+        return b"{}"
+
+    prev = {
+        "version": 1,
+        "checked": now - 60,
+        "documents": [
+            {"id": "mg:mg7", "checked": now - 60, "series": "MG7", "trims": []},
+            {"id": "xp:p7n", "checked": now - 60, "series": "小鹏P7", "trims": []},
+            {"id": "hima:zhijie:s7", "checked": now - 60, "series": "智界S7", "trims": []},
+            {"id": "aito:wenjie:m8", "checked": now - 60, "series": "问界M8", "trims": []},
+            {"id": "chery:arrizo8", "checked": now - 60, "series": "艾瑞泽8", "trims": []},
+            {"id": "mazda:ez-6", "checked": now - 60, "series": "马自达EZ-6", "trims": []},
+            {"id": "changan:cs85", "checked": now - 60, "series": "长安CS85", "trims": []},
+            {"id": "im:l7", "checked": now - 60, "series": "智己L7", "trims": []},
+            {"id": "galaxy:A7", "checked": now - 60, "series": "银河A7", "trims": []},
+            {"id": "hongqi:hs5", "checked": now - 60, "series": "红旗HS5", "trims": []},
+            {"id": "jetour:X70PLUS2024", "checked": now - 60, "series": "捷途X70 PLUS", "trims": []},
+        ],
+        "pending": {
+            "arcfox:s3": "budget",
+            "exeed:menu": "budget",
+        },
+    }
+    tables.refresh(prev, fetch=tracking_fetch, total_budget=30, max_workers=1)
+    arcfox_idx = next(i for i, u in enumerate(order) if "arcfox.com.cn" in u)
+    exeed_idx = next(i for i, u in enumerate(order) if "exeedcars.com" in u)
+    mg_idx = next(i for i, u in enumerate(order) if "saicmg.com" in u)
+    assert arcfox_idx < mg_idx and exeed_idx < mg_idx, "uncached/budget-starved families must run before freshly cached families"
+    assert "deployment-ARCFOXS3.html" in order[arcfox_idx], "budget-pending arcfox:s3 must be attempted first within arcfox"
+
+    # Concurrent execution across distinct hosts must overlap wall time without racing.
+    started = []
+    def slow_fetch(url):
+        started.append(url)
+        time.sleep(0.05)
+        return b"{}"
+    t0 = time.monotonic()
+    res_par = tables.refresh({}, fetch=slow_fetch, total_budget=10, max_workers=6)
+    elapsed = time.monotonic() - t0
+    assert "arcfox:s3" in res_par["pending"]
+    assert elapsed < 2.0, f"concurrent per-host refresh should overlap independent hosts (took {elapsed:.2f}s)"
+
+
+def test_refresh_refusal_after_timeout_stops_retry_and_drops_cached_family_docs(monkeypatch):
+    import requests
+    import time
+
+    now = int(time.time())
+    calls = []
+
+    def flaky_then_403(url):
+        calls.append(url)
+        if "deployment-ARCFOXS3.html" in url:
+            raise requests.exceptions.ConnectTimeout("timeout")
+        if "arcfox.com.cn" in url:
+            raise ValueError("http_403")
+        return b"{}"
+
+    prev = {
+        "version": 1,
+        "checked": now - 60,
+        "documents": [
+            {"id": "arcfox:s3", "checked": now - 60, "series": "极狐贝塔S3", "trims": []},
+            {"id": "arcfox:news5", "checked": now - 60, "series": "极狐 阿尔法S5", "trims": []},
+        ],
+        "pending": {"arcfox:s3": "budget"},
+    }
+    res = tables.refresh(prev, fetch=flaky_then_403, total_budget=30, max_workers=1)
+    s3_calls = [u for u in calls if "deployment-ARCFOXS3.html" in u]
+    assert len(s3_calls) == 1, "arcfox retry pass must stop once family hits http_403"
+    assert not any(d["id"].startswith("arcfox:") for d in res["documents"]), \
+        "http_403 refusal on family must drop all cached docs for that family even if an earlier trim timed out"
+
+    created_sessions = []
+
+    class DummySession:
+        def __init__(self):
+            self.closed = False
+            self.urls = []
+            created_sessions.append(self)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self.closed = True
+            return False
+
+        def get(self, url, **_kwargs):
+            self.urls.append(url)
+            raise ValueError("http_404")
+
+    monkeypatch.setattr(tables.requests, "Session", DummySession)
+    tables.refresh({}, total_budget=10, max_workers=1)
+    assert len(created_sessions) >= 14
+    assert all(s.closed for s in created_sessions), "every per-family requests.Session must be closed on exit"
