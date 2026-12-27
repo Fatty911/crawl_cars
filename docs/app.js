@@ -3032,7 +3032,7 @@ const CarsCore = (() => {
       var price=priceSegment(row["官方指导价"]), year=modelYear(row);
       if (!price || !row[SKU_SOURCE_LINKS]?.length) { continue; }
       for (var item of row[SKU_INPUTS] || []) {
-        if (modelYear(item)!==year || priceSegment(item["官方指导价"])!==price ||
+        if (modelYear(item)!==year || priceSegment(normalizePriceText(item["官方指导价"]))!==price ||
             cleanText(item["车系"])!==cleanText(row["车系"])) { continue; }
         var anchors=skuSourceLinks(item).filter(link=>row[SKU_SOURCE_LINKS].some(
           owner=>owner.source===link.source && owner.id===link.id));
@@ -3066,7 +3066,7 @@ const CarsCore = (() => {
             var series=literal(item["车系"]);
             if (title.startsWith(series)) { title=title.slice(series.length).trim(); }
             return title.replace(/^(?:20)?\d{2}款\s*/,"")===literal(ref.name) &&
-              modelYear(item)===ref.year && priceSegment(item["官方指导价"])===priceSegment(ref.price) &&
+              modelYear(item)===ref.year && priceSegment(normalizePriceText(item["官方指导价"]))===priceSegment(ref.price) &&
               skuSourceLinks(item).some(l=>row[SKU_SOURCE_LINKS].some(a=>a.source===l.source && a.id===l.id));
           });
         });

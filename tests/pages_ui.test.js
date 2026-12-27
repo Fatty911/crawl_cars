@@ -8989,6 +8989,8 @@ test("field supplements match exact primary identities, retain conflicts and lea
     assert.equal(init([{...ref,...patch}])[radius],undefined);
   }
   assert.equal(init([ref,ref])[radius],undefined);
+  assert.equal(init([ref],[{...base,官方指导价:"10.58万|10.580万"}])[radius],5.17);
+  assert.equal(init([ref],[{...base,官方指导价:"10.58万|10.59万"}])[radius],undefined);
   const bodyOnly={...ref,dimensions:{"长(mm)":"4430","宽(mm)":"1880","高(mm)":"1510"}};
   assert.equal(init([bodyOnly],[base,peer])[radius],5.17);
   assert.equal(init([{...ref,dimensions:{"长(mm)":"4430"}}],[base,peer])[radius],undefined);

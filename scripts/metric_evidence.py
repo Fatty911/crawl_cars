@@ -44,10 +44,18 @@ def edition(series, year, name, price):
         if not year.endswith(prefix[1]):
             return None
         label = label[prefix.end():]
-    price = clean(price).removesuffix("万元").removesuffix("万")
-    if not label or "|" in label or not re.fullmatch(r"[1-9]\d{0,3}(?:\.\d{1,5})?", price):
+    # The entity response repeats the MSRP in the header and in properties,
+    # sometimes with a different number of decimal places.
+    amounts = set()
+    for part in clean(price).split("|"):
+        amount = re.sub(r"^(?:汽车之家|懂车帝|易车):", "", part)
+        match = re.fullmatch(r"([1-9]\d{0,3}(?:\.\d{1,5})?)(?:万元?)?", amount)
+        if not match:
+            return None
+        amounts.add(Decimal(match[1]))
+    if not label or "|" in label or len(amounts) != 1:
         return None
-    return series, year, label, format(Decimal(price).normalize(), "f")
+    return series, year, label, format(amounts.pop().normalize(), "f")
 
 
 def missing(row):
@@ -174,6 +182,7 @@ def active_supplement(rows, batches, *, fetch=fetch_public, deadline=None):
                 directory = catalogue_index(pc.catalog(fetch))
         except (OSError, ValueError, requests.RequestException):
             counts["directoryErrors"] += 1
+        archived = []
         for name in sorted(requested):
             if deadline is not None and time.monotonic() >= deadline:
                 counts["budgetExhausted"] = 1
@@ -183,9 +192,17 @@ def active_supplement(rows, batches, *, fetch=fetch_public, deadline=None):
                 continue
             counts["pcAttempts"] += 1
             try:
-                parsed = pc.fetch_series(fetch, directory[name])
+                series_id = directory[name]
+                body = fetch(f"{pc.ROOT}sg{series_id}/config.html")
+                parsed = pc.parse_series(body, series_id)
                 counts["pcValidTables"] += 1
-                evidence.extend(restrict(parsed, {k: v for k, v in gaps.items() if k[0] == name}))
+                wanted = {k: v for k, v in gaps.items() if k[0] == name}
+                evidence.extend(restrict(parsed, wanted))
+                absent_years = {k[1] for k in wanted} - {r["year"] for r in parsed}
+                if absent_years:
+                    for year, ref in pc.year_pages(body, series_id).items():
+                        if year in absent_years:
+                            archived.append((year, series_id, ref, name))
             except PermissionError:
                 counts["pcLimited"] += 1
                 break
@@ -193,6 +210,24 @@ def active_supplement(rows, batches, *, fetch=fetch_public, deadline=None):
                 counts["pcErrors"] += 1
                 if counts["pcErrors"] >= 3:
                     break
+        # Current tables first. Spend only the remaining request/time budget
+        # on historical editions of those same selected trims.
+        for year, series_id, ref, name in sorted(archived, reverse=True):
+            if counts["pcLimited"] or counts["pcErrors"] >= 3:
+                break
+            if counts["pcAttempts"] >= 30 or (deadline is not None and time.monotonic() >= deadline):
+                counts["budgetExhausted"] = 1
+                break
+            counts["pcAttempts"] += 1
+            try:
+                past = pc.fetch_year(fetch, series_id, ref, year)
+                counts["pcValidTables"] += 1
+                counts["pcYearTables"] += 1
+                evidence.extend(restrict(past, {k: v for k, v in gaps.items() if k[:2] == (name, year)}))
+            except PermissionError:
+                counts["pcLimited"] += 1
+            except (OSError, ValueError, requests.RequestException):
+                counts["pcErrors"] += 1
     counts["pcTrims"] = sum(x["source"] == "太平洋汽车" for x in evidence)
     return {"schema": 1, "records": [dict(x, observedOn=now) for x in evidence],
             "collection": dict(counts)}

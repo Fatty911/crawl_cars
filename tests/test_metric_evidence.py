@@ -33,14 +33,17 @@ def test_missing_zero_grades_and_calendar_ambiguity():
     assert not collect.plan([car(), car(车型名称="500 Max")])[2]
     assert not m.edition("示例5", "2027", "26款 500 Pro", "10.58万")
     assert not m.edition("示例5", "2027", "500 Pro", "10.58万起")
+    assert m.edition("示例5", "2027", "500 Pro", "38.1万|38.10万")[-1] == "38.1"
+    assert not m.edition("示例5", "2027", "500 Pro", "38.1万|38.11万")
+    assert not m.edition("示例5", "2027", "500 Pro", "38.1万|待查")
 
 
 def test_aws_counters_separate_empty_html_from_valid_pcauto_and_rate_limits():
     raw = {"comparison_audit": [{"status": "empty", "fields": 0, "radii": 0},
                                 {"status": "no_metrics", "table": True, "fields": 0, "radii": 0, "axes": 4}]}
     with patch("scripts.pcauto_specs.catalog", return_value={"示例5": "321"}), \
-            patch("scripts.pcauto_specs.fetch_series", return_value=[record(), record(name="500 Max")]) as get:
-        feed = m.active_supplement([car()], [raw])
+            patch("scripts.pcauto_specs.parse_series", return_value=[record(), record(name="500 Max")]) as get:
+        feed = m.active_supplement([car()], [raw], fetch=lambda url: b"test")
         assert get.call_count == 1
     assert [r["name"] for r in feed["records"]] == ["500 Pro"]
     stats = feed["collection"]
@@ -49,6 +52,16 @@ def test_aws_counters_separate_empty_html_from_valid_pcauto_and_rate_limits():
     with patch("scripts.pcauto_specs.catalog", side_effect=PermissionError):
         assert m.active_supplement([car()], [raw])["collection"]["directoryErrors"] == 1
     assert not m.active_supplement([car()], [raw], deadline=0)["records"]
+
+
+def test_equivalent_prices_enable_only_the_requested_historical_year():
+    with patch("scripts.pcauto_specs.catalog", return_value={"示例5":"321"}), \
+            patch("scripts.pcauto_specs.parse_series", return_value=[record(year="2026")]), \
+            patch("scripts.pcauto_specs.year_pages", return_value={"2027":"1234","2024":"4567"}), \
+            patch("scripts.pcauto_specs.fetch_year", return_value=[record(),record(name="600 Max")]) as past:
+        batch = m.active_supplement([car(官方指导价="10.58万|10.580万")], [], fetch=lambda url: b"test")
+    assert past.call_count == 1 and past.call_args.args[1:] == ("321","1234","2027")
+    assert batch["collection"]["pcYearTables"] == 1 and len(batch["records"]) == 1
 
 
 def test_entity_only_trusts_exact_requested_cars_and_named_fields():
