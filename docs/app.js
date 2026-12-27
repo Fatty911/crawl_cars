@@ -12747,39 +12747,11 @@ const CarsCore = (() => {
     return typeof window.matchMedia === "function" && window.matchMedia("(max-width: 720px)").matches;
   }
 
-  var CORE_CONDITION_ORDER = [
-    "remote_start",
-    "exclude_hima",
-    "bluetooth_key",
-    "auto_headlight",
-    "tire_pressure_display",
-    "bev_heat_pump",
-    "rain_sensor_wiper"
-  ];
-  var CORE_CONDITION_IDS = new Set(CORE_CONDITION_ORDER);
-
-  function isCoreConditionId(id) {
-    return CORE_CONDITION_IDS.has(String(id || ""));
-  }
+  var centerLayout = CarsCore.filterLayout("exclude_hima");
 
   function getCommonFilterTaxonomy(conditions) {
     var list = Array.isArray(conditions) ? conditions : (state.config.conditions || []);
-    if (els.coreConditionList) {
-      list = list.filter(function (item) { return !isCoreConditionId(item.id); });
-    }
-    return getFilterTaxonomy().map(function (category) {
-      var sections = (category.sections || []).map(function (section) {
-        var filteredIds = (section.conditionIds || []).filter(function (id) {
-          return list.some(function (condition) { return condition.id === id; });
-        });
-        return Object.assign({}, section, { conditionIds: filteredIds });
-      }).filter(function (section) {
-        return section.conditionIds.length > 0;
-      });
-      return Object.assign({}, category, { sections: sections });
-    }).filter(function (category) {
-      return category.sections.length > 0;
-    });
+    return centerLayout.commonGroups(getFilterTaxonomy(), list.map(function (item) { return item.id; }));
   }
 
   function selectedCountForCategory(category) {
@@ -12920,46 +12892,29 @@ const CarsCore = (() => {
     }
     els.centerConditionList.textContent = "";
     var allConditions = state.config.conditions || [];
+    var byId = new Map(allConditions.map(function (item) { return [item.id, item]; }));
     var conditions = allConditions;
     if (els.coreConditionList) {
       els.coreConditionList.textContent = "";
-      CORE_CONDITION_ORDER.forEach(function (coreId) {
-        var coreCond = allConditions.find(function (item) { return item.id === coreId; });
+      centerLayout.order.forEach(function (id) {
+        var coreCond = byId.get(id);
         if (coreCond) { els.coreConditionList.appendChild(buildCenterConditionItem(coreCond)); }
       });
-      conditions = allConditions.filter(function (item) { return !isCoreConditionId(item.id); });
+      conditions = allConditions.filter(function (item) { return !centerLayout.isCore(item.id); });
     }
     var taxonomy = getCommonFilterTaxonomy(conditions);
-    if (mobileFilterLayoutMatches() && taxonomy.length) {
+    if (!taxonomy.length) {
+      conditions.forEach(function (condition) { els.centerConditionList.appendChild(buildCenterConditionItem(condition)); });
+      return;
+    }
+    // The local mobile pane keeps its delegated keyboard and badge events.
+    if (mobileFilterLayoutMatches()) {
       renderMobileFilterCenter(conditions, taxonomy);
       return;
     }
-    if (taxonomy.length) {
-      taxonomy.forEach(function (category) {
-        var sections = category.sections || [];
-        if (!sections.length) { return; }
-        var major = document.createElement("section");
-        major.className = "condition-major-group";
-        var heading = document.createElement("h3");
-        heading.textContent = category.label;
-        major.appendChild(heading);
-        sections.forEach(function (section) {
-          var minor = document.createElement("div");
-          minor.className = "condition-minor-group";
-          var subheading = document.createElement("h4");
-          subheading.textContent = section.label;
-          minor.appendChild(subheading);
-          (section.conditionIds || []).forEach(function (id) {
-            var condition = conditions.find(function (item) { return item.id === id; });
-            if (condition) { minor.appendChild(buildCenterConditionItem(condition)); }
-          });
-          major.appendChild(minor);
-        });
-        els.centerConditionList.appendChild(major);
-      });
-    } else {
-      conditions.forEach(function (condition) { els.centerConditionList.appendChild(buildCenterConditionItem(condition)); });
-    }
+    CarsCore.renderFilterGroups(document, els.centerConditionList, taxonomy, {
+      makeItem: function (id) { return buildCenterConditionItem(byId.get(id)); }
+    });
   }
 
   function buildCenterConditionItem(condition) {
@@ -14272,27 +14227,11 @@ const CarsCore = (() => {
     renderEverything();
   }
 
-  function preserveCoreFeatureState() {
-    var preserved = {};
-    Object.keys(state.featureFilters || {}).forEach(function (id) {
-      if (isCoreConditionId(id)) { preserved[id] = state.featureFilters[id]; }
-    });
-    return preserved;
-  }
-
-  function preserveCoreRangeState() {
-    var preserved = {};
-    Object.keys(state.rangeFilters || {}).forEach(function (id) {
-      if (isCoreConditionId(id)) { preserved[id] = state.rangeFilters[id]; }
-    });
-    return preserved;
-  }
-
   function clearCommonFilters() {
     state.columnFilters = {};
-    state.rangeFilters = preserveCoreRangeState();
+    state.rangeFilters = centerLayout.resetCommon(state.rangeFilters);
     state.savedRangeFilters = {};
-    state.featureFilters = preserveCoreFeatureState();
+    state.featureFilters = centerLayout.resetCommon(state.featureFilters);
     state.search = "";
     state.brand = "";
     state.series = "";
@@ -14307,20 +14246,10 @@ const CarsCore = (() => {
   }
 
   function restoreCommonDefaults() {
-    var coreFeatures = preserveCoreFeatureState();
-    var coreRanges = preserveCoreRangeState();
-    var defaultRanges = cloneDefaultRangeFilters();
-    var defaultFeatures = cloneDefaultFeatureFilters();
-    Object.keys(defaultRanges).forEach(function (id) {
-      if (isCoreConditionId(id)) { delete defaultRanges[id]; }
-    });
-    Object.keys(defaultFeatures).forEach(function (id) {
-      if (isCoreConditionId(id)) { delete defaultFeatures[id]; }
-    });
     state.columnFilters = {};
-    state.rangeFilters = Object.assign(defaultRanges, coreRanges);
+    state.rangeFilters = centerLayout.resetCommon(state.rangeFilters, cloneDefaultRangeFilters());
     state.savedRangeFilters = {};
-    state.featureFilters = Object.assign(defaultFeatures, coreFeatures);
+    state.featureFilters = centerLayout.resetCommon(state.featureFilters, cloneDefaultFeatureFilters());
     state.search = "";
     state.brand = "";
     state.series = "";
@@ -15338,6 +15267,7 @@ const CarsCore = (() => {
     window.addEventListener("focus", refreshListingMonth);
     window.addEventListener("pageshow", refreshListingMonth);
   }
+  CarsCore.mountCatalogue(document);
   bindEvents();
   if (typeof window.addEventListener === "function") { window.addEventListener("resize", syncTableHeaderOffsets); }
   if (typeof window.ResizeObserver === "function") {
