@@ -216,6 +216,10 @@ class PlatformMeshSyncTests(unittest.TestCase):
         self.assertFalse(mesh._has_complete_raw_asset_names({"dongchedi_aws.json"}))
         self.assertFalse(mesh._has_complete_raw_asset_names({"aws-raw-manifest.json"}))
         self.assertTrue(mesh._has_complete_raw_asset_names({"aws-raw-manifest.json", "dongchedi_aws.json"}))
+        evidence = {"aws-raw-manifest.json", "metric_observations_aws.json"}
+        self.assertFalse(mesh._has_complete_raw_asset_names(evidence))
+        self.assertFalse(mesh._has_complete_raw_asset_names(evidence | {"autoHome_aws.json"}))
+        self.assertTrue(mesh._has_complete_raw_asset_names(evidence | {"dongchedi_aws.json"}))
 
     def test_run_mesh_apply_keeps_in_sync_false_when_pages_dispatched_async(self) -> None:
         plan_path = self.root / "plan.json"

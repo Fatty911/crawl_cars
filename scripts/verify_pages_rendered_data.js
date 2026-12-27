@@ -95,6 +95,7 @@ function loadAppHooks() {
       normEnumValue: normEnumValue,
       mergeYicheSkuSlugs,
       skuDetails, modelYear, skuEnergy, rowIsOnSale, currentYearMonthKey,
+      fieldNotes: row=>row[AUDIT].notes, flagged, numericObservations, uniqueIndex: CarsCore.uniqueIndex,
       renderValue: formatTableCellDisplayText,
       evidenceFor: (row,key)=>row[EQUIPMENT_FACTS]?.get(key),
       sources: row=>row[SKU_SOURCE_LINKS] || skuSourceLinks(row),
@@ -139,9 +140,16 @@ hooks.state.equipmentSnapshot=readConfig("equipment-snapshot.json",require("../d
 hooks.state.trimFeeds=[readConfig("oem-trims.json",null),readConfig("oem-trims-live.json",null)];
 hooks.state.energyLabels=readConfig("energy-labels.json",null);
 hooks.state.trimObservations=readConfig("trim-observations.json",null);
+const feed=readConfig("data/metric-observations.json",null);
+if (feed !== null) {
+  assert.ok(Array.isArray(feed) && feed.length===1 && feed[0] && typeof feed[0]==="object" && !Array.isArray(feed[0]),
+    "补充参数证据必须为单对象数组");
+}
+hooks.state.metricFeed=feed?.[0] ?? null;
 hooks.initializeRows(rows);
 if (process.argv[4] === "--sku-links") {
   const report = require("./sku_link_gaps.js").measure(hooks, process.argv[5]);
+  require("./metric_coverage.js").publish(hooks, rows.length, site, process.argv[5]);
   fs.writeFileSync(path.join(site, "data/sku-link-gaps.json"), JSON.stringify(report));
   const { counts, selectedCounts, previous } = report;
   process.stdout.write(JSON.stringify({ counts, selectedCounts, previous }) + "\n");

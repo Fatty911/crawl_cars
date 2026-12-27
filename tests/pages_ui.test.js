@@ -8954,6 +8954,57 @@ test("IM generations require matching range, battery and drive, without equating
   }
 });
 
+test("field supplements match exact primary identities, retain conflicts and leave link counts intact", () => {
+  const {hooks:h}=catalogueApp();
+  const radius="最小转弯半径(m)", cost="6万公里保养总成本预估(元)";
+  const dimensions={"长(mm)":"4430","宽(mm)":"1880","高(mm)":"1510","轴距(mm)":"2735"};
+  const base={...row("汽车之家+懂车帝",2027,"示例5 2027款 500 Pro"),...dimensions,车系:"示例5",品牌:"示例汽车",
+    车款ID_汽车之家:"123",懂车帝车型ID:"456",官方指导价:"10.58万"};
+  const peer={...row("仅易车",2027,"27款 500Pro"),...dimensions,车系:"示例5",品牌:"示例汽车",
+    车款ID_易车:"789",易车车型链接:"https://car.yiche.com/demo/m789/peizhi/",官方指导价:"10.58万"};
+  const ref={source:"太平洋汽车",id:"101",seriesId:"321",series:"示例5",name:"500 Pro",year:"2027",
+    price:"10.58",url:"https://price.pcauto.com.cn/sg321/config.html",observedOn:"2025-05-06",
+    sha256:"d".repeat(64),dimensions,values:{[radius]:"5.17",[cost]:"5620"}};
+  function init(refs,cars=[base]) {
+    h.state.metricFeed={schema:1,records:refs};
+    h.initializeRows(cars);
+    return h.state.rows.find(r=>r.懂车帝车型ID==="456");
+  }
+  const hit=init([ref],[base,peer]);
+  assert.equal(hit[radius],5.17);
+  assert.equal(hit.交叉核验,"双源核验");
+  assert.equal(h.fieldNotes(hit).get(radius).supplementFilled,true);
+  const td=new FakeElement("td");
+  h.renderFactCell(td,"5.17",h.fieldNotes(hit).get(radius),hit,radius,65);
+  assert.equal(td.dataset.fieldSource,"太平洋汽车");
+  assert.match(td.title,/单源提供 · 太平洋汽车/);
+  const cond=h.state.config.conditions.find(c=>c.id==="turning_radius");
+  h.state.rangeFilters.turning_radius={min:"",max:"5.1"};
+  assert.equal(h.conditionMatches(hit,cond),false);
+  h.state.rangeFilters.turning_radius.max="5.17";
+  assert.equal(h.conditionMatches(hit,cond),true);
+  for (const patch of [{year:"2026"},{name:"500 Max"},{price:"10.88"},{sha256:""},
+    {url:"https://pcauto.com.cn/sg321/config.html"},{url:"https://price.pcauto.com.cn/sg322/config.html"},
+    {dimensions:{"高(mm)":"1590"}},{values:{[radius]:"5.17/5.48"}},{values:{[radius]:"0"}}]) {
+    assert.equal(init([{...ref,...patch}])[radius],undefined);
+  }
+  assert.equal(init([ref,ref])[radius],undefined);
+  const bodyOnly={...ref,dimensions:{"长(mm)":"4430","宽(mm)":"1880","高(mm)":"1510"}};
+  assert.equal(init([bodyOnly],[base,peer])[radius],5.17);
+  assert.equal(init([{...ref,dimensions:{"长(mm)":"4430"}}],[base,peer])[radius],undefined);
+  assert.equal(init([ref],[{...base,最小转弯半径:"5.9m"}])[radius],5.9);
+  assert.equal(Number(init([ref],[{...base,[cost]:0}])[cost]),0);
+  const dcd={...ref,source:"懂车帝",id:"456",url:"https://www.dongchedi.com/auto/params-carIds-456"};
+  assert.equal(init([{...dcd,id:"987",url:"https://www.dongchedi.com/auto/params-carIds-987"}])[radius],undefined);
+  const conflict=init([dcd,{...ref,values:{[radius]:"5.7"}}]);
+  assert.ok(h.flagged(h.fieldNotes(conflict).get(radius)));
+  assert.deepEqual(Array.from(conflict[radius]).sort(),[5.17,5.7]);
+  const verified=init([dcd,ref]);
+  const both=new FakeElement("td");
+  h.renderFactCell(both,"5.17",h.fieldNotes(verified).get(radius),verified,radius,65);
+  assert.equal(both.dataset.fieldSource,"多源一致");
+});
+
 test("comparison page measurements bind to exact DCD trims and participate in radius filtering", () => {
   const {hooks:h}=catalogueApp(), field="最小转弯半径(m)";
   const saved=JSON.parse(fs.readFileSync(path.join(__dirname,"../docs/trim-observations.json"),"utf8"));

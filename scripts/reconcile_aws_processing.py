@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from scripts.aws_crawl_pipeline import Actions, WORKFLOW, page_get, verified_archive
 from scripts.cars_data_core import pending_batches
-from scripts.aws_raw_bundle import MANIFEST, SOURCES, validate_identity
+from scripts.aws_raw_bundle import MANIFEST, SOURCES, has_source_files, validate_identity
 
 LIVE = "https://cars.jiucai.eu.org/data/manifest.json"
 RAW = re.compile(r"aws-raw-[0-9]{8}T[0-9]{6}Z")
@@ -46,7 +46,7 @@ def recover(actions, read=page_get):
     assets = item["assets"]
     names = {a["name"] for a in assets}
     if (item["immutable"] is not True or item["prerelease"] is not True
-            or len(names) != len(assets) or len(names) < 2 or MANIFEST not in names
+            or len(names) != len(assets) or MANIFEST not in names or not has_source_files(names)
             or not names <= {MANIFEST, *(entry[0] for entry in SOURCES.values())}
             or any(a["state"] != "uploaded" or a["size"] <= 0 for a in assets)):
         raise ValueError("incomplete raw release " + tag)

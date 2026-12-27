@@ -284,6 +284,56 @@ class PlanTests(unittest.TestCase):
             self.assertTrue(github.call_args.kwargs["check_only"])
             self.assertFalse((state_root / "fixture/cursor.json").exists())
 
+    def test_metric_sidecar_receipt_is_frozen_outside_vehicle_counts(self):
+        state_root = self.root / "metric-state"
+        collected = []
+        original_run = subprocess.run
+
+        def run(command, *args, **kwargs):
+            if command[:3] != [sys.executable, "-m", "scripts.refresh_aws_dongchedi"]:
+                return original_run(command, *args, **kwargs)
+            output = Path(command[command.index("--output") + 1])
+            output.mkdir(parents=True)
+            write_private(output / "dongchedi-source.json", [{"车系": "样本", "车型名称": "样本车款"}])
+            # More records than the source row limit, but still only one vehicle.
+            write_private(output / "metric-observations.json", {
+                "schema": 1, "records": [{"value": "5.4"}] * 31, "collection": {}})
+            collected.append(output)
+            return subprocess.CompletedProcess(command, 0)
+
+        def attempt():
+            pipeline.execute(self.path, apply=True, repo=self.repo, state_root=state_root)
+
+        with patch.object(pipeline, "PLAN", self.path), patch.object(pipeline, "assert_aws"), \
+             patch.object(pipeline.subprocess, "run", side_effect=run), \
+             patch.object(pipeline, "native_release_credentials", return_value={}), \
+             patch.object(raw, "publish_github", side_effect=pipeline.Pending("retry publish")) as publish:
+            with self.assertRaisesRegex(pipeline.Pending, "retry publish"):
+                attempt()
+            state = pipeline.private_json(state_root / "fixture/state.json")
+            self.assertEqual(set(state["sources"]), {"dongchedi"})
+            self.assertEqual(state["sources"]["dongchedi"]["rows"], 1)
+            output, = collected
+            path = output / "metric-observations.json"
+            self.assertEqual(state["metrics"], raw.inspect_asset(path, "metrics"))
+            bundle = output.parent / "bundle"
+            manifest = raw.verify(bundle, state["tag"])
+            self.assertEqual(manifest["assets"]["metrics"], {
+                "file": "metric_observations_aws.json", **state["metrics"]})
+            payload = path.read_bytes()
+            path.unlink()
+            with self.assertRaisesRegex(pipeline.PipelineError, "metric observations changed"):
+                attempt()
+            path.write_bytes(payload.replace(b"5.4", b"5.9"))
+            with self.assertRaisesRegex(pipeline.PipelineError, "metric observations changed"):
+                attempt()
+            path.write_bytes(payload)
+            with self.assertRaisesRegex(pipeline.Pending, "retry publish"):
+                attempt()
+            self.assertEqual(len(collected), 1)
+            self.assertEqual(publish.call_count, 2)
+            self.assertFalse((state_root / "fixture/cursor.json").exists())
+
     def test_priority_refresh_does_not_change_a_pending_run_or_credit_unpublished_rows(self):
         today = pipeline.datetime.now(pipeline.timezone.utc).date().isoformat()
         catalog = self.root / "priority-catalog.json"

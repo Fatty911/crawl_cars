@@ -403,13 +403,17 @@ def verify_page_data(manifest, base, get_page, *, sku_feedback=None):
             if not metadata:
                 continue
             entry = (metadata.get("sha256"), metadata.get("size"))
-            if name in expected and (expected[name] != entry or name == SKU_LINK_ASSET):
+            if name in expected and (expected[name] != entry or name in
+                                      (SKU_LINK_ASSET, "data/metric-coverage.json", "data/metric-observations.json")):
                 raise ValueError("conflicting asset descriptors")
             expected[name] = entry
         references = []
         # Older immutable releases predate the rendered-link measurement.
         if SKU_LINK_ASSET in expected:
             references.append(SKU_LINK_ASSET)
+        for name in ("data/metric-observations.json", "data/metric-coverage.json"):
+            if name in expected:
+                references.append(name)
         for field in ("latestJsonChunks", "filteredJsonChunks"):
             chunks = files.get(field)
             if chunks is None:
@@ -437,7 +441,7 @@ def verify_page_data(manifest, base, get_page, *, sku_feedback=None):
                 raise ValueError("missing exact asset digest")
             if type(size) is not int or not 0 < size <= MAX_PAGE_ASSET_BYTES:
                 raise ValueError("invalid asset byte bound")
-            if name == SKU_LINK_ASSET and size > 8 * 1024 * 1024:
+            if name in (SKU_LINK_ASSET, "data/metric-coverage.json") and size > 8 * 1024 * 1024:
                 raise ValueError("oversized SKU feedback")
             total += size
             if total > MAX_PAGE_READBACK_BYTES:
@@ -448,7 +452,7 @@ def verify_page_data(manifest, base, get_page, *, sku_feedback=None):
     for name, entry in assets.items():
         try:
             url = base + quote(name, safe="/")
-            capture = name == SKU_LINK_ASSET and sku_feedback is not None
+            capture = name in (SKU_LINK_ASSET, "data/metric-coverage.json") and sku_feedback is not None
             if isinstance(get_page, PageReader) and not capture:
                 actual = get_page.asset_digest(url, entry["size"])
             else:
@@ -463,6 +467,12 @@ def verify_page_data(manifest, base, get_page, *, sku_feedback=None):
         if capture:
             try:
                 report = json.loads(payload)
+                if name == "data/metric-coverage.json":
+                    values = priority.metric_gap_summary(report)
+                    if len(json.dumps([sku_feedback, values], ensure_ascii=False, indent=4).encode()) > 384 * 1024:
+                        raise ValueError("combined parameter and link feedback exceeds budget")
+                    sku_feedback["metric_gaps"] = values
+                    continue
                 summary = priority.sku_gap_summary(report)
                 if len(json.dumps({"dispatch": {"sku_links": {"gaps": summary}}},
                                   ensure_ascii=False, indent=2).encode()) > 384 * 1024:
@@ -1465,6 +1475,40 @@ def require_published_batch(state, plan, tag):
         raise PipelineError("readback requires the exact pending run and all verified raw mirrors")
 
 
+def _previous_gaps(directory, state):
+    """A version cutover preserves the last accepted receipt, not its mutable journal."""
+    if not state.get("tag") and (directory / "cursor.json").is_file():
+        cursor = private_json(directory / "cursor.json")
+        tag = cursor.get("tag", "")
+        if not isinstance(tag, str) or not re.fullmatch(r"aws-raw-\d{8}T\d{6}Z", tag):
+            return ()
+        receipt = directory / (tag + ".receipt.json")
+        if not receipt.exists():
+            return ()
+        state = private_json(receipt)
+        if (state.get("tag") != tag or not cursor.get("run_id") or
+                cursor["run_id"] != state.get("dispatch", {}).get("run_id")
+                or not cursor.get("raw_manifest_sha256")
+                or cursor["raw_manifest_sha256"] != state.get("raw_manifest_sha256")):
+            raise PipelineError("inherited gap receipt does not match the cursor")
+    prior = state.get("dispatch", {})
+    if not state.get("complete") or state.get("quarantined") or prior.get("status") != "accepted":
+        return ()
+    info = prior.get("sku_links", {})
+    return [*info.get("gaps", ()), *info.get("metric_gaps", ())]
+
+
+def _metric_receipt(path):
+    """Absence is allowed only when the original Dongchedi run had no sidecar."""
+    if path.parent.is_symlink():
+        raise PipelineError("metric output directory is a symlink")
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return None
+    return raw.inspect_asset(path, "metrics")
+
+
 def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT, finish_published=None, reader_plan=None):
     if (finish_published is None) != (reader_plan is None):
         raise PipelineError("readback requires both an exact tag and a pinned reader plan")
@@ -1557,11 +1601,7 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT, finish_
             if state.get("complete") and not state.get("quarantined"):
                 atomic_json(directory / (state["tag"] + ".receipt.json"), state)
             refresh_priority_rankings(plan, directory, today, repo)
-            prior = state.get("dispatch", {})
-            summary = ()
-            if (gap_stats is not None and state.get("complete") and not state.get("quarantined")
-                    and prior.get("status") == "accepted"):
-                summary = prior.get("sku_links", {}).get("gaps", ())
+            summary = _previous_gaps(directory, state) if gap_stats is not None else ()
             targets = plan_run_targets(plan, today, history, gap_stats=gap_stats, sku_summary=summary)
             if maintenance_only(gap_stats):
                 # Slow down only after both ranked and overall shared-series
@@ -1588,6 +1628,7 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT, finish_
             selections = {source: {"sha256": entry["sha256"]} for source, entry in plan["targets"].items()}
         if not selections or not selections.keys() <= plan["targets"].keys():
             raise PipelineError("frozen journal contains an unexpected source selection")
+        metric_path = run_dir / "dongchedi" / "metric-observations.json"
         for source, selection in selections.items():
             entry = plan["targets"][source]
             if validate_plan(plan_path, repo)[1] != fingerprint:
@@ -1629,17 +1670,28 @@ def execute(plan_path, *, apply=False, repo=ROOT, state_root=STATE_ROOT, finish_
                 info = raw.inspect_asset(result, source)
                 if entry.get("row_limit", 30) and info["rows"] > entry.get("row_limit", 30):
                     raise PipelineError("collector output exceeds approved row cap")
+                if source == "dongchedi":
+                    # Persist both receipts in one update. Only vehicle rows count
+                    # against the schedule, priority history and collection limits.
+                    state["metrics"] = _metric_receipt(metric_path)
                 state["sources"][source] = info
                 save()
             if raw.inspect_asset(result, source) != state["sources"][source]:
                 raise PipelineError("completed source bytes changed")
+        inputs = {source: run_dir / source / SOURCES[source][1] for source in selections}
+        receipts = dict(state["sources"])
+        metrics = _metric_receipt(metric_path)
+        if metrics != state.get("metrics") or (metrics is not None and "dongchedi" not in selections):
+            raise PipelineError("metric observations changed after collection")
+        if metrics is not None:
+            inputs["metrics"] = metric_path
+            receipts["metrics"] = metrics
         bundle = run_dir / "bundle"
         if not bundle.exists():
-            raw.pack(bundle, state["tag"], plan["producer_commit"],
-                     {source: run_dir / source / SOURCES[source][1] for source in selections})
+            raw.pack(bundle, state["tag"], plan["producer_commit"], inputs)
         manifest = raw.verify(bundle, state["tag"])
-        if (manifest["producer_commit"] != plan["producer_commit"] or set(manifest["assets"]) != set(state["sources"])
-                or any({key: item[key] for key in ("sha256", "size", "rows")} != state["sources"][source]
+        if (manifest["producer_commit"] != plan["producer_commit"] or set(manifest["assets"]) != set(receipts)
+                or any({key: item[key] for key in ("sha256", "size", "rows")} != receipts[source]
                        for source, item in manifest["assets"].items())):
             raise PipelineError("frozen bundle differs from the completed source receipts")
         manifest_sha = digest(bundle / raw.MANIFEST)

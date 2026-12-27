@@ -221,11 +221,8 @@ def _extract_list(payload: Any, *keys: str) -> list[dict[str, Any]]:
     return []
 
 
-SOURCE_FILENAMES = {entry[0] for entry in aws_raw_bundle.SOURCES.values()}
-
-
 def _has_complete_raw_asset_names(names: set[str]) -> bool:
-    return aws_raw_bundle.MANIFEST in names and bool(names & SOURCE_FILENAMES)
+    return aws_raw_bundle.MANIFEST in names and aws_raw_bundle.has_source_files(names)
 
 
 def _safe_asset_path(dest: Path, name: str) -> Path:

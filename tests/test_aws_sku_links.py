@@ -82,6 +82,27 @@ def test_incomplete_default_sku_beats_recent_series_coverage_within_budget(tmp_p
     assert json.loads(pipeline.frozen_target_payload(batch["autohome"])) == [targets[0]["target"]]
 
 
+def test_metric_feedback_carries_only_local_catalog_names_across_release_cutover(tmp_path):
+    cols = ["最小转弯半径(m)", "风阻系数(Cd)", "前备厢容积(L)", "6万公里保养总成本预估(元)"]
+    example = dict(brand="测试汽车", series="e:One", missing=cols[:1], links={"dongchedi": "9999"})
+    doc = dict(schema=1, columns=cols, gaps=[example, dict(example, missing=cols[2:])])
+    summary = priority.metric_gap_summary(doc)
+    assert len(summary) == 1 and summary[0][-2:] == [0, 1] and "9999" not in str(summary)
+    cat = dict(source="dongchedi", targets=[dict(target=dict(brand="测试汽车", name="e:One", id="123"), trim_cost=4)])
+    assert priority.sku_gap_order(cat, summary) == {"123": (0, 1)}
+    with pytest.raises(ValueError):
+        priority.metric_gap_summary(dict(doc, gaps=[dict(example, series="https://example.invalid")]))
+    cursor = dict(run_id=12, tag="aws-raw-20261227T041837Z", raw_manifest_sha256="e" * 64)
+    pipeline.atomic_json(tmp_path / "cursor.json", cursor)
+    receipt = dict(cursor, complete=True, dispatch=dict(status="accepted", run_id=12, sku_links=dict(metric_gaps=summary)))
+    path = tmp_path / (cursor["tag"] + ".receipt.json")
+    pipeline.atomic_json(path, receipt)
+    assert pipeline._previous_gaps(tmp_path, {}) == summary
+    pipeline.atomic_json(path, dict(receipt, raw_manifest_sha256="a" * 64))
+    with pytest.raises(pipeline.PipelineError):
+        pipeline._previous_gaps(tmp_path, {})
+
+
 def test_approved_catalog_only_no_mg7_guess_and_no_duplicate_series():
     def dcd(*names):
         return dict(source="dongchedi", targets=[dict(target=dict(brand="MG", name=n, id=str(i + 1)), trim_cost=2)

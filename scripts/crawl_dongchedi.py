@@ -934,16 +934,27 @@ def _request_dongchedi_json(url, params=None):
 # The web comparison table carries some measurements absent from the entity
 # endpoint. Only project explicitly named, unqualified scalars with known units.
 _PAGE_METRICS = {
+    "长(mm)": (r"(\d{4,5})", 1500, 10000),
+    "宽(mm)": (r"(\d{3,4})", 800, 3500),
+    "高(mm)": (r"(\d{3,4})", 800, 4500),
+    "轴距(mm)": (r"(\d{4,5})", 1000, 8000),
     "最小转弯半径": (r"(\d+(?:\.\d+)?)\s*(?:m|米)", 2, 15),
+    "最小转弯半径(m)": (r"(\d+(?:\.\d+)?)\s*(?:m|米)?", 2, 15),
     "6万公里保养总成本预估": (r"(\d+(?:\.\d+)?)\s*元", 0, 1000000),
+    "6万公里保养总成本预估(元)": (r"(\d+(?:\.\d+)?)\s*元?", 0, 1000000),
     "前部行李舱容积(L)": (r"(\d+(?:\.\d+)?)\s*L?", 0, 2000),
+    "前备厢容积(L)": (r"(\d+(?:\.\d+)?)\s*L?", 0, 2000),
+    "风阻系数(Cd)": (r"(\d+(?:\.\d+)?)\s*(?:cd)?", 0.1, 1.5),
 }
 
 
 def _comparison_readings(html, cars):
     from bs4 import BeautifulSoup
 
-    scripts = BeautifulSoup(html, "html.parser").find_all("script", id="__NEXT_DATA__")
+    soup = BeautifulSoup(html, "html.parser")
+    scripts = soup.find_all("script", id="__NEXT_DATA__")
+    if not scripts:
+        return _html_comparison(soup, cars)
     if len(scripts) != 1 or not scripts[0].string:
         raise ValueError("missing comparison table")
     page = json.loads(scripts[0].string)
@@ -952,7 +963,7 @@ def _comparison_readings(html, cars):
     raw = page["props"]["pageProps"]["rawData"]
     fields = {}
     for prop in raw["properties"]:
-        key, label = prop.get("key"), prop.get("text")
+        key, label = prop.get("key"), str(prop.get("text") or "").strip().replace("（", "(").replace("）", ")")
         if label in _PAGE_METRICS and key and not prop.get("sub_list"):
             if label in fields or key in fields.values():
                 raise ValueError("ambiguous comparison property")
@@ -979,32 +990,125 @@ def _comparison_readings(html, cars):
     return result
 
 
-def _fetch_comparison(cars, series_id):
-    """One bounded request for the existing batch. Never visit additional trims."""
-    import requests
+def _html_comparison(soup, cars):
+    """Read a server-rendered public table only if its labelled columns bind to exact trims."""
+    result, columns = {}, {}
+    tables = soup.select("table:has(td[data-id][data-column])")
+    if len(tables) != 1:
+        raise ValueError("missing comparison table")
+    for cell in tables[0].select("td[data-id][data-column]"):
+        native, col = cell["data-id"], cell["data-column"]
+        if native not in cars or native in columns.values() or not col or col in columns:
+            raise ValueError("ambiguous comparison header")
+        car = cars[native]
+        name = re.sub(r"\s+", "", cell.get_text())
+        year = str(car["car_year"]).removesuffix("款")
+        if name != re.sub(r"\s+", "", f"{car['series_name']}{year}款{car['car_name']}"):
+            raise ValueError("comparison edition differs")
+        columns[col] = native
+    if set(columns.values()) != set(cars):
+        raise ValueError("comparison car IDs differ")
+    labels = {}
+    for tr in tables[0].select("tr"):
+        header = tr.find("th")
+        if not header:
+            continue
+        label = header.get_text(strip=True)
+        if label not in _PAGE_METRICS and label not in ("官方售价", "官方指导价"):
+            continue
+        cells = [td for td in tr.select("td[data-column]") if td["data-column"] != "-1"]
+        if label in labels or len(cells) != len(columns) or {c["data-column"] for c in cells} != set(columns):
+            raise ValueError("ambiguous comparison property")
+        labels[label] = {}
+        for cell in cells:
+            native = columns[cell["data-column"]]
+            buttons = cell.select("button.sugdealer-btn")
+            if buttons and (len(buttons) != 1 or buttons[0].get("data-car_id") != native
+                            or buttons[0].get("data-series_id") != str(cars[native]["series_id"])):
+                raise ValueError("comparison series differs")
+            contents = cell.select(".content")
+            labels[label][native] = (contents[0] if len(contents) == 1 else cell).get_text(strip=True)
+    if "官方指导价" in labels and "官方售价" in labels:
+        raise ValueError("ambiguous comparison prices")
+    prices = labels.pop("官方指导价", None) or labels.pop("官方售价", {})
+    if prices != {k: str(v["official_price"]).strip() for k, v in cars.items()}:
+        raise ValueError("comparison price differs")
+    for label, readings in labels.items():
+        pattern, low, high = _PAGE_METRICS[label]
+        for native, text in readings.items():
+            match = re.fullmatch(pattern, text, re.I)
+            if match and low <= float(match[1]) <= high:
+                result.setdefault(native, {})[label] = text
+    return result
 
-    by_id = {_extract_dcd_car_id(car.get("car_id")): car for car in cars}
-    if (not 1 <= len(cars) <= 20 or len(by_id) != len(cars)
-            or not all(re.fullmatch(r"[1-9]\d{0,11}", key) for key in by_id)
-            or not all(str(car.get("series_id")) == series_id and car.get("official_price")
-                       and car.get("car_name") and car.get("car_year") for car in cars)):
+
+def _fetch_comparison(cars, series_id, audit=None, records=None, *, table=False):
+    """Keep HTTP/parse failures separate from a valid page with no metrics."""
+    import hashlib
+    import requests
+    from scripts.metric_evidence import ALIASES, PAGE, TABLE, RADIUS, _scalar, edition
+
+    report = {"status": "identity", "fields": 0, "radii": 0, "table": table, "axes": 0}
+    if audit is not None:
+        audit.append(report)
+    # An unpriced custom edition or an incomplete sibling must not suppress
+    # the regular editions. Keep all of them in the original entity payload.
+    by_id = {}
+    seen = set()
+    for car in cars:
+        native = _extract_dcd_car_id(car.get("car_id"))
+        if native in seen:
+            by_id.pop(native, None)
+            continue
+        seen.add(native)
+        if (re.fullmatch(r"[1-9]\d{0,11}", native) and str(car.get("series_id")) == series_id
+                and edition(car.get("series_name"), car.get("car_year"), car.get("car_name"), car.get("official_price"))):
+            by_id[native] = car
+    report["unmatched"] = len(cars) - len(by_id)
+    if not 1 <= len(by_id) <= 20:
         return {}
-    url = "https://www.dongchedi.com/auto/params-carIds-" + "-".join(by_id)
+    url = TABLE + ",".join(by_id) if table else PAGE + "-".join(by_id)
+    report["status"] = "network"
     try:
         started = time.monotonic()
         with requests.get(url, timeout=(4, 8), stream=True, allow_redirects=False) as response:
             if response.status_code != 200:
+                report["status"] = "limited" if response.status_code in (403, 429) else "http"
                 raise ValueError(f"HTTP {response.status_code}")
             body = bytearray()
             for chunk in response.iter_content(65536):
                 body.extend(chunk)
                 if len(body) > 8 * 1024 * 1024 or time.monotonic() - started > 12:
                     raise ValueError("comparison exceeded budget")
+        report["status"] = "invalid" if body.strip() else "empty"
+        if not body.strip():
+            # The public server-rendered comparison has its own independently
+            # validated column IDs. Never retry a denial or sign-in response.
+            if not table:
+                return _fetch_comparison(list(by_id.values()), series_id, audit, records, table=True)
+            raise ValueError("empty body")
         readings = _comparison_readings(body.decode("utf-8"), by_id)
-        print(f"  参数页核对 {len(by_id)} 款，取得 {sum(map(len, readings.values()))} 项读数")
+        digest = hashlib.sha256(body).hexdigest()
+        for native, raw in readings.items():
+            car = by_id[native]
+            key = edition(car["series_name"], car["car_year"], car["car_name"], car["official_price"])
+            values = {}
+            for field, aliases in ALIASES.items():
+                numbers = {_scalar(field, raw[k]) for k in aliases if k in raw}
+                if len(numbers) == 1 and None not in numbers:
+                    values[field] = numbers.pop()
+            if key and values and records is not None:
+                records.append(dict(source="懂车帝", id=native, seriesId=series_id, series=car["series_name"],
+                                    year=key[1], name=car["car_name"], price=key[3], url=url,
+                                    sha256=digest, values=values, dimensions={}))
+            report["fields"] += len(values)
+            report["radii"] += int(RADIUS in values)
+            report["axes"] += sum(k in raw for k in ("长(mm)", "宽(mm)", "高(mm)", "轴距(mm)"))
+        report["status"] = "valid" if report["fields"] else "no_metrics"
+        print(f"  参数页核对 {len(by_id)} 款，取得 {report['fields']} 项补证读数，{report['axes']} 项尺寸")
         return readings
     except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
-        print(f"  懂车帝参数页未取得有效数据，保留接口记录：{series_id} {type(error).__name__}")
+        print(f"  懂车帝参数页未取得有效数据，保留接口记录：{series_id} {report['status']} {type(error).__name__}")
         return {}
 
 
@@ -1041,6 +1145,7 @@ def fetch_series_entity_payload(series, *, max_cars=None):
     property_keys = set()
     empty_car_ids = []
     page_readings = {}
+    comparison_audit, comparison_records = [], []
     entity_url = "https://www.dongchedi.com/motor/car_page/v4/get_entity_json/"
     for start in range(0, len(car_ids), max(1, DCD_ENTITY_BATCH_SIZE)):
         batch = car_ids[start:start + max(1, DCD_ENTITY_BATCH_SIZE)]
@@ -1062,8 +1167,9 @@ def fetch_series_entity_payload(series, *, max_cars=None):
             empty_car_ids.extend(batch)
             continue
         car_info.extend(batch_car_info)
-        if all(_extract_dcd_car_id(car.get("car_id")) in batch for car in batch_car_info):
-            page_readings.update(_fetch_comparison(batch_car_info, series_id))
+        if not any(item["status"] == "limited" for item in comparison_audit):
+            requested = [car for car in batch_car_info if _extract_dcd_car_id(car.get("car_id")) in batch]
+            page_readings.update(_fetch_comparison(requested, series_id, comparison_audit, comparison_records))
         for prop in batch_properties:
             key = prop.get("key")
             if key and key in property_keys:
@@ -1080,6 +1186,8 @@ def fetch_series_entity_payload(series, *, max_cars=None):
         "dealer_quotes": quotes,
         "dealer_observed": quote_date,
         "page_readings": page_readings,
+        "comparison_audit": comparison_audit,
+        "comparison_records": comparison_records,
         "data": {"car_info": car_info, "properties": properties},
     }
     if empty_car_ids:

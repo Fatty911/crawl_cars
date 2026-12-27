@@ -23,8 +23,27 @@ SOURCES = {
     "autohome": ("autoHome_aws.json", "汽车之家"),
     "dongchedi": ("dongchedi_aws.json", "懂车帝"),
     "yiche": ("yiche_aws.json", "易车"),
+    "metrics": ("metric_observations_aws.json", "参数补证"),
 }
 MAX_ASSET_BYTES = 200 * 1024 * 1024
+MAX_METRICS_BYTES = 2 * 1024 * 1024
+MAX_METRIC_RECORDS = 240
+
+
+def has_source_files(names: set[str]) -> bool:
+    """Evidence can accompany Dongchedi but never constitutes a vehicle source."""
+    if SOURCES["metrics"][0] in names:
+        return SOURCES["dongchedi"][0] in names
+    return any(filename in names for key, (filename, _) in SOURCES.items() if key != "metrics")
+
+
+def _valid_sources(assets: dict) -> bool:
+    return (isinstance(assets, dict) and assets.keys() <= SOURCES.keys()
+            and has_source_files({SOURCES[key][0] for key in assets}))
+
+
+def _size_limit(source: str) -> int:
+    return min(MAX_ASSET_BYTES, MAX_METRICS_BYTES) if source == "metrics" else MAX_ASSET_BYTES
 
 
 def validate_identity(tag: str, commit: str) -> None:
@@ -39,10 +58,19 @@ def inspect_asset(path: Path, source: str) -> dict:
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"missing or non-regular {source} asset")
     size = path.stat().st_size
-    if not 0 < size <= MAX_ASSET_BYTES:
+    limit = _size_limit(source)
+    if not 0 < size <= limit:
         raise ValueError(f"invalid size for {source} asset")
     raw = path.read_bytes()
     rows = json.loads(raw)
+    if source == "metrics":
+        if (not isinstance(rows, dict) or set(rows) != {"schema", "records", "collection"}
+                or type(rows["schema"]) is not int or rows["schema"] != 1
+                or not isinstance(rows["collection"], dict) or not isinstance(rows["records"], list)
+                or len(rows["records"]) > MAX_METRIC_RECORDS
+                or not all(isinstance(item, dict) for item in rows["records"])):
+            raise ValueError("invalid metrics envelope")
+        return {**asset_info(raw, limit), "rows": len(rows["records"])}
     if not isinstance(rows, list) or not rows:
         raise ValueError(f"{source} asset must contain source rows")
     label = SOURCES[source][1]
@@ -59,8 +87,8 @@ def inspect_asset(path: Path, source: str) -> dict:
 
 def pack(destination: Path, tag: str, commit: str, inputs: dict[str, Path]) -> dict:
     validate_identity(tag, commit)
-    if not inputs:
-        raise ValueError("at least one source asset is required")
+    if not _valid_sources(inputs):
+        raise ValueError("at least one source asset is required; metrics require dongchedi")
     if destination.exists() or destination.is_symlink():
         raise ValueError("output directory already exists")
     with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".aws-raw-") as work:
@@ -69,7 +97,7 @@ def pack(destination: Path, tag: str, commit: str, inputs: dict[str, Path]) -> d
         assets = {}
         for source, path in inputs.items():
             name = SOURCES[source][0]
-            if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_ASSET_BYTES:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > _size_limit(source):
                 raise ValueError(f"invalid source file for {source}")
             shutil.copyfile(path, staged / name)
             assets[source] = {"file": name, **inspect_asset(staged / name, source)}
@@ -88,7 +116,7 @@ def verify(bundle: Path, tag: str) -> dict:
         raise ValueError("raw manifest schema or release tag mismatch")
     validate_identity(tag, manifest.get("producer_commit", ""))
     assets = manifest.get("assets")
-    if not isinstance(assets, dict) or not assets or not assets.keys() <= SOURCES.keys():
+    if not _valid_sources(assets):
         raise ValueError("raw manifest sources are invalid")
     expected = {MANIFEST}
     for source, entry in assets.items():

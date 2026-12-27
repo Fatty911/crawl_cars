@@ -207,6 +207,28 @@ def sku_gap_summary(report):
     return [[*key, *values] for key, values in sorted(groups.items())]
 
 
+def metric_gap_summary(report):
+    """Only promote source-local series names; never propagate URLs or untrusted trim IDs."""
+    allowed = {"最小转弯半径(m)", "6万公里保养总成本预估(元)", "风阻系数(Cd)", "前备厢容积(L)"}
+    if (not isinstance(report, dict) or report.get("schema") != 1
+            or not isinstance(report.get("gaps"), list) or len(report["gaps"]) > 50000
+            or not isinstance(report.get("columns"), list) or set(report["columns"]) != allowed):
+        raise ValueError("invalid metric coverage report")
+    counts = {}
+    for row in report["gaps"]:
+        if (not isinstance(row, dict) or not isinstance(row.get("missing"), list)
+                or not row["missing"] or not set(row["missing"]) <= allowed
+                or not all(isinstance(row.get(k), str) and 0 < len(row[k]) <= 160
+                           and not re.search(r"[\x00-\x1f]|://", row[k]) for k in ("brand", "series"))):
+            raise ValueError("invalid parameter gap")
+        brand, series = sku_series_key(row["brand"], row["series"])
+        # The two supplemental tables travel with the DCD worker. Do not
+        # refresh a car merely for an unpublished optional boot or cost.
+        if brand and series and ("最小转弯半径(m)" in row["missing"] or "风阻系数(Cd)" in row["missing"]):
+            counts[brand, series] = counts.get((brand, series), 0) + 1
+    return [["dongchedi", brand, series, 0, n] for (brand, series), n in sorted(counts.items())]
+
+
 def _base_series_name(name):
     for suffix in ("dm-i", "dmi", "dm", "ev", "phev"):
         if name.endswith(suffix) and len(name) > len(suffix):

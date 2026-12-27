@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 
@@ -38,7 +39,7 @@ def read_targets(path: Path) -> list[dict[str, str]]:
     return targets
 
 
-def collect(output: Path, targets: list[dict[str, str]], max_trims: int) -> None:
+def collect(output: Path, targets: list[dict[str, str]], max_trims: int, *, deadline=None) -> None:
     os.umask(0o077)
     output.mkdir(mode=0o700, exist_ok=True)
     with (output / ".lock").open("a") as lock:
@@ -51,6 +52,8 @@ def collect(output: Path, targets: list[dict[str, str]], max_trims: int) -> None
             "crawler_sha256": hashlib.sha256(source_path.read_bytes()).hexdigest(),
             "collector_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "runtime_sha256": hashlib.sha256((ROOT / "scripts/aws_crawl_runtime.py").read_bytes()).hexdigest(),
+            "metric_sha256": hashlib.sha256((ROOT / "scripts/metric_evidence.py").read_bytes()).hexdigest(),
+            "pcauto_sha256": hashlib.sha256((ROOT / "scripts/pcauto_specs.py").read_bytes()).hexdigest(),
         }
         if plan_path.exists():
             if json.loads(plan_path.read_bytes()) != plan:
@@ -105,7 +108,15 @@ def collect(output: Path, targets: list[dict[str, str]], max_trims: int) -> None
             raise ValueError("refresh cache does not match the selected series")
         rows, _ = dcd.parse_config_pages(collected_targets)
         dcd.require_non_empty_rows(rows, "AWS 定向刷新")
-        write_json(output / SOURCE_FILE, [dcd.normalize_car_fields(row) for row in rows])
+        normalized = [dcd.normalize_car_fields(row) for row in rows]
+        metrics = output / "metric-observations.json"
+        if deadline is not None and not metrics.exists():
+            from scripts.metric_evidence import active_supplement
+            batches = [json.loads((Path(dcd.dcd_json_dir) / name).read_bytes()) for name in sorted(expected)]
+            report = active_supplement(normalized, batches, deadline=deadline)
+            print("Supplement statistics", report["collection"])
+            write_json(metrics, report)
+        write_json(output / SOURCE_FILE, normalized)
         print(f"AWS Dongchedi refresh: {total} requested trims, {len(rows)} parsed rows")
 
 
@@ -130,12 +141,12 @@ def main() -> None:
         if args.worker:
             check_blocked(address, args.probe_port)
             check_proxy()
-            collect(output, targets, args.max_trims)
+            collect(output, targets, args.max_trims, deadline=time.monotonic() + args.runtime_seconds - 25)
         else:
             run_unit("scripts.refresh_aws_dongchedi", [
                 "--targets", str(args.targets.resolve()), "--output", str(output),
                 "--probe-ip", address, "--probe-port", str(args.probe_port),
-                "--max-trims", str(args.max_trims),
+                "--max-trims", str(args.max_trims), "--runtime-seconds", str(args.runtime_seconds),
             ], address, args.probe_port, args.runtime_seconds)
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         parser.error(str(error))

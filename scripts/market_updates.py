@@ -233,6 +233,8 @@ def update(history, bundle, tag):
     day = batch.astimezone(timezone(timedelta(hours=8))).date().isoformat()
     inputs = {}
     for source in manifest["assets"]:
+        if source == "metrics":
+            continue  # Separate observations, never a new provider in the three-source SKU graph.
         filename, label = SOURCES[source]
         for row in json.loads((bundle / filename).read_bytes()):
             native = str(row.get("懂车帝车型ID" if source == "dongchedi" else "车款ID") or "")

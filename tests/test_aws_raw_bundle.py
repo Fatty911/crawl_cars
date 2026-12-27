@@ -45,6 +45,62 @@ class RawReleaseTest(unittest.TestCase):
         self.assertEqual([call.args[:2] for call in gh.call_args_list],
                          [("api", "--hostname"), ("release", "view"), ("api", "--hostname")])
 
+    def test_metric_sidecar_is_optional_bounded_and_verified_byte_for_byte(self):
+        source = self.bundle / "dongchedi_aws.json"
+        extra = self.bundle.parent / "observations.json"
+        self.assertEqual(set(raw.verify(self.bundle, TAG)["assets"]), {"dongchedi"})
+        for count in (0, 240):
+            target = self.bundle.parent / str(count)
+            payload = json.dumps({"schema": 1, "records": [{"value": "5.4"}] * count,
+                                  "collection": {"requested": 1}}, indent=2).encode()
+            extra.write_bytes(payload)
+            manifest = raw.pack(target, TAG, COMMIT, {"dongchedi": source, "metrics": extra})
+            self.assertEqual(raw.verify(target, TAG), manifest)
+            published = target / "metric_observations_aws.json"
+            self.assertEqual(published.read_bytes(), payload)
+            self.assertEqual(manifest["assets"]["metrics"], {
+                "file": published.name, "size": len(payload), "rows": count,
+                "sha256": hashlib.sha256(payload).hexdigest()})
+            published.write_bytes(payload + b" ")
+            with self.assertRaisesRegex(ValueError, "mismatch"):
+                raw.verify(target, TAG)
+            published.unlink()
+            with self.assertRaisesRegex(ValueError, "missing"):
+                raw.verify(target, TAG)
+
+    def test_metric_only_or_wrong_companion_is_not_a_source_batch(self):
+        source = self.bundle / "dongchedi_aws.json"
+        extra = self.bundle.parent / "observations.json"
+        extra.write_text('{"schema":1,"records":[],"collection":{}}', encoding="utf-8")
+        target = self.bundle.parent / "other"
+        for inputs in ({"metrics": extra}, {"autohome": source, "metrics": extra},
+                       {"yiche": source, "metrics": extra}):
+            with self.assertRaisesRegex(ValueError, "require dongchedi"):
+                raw.pack(target, TAG, COMMIT, inputs)
+        manifest = raw.pack(target, TAG, COMMIT, {"dongchedi": source, "metrics": extra})
+        del manifest["assets"]["dongchedi"]
+        (target / source.name).unlink()
+        (target / raw.MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "sources"):
+            raw.verify(target, TAG)
+
+    def test_metric_envelope_rejects_unbounded_or_malformed_input(self):
+        extra = self.bundle.parent / "observations.json"
+        good = {"schema": 1, "collection": {}, "records": []}
+        for bad in ([], {}, dict(good, schema=True), dict(good, schema=2), dict(good, extra={}),
+                    dict(good, records=[{}] * 241), dict(good, records={}), dict(good, records=[1]),
+                    dict(good, collection=[])):
+            extra.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "metrics envelope"):
+                raw.inspect_asset(extra, "metrics")
+        extra.write_bytes(json.dumps(good).encode().ljust(2 * 1024 * 1024, b" "))
+        self.assertEqual(raw.inspect_asset(extra, "metrics")["rows"], 0)
+        extra.write_bytes(extra.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "size"):
+            raw.inspect_asset(extra, "metrics")
+        with patch.object(Path, "is_symlink", return_value=True), self.assertRaisesRegex(ValueError, "non-regular"):
+            raw.inspect_asset(extra, "metrics")
+
     def test_receiver_check_only_accepts_complete_published_release_without_writes(self):
         with patch.object(raw, "gh", side_effect=[self.ref, json.dumps(self.release), self.ref]) as gh:
             result = raw.publish_github(self.bundle, TAG, REPO, check_only=True)

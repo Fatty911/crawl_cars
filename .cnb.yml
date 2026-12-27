@@ -161,10 +161,12 @@ main:
             manifest = json.loads(manifest_bytes)
             if manifest.get("tag") != TAG or manifest.get("producer_commit") != PRODUCER or manifest.get("schema") != 1:
                 raise ValueError("canonical manifest identity mismatch")
-            names = {"autohome": "autoHome_aws.json", "dongchedi": "dongchedi_aws.json", "yiche": "yiche_aws.json"}
+            names = {"autohome": "autoHome_aws.json", "dongchedi": "dongchedi_aws.json", "yiche": "yiche_aws.json",
+                     "metrics": "metric_observations_aws.json"}
             expected = {"aws-raw-manifest.json": {"size": len(manifest_bytes), "sha256": hashlib.sha256(manifest_bytes).hexdigest()}}
             assets = manifest.get("assets", {})
-            if not assets or not assets.keys() <= names.keys():
+            if (not isinstance(assets, dict) or not assets or not assets.keys() <= names.keys()
+                    or ("metrics" in assets and "dongchedi" not in assets)):
                 raise ValueError("unknown/empty raw source set")
             for source, asset in assets.items():
                 if asset.get("file") != names[source]:
@@ -184,9 +186,18 @@ main:
             if len(remote) != len(expected) or {x.get("name") for x in remote} != set(expected):
                 raise ValueError("native raw mirror assets incomplete/foreign")
             for name, item in expected.items():
-                value = get(base + "releases/download/" + TAG + "/" + name, binary=True)
+                limit = 2 * 1024 * 1024 if name == names["metrics"] else 209715200
+                value = get(base + "releases/download/" + TAG + "/" + name, maximum=limit, binary=True)
                 if len(value) != item["size"] or hashlib.sha256(value).hexdigest() != item["sha256"]:
                     raise ValueError("native raw mirror size/SHA mismatch")
+                if name == names["metrics"]:
+                    observations = json.loads(value)
+                    if (not isinstance(observations, dict) or set(observations) != {"schema", "records", "collection"}
+                            or type(observations["schema"]) is not int or observations["schema"] != 1
+                            or not isinstance(observations["collection"], dict) or not isinstance(observations["records"], list)
+                            or len(observations["records"]) > 240 or len(observations["records"]) != assets["metrics"]["rows"]
+                            or not all(isinstance(row, dict) for row in observations["records"])):
+                        raise ValueError("invalid metric evidence envelope")
             print(json.dumps({"tag": TAG, "producer_commit": PRODUCER, "storage_commit": binding["storage_commit"], "assets": expected}, sort_keys=True))
             PY
         - name: 验收已处理 Pages 制品

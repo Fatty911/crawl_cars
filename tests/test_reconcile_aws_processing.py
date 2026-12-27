@@ -36,6 +36,18 @@ def test_oldest_unprocessed_only_uses_main_and_verified_live_baseline():
                       {"ref": "main", "inputs": {"aws_raw_release": NEXT, "release_tag": "verified"}})]
 
 
+def test_metric_receipt_cannot_replace_the_dongchedi_source():
+    batch = release(NEXT)
+    batch["assets"].append(dict(name="metric_observations_aws.json", size=200, state="uploaded"))
+    assert len(check([batch, release(CURRENT)])[1]) == 1
+    batch["assets"][1]["name"] = "yiche_aws.json"
+    with pytest.raises(ValueError, match="incomplete"):
+        check([batch, release(CURRENT)])
+    del batch["assets"][1]
+    with pytest.raises(ValueError, match="incomplete"):
+        check([batch, release(CURRENT)])
+
+
 def test_no_duplicate_or_stale_processing():
     items = [release(NEXT), release(CURRENT)]
     assert not check(items[1:])[1]
