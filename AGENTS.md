@@ -7,7 +7,8 @@
 在仓库根目录运行 `python3 -I -B scripts/codex_mesh.py setup`，再运行同一入口的 `status`。新旧云工作区都要检查，已有自定义钩子不得被覆盖。出现错误时保留原始候选并停止发布。
 
 - `managed` 表示已接入本机受管门禁。走下述 R1，保留 Git 原有的验签、测试和发布钩子。
-- `handoff` 表示当前环境只交接候选。测试通过后仅暂存本次批准的文件，运行 `python3 -I -B scripts/codex_mesh.py handoff`。私下交回补丁和命令返回的基准、结果树、暂存及文件摘要，交接受管端继续，不在云容器里手填票数或复制登录信息。
+- 云端先执行 `python3 -I -B scripts/codex_mesh.py cloud-check`。确认网关已授权、当前模型和档位有真实证据后，按 [云端交付](docs/cloud-delivery.md) 的 `cloud-deliver` 流程在原会话内完成评审、受管发布、远端回读和 CI 跟踪。缺少授权时保留私有交接。提交状态不明时只查原任务，禁止重复提交。
+- `handoff` 表示本地禁止直接发布。测试通过后仅暂存本次批准的文件，运行 `python3 -I -B scripts/codex_mesh.py handoff`。私下交回补丁和命令返回的基准、结果树、暂存及文件摘要，交接受管端继续，不在云容器里手填票数或复制登录信息。
 - 受管端在干净的同一主干上用 `receive` 校验候选。云端用 `confirm` 回读发布结果。命令、失败处理及 AWS 边界见 [交付说明](docs/cloud-delivery.md)。
 
 ## 中澳共享改动

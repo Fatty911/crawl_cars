@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -228,6 +229,220 @@ def confirm(root, revision, base, tree):
     return {"state": "REMOTE_TREE_MATCH", "commit": revision, "tree": tree}
 
 
+REPO = "Fatty911/crawl_cars"
+GATEWAY = "https://aws.jiucai.eu.org/cloud-mesh/v1/"
+PUBLIC_HEAD = "https://api.github.com/repos/" + REPO + "/commits/main"
+
+
+ACTIONS_URL = "https://api.github.com/repos/" + REPO + "/actions/runs?event=push&branch=main&per_page=100&head_sha="
+
+
+def exchange(url, credential=None, payload=None):
+    import urllib.request
+
+    class FixedOrigin(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    if credential:
+        require(re.fullmatch(re.escape(GATEWAY) + r"(?:policy|review|jobs/[a-f0-9]{24}|publish)", url),
+                "unexpected gateway URL")
+    else:
+        actions = re.fullmatch(re.escape(ACTIONS_URL) + "[0-9a-f]{40}", url)
+        require((url == PUBLIC_HEAD or actions) and payload is None, "unexpected remote check")
+    body = None if payload is None else json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(url, data=body, headers={"Accept": "application/json",
+                                                           "Content-Type": "application/json"})
+    if credential:
+        request.add_unredirected_header("Authorization", "Bearer " + credential)
+    try:
+        with urllib.request.build_opener(FixedOrigin()).open(request, timeout=90) as reply:
+            require(reply.geturl() == url, "unexpected response origin")
+            raw = reply.read(2**20+1)
+            require(len(raw) <= 2**20, "response too large")
+            obj = json.loads(raw)
+            require(isinstance(obj, dict), "unexpected response")
+            return obj
+    except (OSError, ValueError, RecursionError, http.client.HTTPException) as error:
+        status = getattr(error, "code", None)
+        raise MeshError("request failed or uncertain; check existing job before retrying"
+                        + (f" (HTTP {status})" if type(status) is int else "")) from None
+
+
+def cloud_policy(credential):
+    require(credential, "configure the domain-restricted CLOUD_MESH_TOKEN network secret")
+    obj = exchange(GATEWAY + "policy", credential)
+    require(obj.get("service") == "cloud-mesh-gateway" and obj.get("harness") == "codex-cloud"
+            and obj.get("allow_publish") is True and obj.get("allowed_tools") == ["codex"]
+            and obj.get("allowed_families") == ["openai"], "wrong gateway role or permissions")
+    return {"state": "GATEWAY_READY", "repository_admission": "not_yet_verified"}
+
+
+def check_job(job, candidate, model, effort, expected_id=None):
+    job_id = job.get("job_id")
+    require(isinstance(job_id, str) and re.fullmatch(r"[0-9a-f]{24}", job_id)
+            and (expected_id is None or expected_id == job_id), "unexpected job")
+    expected = {**candidate, "diff_sha256": candidate["stage"], "repo_full_name": REPO,
+                "branch": "main", "author_tool": "codex", "author_family": "openai",
+                "author_model_key": model, "author_effort": effort}
+    require(all(job.get(key) == value for key, value in expected.items()), "job identity or candidate drift")
+    return job_id
+
+
+def push_checks(revision):
+    # A repeated read never submits a second job. A missing or truncated result
+    # cannot establish success, even if the repository currently has a green badge.
+    require(isinstance(revision, str) and re.fullmatch("[0-9a-f]{40}", revision), "invalid commit")
+    try:
+        data = exchange(ACTIONS_URL + revision)
+    except MeshError:
+        return "unavailable"
+    rows = data.get("workflow_runs")
+    if (not isinstance(rows, list) or type(data.get("total_count")) is not int
+            or len(rows) != data["total_count"] or len(rows) > 100):
+        return "unverified"
+    seen = set()
+    waiting = False
+    for row in rows:
+        if (not isinstance(row, dict) or row.get("head_sha") != revision
+                or row.get("event") != "push" or row.get("head_branch") != "main"
+                or not isinstance(row.get("path"), str)):
+            return "unverified"
+        seen.add(row["path"])
+        if row.get("status") != "completed":
+            waiting = True
+        elif row.get("conclusion") != "success":
+            return "not_successful"
+    required = {".github/workflows/ci.yml", ".github/workflows/markdown-privacy.yml"}
+    return "pending" if waiting or not required.issubset(seen) else "observed_success"
+
+
+def confirm_cloud(revision, candidate):
+    require(isinstance(revision, str) and re.fullmatch("[0-9a-f]{40}", revision), "invalid commit")
+    remote = exchange(PUBLIC_HEAD)
+    require(remote.get("sha") == revision and
+            [row.get("sha") for row in remote.get("parents", [])] == [candidate["base"]] and
+            remote.get("commit", {}).get("tree", {}).get("sha") == candidate["tree"],
+            "independent GitHub readback failed; keep job for reconciliation")
+    return {"state": "REMOTE_TREE_MATCH", "commit": revision, "ci": push_checks(revision),
+            "actions": "https://github.com/" + REPO + "/actions"}
+
+
+def reserve(path, data):
+    require(not os.path.lexists(path), "previous intent exists; reconcile it, do not resubmit")
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+        stream.write(json.dumps(data, sort_keys=True).encode())
+        stream.flush()
+        os.fsync(stream.fileno())
+    if os.name != "posix":
+        return
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def cloud_tests(root):
+    for cmd in ([sys.executable, "-m", "pytest", "tests"],
+                ["node", "--test", "tests/pages_ui.test.js", "tests/oem_edge.test.mjs"]):
+        require(subprocess.run(cmd, cwd=root, timeout=1800, check=False).returncode == 0,
+                "cloud tests failed")
+
+
+def private_job_dir(root, candidate):
+    require(os.name == 'posix', 'Codex Cloud requires a private POSIX home')
+    state = Path.home() / ".local/state/codex-mesh" / candidate["stage"]
+    require(state.resolve() == state and not state.is_relative_to(root), "unsafe job directory")
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = state.stat()
+    require(info.st_uid == os.getuid() and not info.st_mode & 0o077, "private job directory required")
+    return state
+
+
+def deliver_cloud(root, options, credential):
+    import base64
+    import time
+
+    require(setup(root)["mode"] == "handoff", "keep local managed review and hooks")
+    require(re.fullmatch(r"openai/gpt-[a-zA-Z0-9.-]+", options.model)
+            and re.fullmatch(r"[a-z]{2,15}", options.effort), "use the real native Codex identity")
+    require(0 < len(options.goal.strip()) <= 4000 and 0 < len(options.message.strip()) <= 500,
+            "a non-secret review goal and commit message are required")
+    cloud_policy(credential)
+    candidate = snapshot(root)
+    require(candidate["stage"] == options.stage, "different handoff")
+    state = private_job_dir(root, candidate)
+    job_file = state / "job.json"
+    expected = {**candidate, "model": options.model, "effort": options.effort,
+                "purpose": hashlib.sha256(json.dumps([options.goal, options.message]).encode()).hexdigest()}
+
+    def clean():
+        require(not git(root, "diff", "--name-only")
+                and not git(root, "ls-files", "--others", "--exclude-standard"),
+                "unstaged or unknown files in candidate")
+        require(snapshot(root) == candidate, "staged snapshot changed")
+
+    def validate(job, job_id=None):
+        return check_job(job, candidate, options.model, options.effort, job_id)
+
+    if job_file.exists():
+        require(job_file.resolve() == job_file and job_file.stat().st_size <= 2048,
+                "invalid job record")
+        saved = json.loads(job_file.read_bytes())
+        job_id = saved.pop("job_id")
+        require(saved == expected and re.fullmatch(r"[a-f0-9]{24}", job_id), "different pending intent")
+    else:
+        require(not os.path.lexists(state / "request.json"), "submission unacknowledged; reconcile first")
+        clean()
+        for path in git(root, "diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD").split(b"\0"):
+            require(not re.search(rb"(?i)(^|/)(\.env($|\.)|secrets?(/|$)|auth\.json$|.*\.(pem|pfx|key)$)", path),
+                    "sensitive path requires separate private review")
+        require(exchange(PUBLIC_HEAD).get("sha") == candidate["base"], "update to current GitHub main")
+        cloud_tests(root)
+        clean()
+        with tempfile.TemporaryDirectory(dir=state) as private:
+            path = Path(private) / "approved.patch"
+            manifest = export(root, path)
+            require(all(manifest[k] == v for k, v in candidate.items()), "handoff changed")
+            require(0 < path.stat().st_size <= 5 * 1024 * 1024, "patch size outside gateway limit")
+            patch = path.read_bytes()
+        require(hashlib.sha256(patch).hexdigest() == manifest["sha256"], "private patch changed")
+        reserve(state / "request.json", expected)
+        job = exchange(GATEWAY + "review", credential, {
+            **candidate, "repo": REPO, "goal": options.goal, "author_tool": "codex",
+            "author_model": options.model, "author_effort": options.effort,
+            "patch_b64": base64.b64encode(patch).decode("ascii"),
+            "patch_sha256": manifest["sha256"], "wait_seconds": 0,
+        })
+        job_id = validate(job)
+        reserve(job_file, {**expected, "job_id": job_id})
+    print(json.dumps({"job_id": job_id, "stage": candidate["stage"]}), flush=True)
+    deadline = time.monotonic() + 1800
+    while True:
+        job = exchange(GATEWAY + "jobs/" + job_id, credential)
+        validate(job, job_id)
+        status = job.get("status")
+        if status == "PUBLISHED":
+            publication = job.get("publish") or {}
+            require(publication.get("tree_sha") == candidate["tree"] and
+                    publication.get("branch") == "main", "gateway publication mismatch")
+            return confirm_cloud(publication.get("commit_sha"), candidate)
+        if status == "REVIEW_PASS" and not os.path.lexists(state / "publish.json"):
+            clean()
+            require(exchange(PUBLIC_HEAD).get("sha") == candidate["base"], "main advanced since review")
+            clean()
+            reserve(state / "publish.json", {"job_id": job_id, **expected})
+            result = exchange(GATEWAY + "publish", credential, {
+                "job_id": job_id, "diff_sha256": candidate["stage"], "commit_message": options.message})
+            validate(result, job_id)
+            continue
+        require(status in ("RUNNING", "PUBLISHING", "REVIEW_PASS"),
+                "gateway did not confirm completion; inspect the original job")
+        require(time.monotonic() < deadline, "job pending; rerun the same command to check status")
+        time.sleep(8)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     actions = p.add_subparsers(dest="action", required=True)
@@ -247,13 +462,22 @@ def main():
     for child in (take, verify):
         child.add_argument("--base", required=True)
         child.add_argument("--tree", required=True)
+    actions.add_parser("cloud-check")
+    delivery = actions.add_parser("cloud-deliver")
+    for field in ("model", "effort", "stage", "goal", "message"):
+        delivery.add_argument("--" + field, required=True)
     args = p.parse_args()
+    credential = os.environ.pop("CLOUD_MESH_TOKEN", None)
     root = Path(__file__).resolve().parents[1]
     try:
         require(Path(os.fsdecode(git(root, "rev-parse", "--show-toplevel").strip())).resolve() == root,
                 "not the repository root")
         if args.action in ("setup", "status"):
             result = setup(root, install=args.action == "setup")
+        elif args.action == "cloud-check":
+            result = cloud_policy(credential)
+        elif args.action == "cloud-deliver":
+            result = deliver_cloud(root, args, credential)
         elif args.action == "handoff":
             result = handoff(root)
         elif args.action == "require-managed":
