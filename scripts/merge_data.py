@@ -11210,6 +11210,66 @@ def diff(autohome_rows, dongchedi_rows, all_fields):
 
 
 
+_RADIUS_KEYS = {"最小转弯半径", "最小转弯半径(m)", "最小转弯半径[米]", "最小转弯半径_m_"}
+_PAGE_MEASUREMENTS = _RADIUS_KEYS | {"6万公里保养总成本预估", "6万公里保养总成本预估(元)"}
+
+
+def _fill_comparison_radii(rows, feed):
+    """Use reviewed page observations only for unique, matching, still-empty DCD trims."""
+    if not isinstance(feed, dict) or feed.get("version") != 1 or not isinstance(feed.get("records"), list):
+        return
+    try:
+        if date.fromisoformat(feed["observedOn"]) > date.today():
+            return
+    except (KeyError, ValueError, TypeError):
+        return
+    targets, records = {}, {}
+    for row in rows:
+        ids = {str(row[k]) for k in PROVIDER_SKU_ID_FIELDS["懂车帝"] if _valid_provider_id(row.get(k))}
+        if len(ids) != 1:
+            continue
+        native = ids.pop()
+        targets[native] = row if native not in targets else None
+    for item in feed["records"]:
+        if isinstance(item, dict):
+            native = str(item.get("id", ""))
+            records[native] = item if native not in records else None
+    for native, item in records.items():
+        row = targets.get(native)
+        if not row or not item or not re.fullmatch(r"[1-9]\d{0,11}", native):
+            continue
+        url = re.fullmatch(r"https://www\.dongchedi\.com/auto/params-carIds-([1-9]\d{0,11}(?:-[1-9]\d{0,11}){0,19})",
+                           str(item.get("url", "")))
+        value = re.fullmatch(r"(\d+(?:\.\d+)?)m", str(item.get("最小转弯半径", "")))
+        if not url or url[1].split("-").count(native) != 1 or not value or not 2 <= float(value[1]) <= 15:
+            continue
+        edition = str(row.get("车型名称", "")).removeprefix(str(row.get("车系", ""))).strip()
+        edition = edition.removeprefix(str(row.get("年款", "")) + "款").strip()
+        if (not edition or edition != item.get("name") or not item.get("series") or row.get("车系") != item.get("series")
+                or not re.fullmatch(r"20\d{2}", str(item.get("year", "")))
+                or not re.fullmatch(r"\d+(\.\d+)?", str(item.get("price", "")))
+                or str(row.get("年款")) != item.get("year") or str(row.get("车系ID")) != item.get("seriesId")
+                or _price_norm(row.get("官方指导价")) != item.get("price")):
+            continue
+        if all(str(row.get(key, "") or "").strip() in ("", "-", "—", "待查", "未知") for key in _RADIUS_KEYS):
+            row["最小转弯半径"] = value[0]
+
+
+def _measurement_reports(entries):
+    # A legacy undifferentiated scalar cannot be assigned to everyone in the SKU.
+    buckets = {}
+    for source, text in entries:
+        if canonical_value(text) in ("-", "待查", "未知", "暂无", "未公布", "未提供", "N/A", "—"):
+            continue
+        names = atomic_source_names(source)
+        supplied = _folded_source_buckets(text, names if len(names) == 1 else [])
+        _merge_source_buckets(buckets, supplied)
+    # Keep unattributed segments first so they cannot inherit a named prefix.
+    if "" in buckets:
+        buckets = {"": buckets[""], **buckets}
+    return _render_source_buckets(buckets) or "-"
+
+
 def merge_source_rows(source_rows):
 
 
@@ -11364,6 +11424,8 @@ def merge_source_rows(source_rows):
 
 
 
+        elif key in _PAGE_MEASUREMENTS and len(source_rows) > 1:
+            merged[key] = _measurement_reports((source, raw) for source, raw, _ in values)
         elif len({norm_val for _, _, norm_val in values}) == 1:
 
 
@@ -14087,6 +14149,9 @@ def _merge_existing_with_source(current, current_source, source_name, incoming):
 
 
         added = str(incoming.get(key, "") or "")
+        if key in _PAGE_MEASUREMENTS:
+            result[key] = _measurement_reports([(current_source, existing), (source_name, added)])
+            continue
 
 
 
@@ -18110,6 +18175,9 @@ def main():
 
 
     dongchedi_rows = normalize_attribute_keys(dongchedi_rows)
+    observations = Path(__file__).resolve().parents[1] / "docs" / "trim-observations.json"
+    if observations.is_file():
+        _fill_comparison_radii(dongchedi_rows, json.loads(observations.read_bytes()).get("comparisonPages"))
 
 
 

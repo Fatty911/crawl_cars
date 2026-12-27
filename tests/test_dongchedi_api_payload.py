@@ -113,6 +113,50 @@ class DongchediApiPayloadTest(unittest.TestCase):
         self.assertEqual(calls[0][1], {"no_sales": 1})
         self.assertEqual(calls[1][1], {"car_id_list": "256890,256891"})
 
+    def test_comparison_joins_reordered_ids_and_only_fills_named_missing_scalars(self):
+        series = dict(id="3504", name="银河E5", brand="吉利银河")
+        cars = [dict(car_id=n, series_id=3504, series_name="银河E5", car_name=f"版本{n}",
+                     car_year="2026", official_price="12万", info={"energy": {"value": "纯电动"}})
+                for n in (31, 32)]
+        cars[1]["info"]["r"] = {"value": "5.9m"}
+        props = [dict(key="r", text="最小转弯半径"), dict(key="cost", text="6万公里保养总成本预估"),
+                 dict(key="trunk", text="前部行李舱容积(L)"), dict(key="other", text="最小转弯直径")]
+        table = dict(properties=props, car_info=[
+            dict(car, info=dict(r=dict(value=f"5.{n}m"), cost=dict(value="1234元"),
+                                trunk=dict(value="50"), other=dict(value="10m")))
+            for n, car in reversed(list(enumerate(cars, 1)))])
+
+        def html():
+            data = json.dumps(dict(props=dict(pageProps=dict(rawData=table))))
+            return f'<script type="application/json" id="__NEXT_DATA__">{data}</script>'
+
+        api = [dict(status=0, data=dict(list=[dict(info=dict(id=n)) for n in (31, 32)])),
+               dict(status="success", data=dict(car_info=cars, properties=props[:1]))]
+        with mock.patch.object(self.module, "_request_dongchedi_json", side_effect=api), \
+                mock.patch("requests.get") as get:
+            response = get.return_value.__enter__.return_value
+            response.status_code = 200
+            response.iter_content.return_value = [html().encode()]
+            payload = self.module.fetch_series_entity_payload(series)
+            self.assertTrue(get.call_args.args[0].endswith("/params-carIds-31-32"))
+            self.assertFalse(get.call_args.kwargs["allow_redirects"])
+        Path(self.module.dcd_json_dir, "3504.json").write_text(json.dumps(payload), encoding="utf8")
+        rows, headers = self.module.parse_config_pages([series])
+        self.assertEqual([r["最小转弯半径"] for r in rows], ["5.1m", "5.9m"])
+        self.assertEqual(rows[0]["6万公里保养总成本预估"], "1234元")
+        self.assertEqual(rows[1]["前部行李舱容积(L)"], "50")
+        self.assertNotIn("最小转弯直径", headers)
+        by_id = {str(c["car_id"]): c for c in cars}
+        bad = table["car_info"][0]
+        bad["info"]["r"]["value"] = "4.5m（特定模式）"
+        self.assertNotIn("最小转弯半径", self.module._comparison_readings(html(), by_id)["32"])
+        for change in [dict(car_year="2025"), dict(car_id=31), dict(series_id=1), dict(official_price="10万")]:
+            with mock.patch.dict(bad, change), self.assertRaises(ValueError):
+                self.module._comparison_readings(html(), by_id)
+        for invalid in ["", '<script id="__NEXT_DATA__">{"page":"/login-required"}</script>']:
+            with self.assertRaises(ValueError):
+                self.module._comparison_readings(invalid, by_id)
+
     def test_trim_budget_rejects_before_fetching_entity_config(self):
         calls = []
 

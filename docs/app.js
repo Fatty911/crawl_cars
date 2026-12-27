@@ -2987,7 +2987,41 @@ const CarsCore = (() => {
     });
   }
 
-  function fieldAudit(row, aliases, reverseAliases) {
+  var RADIUS = "最小转弯半径(m)";
+  var FIELD_PROVIDERS = ["汽车之家","懂车帝","易车"];
+
+  // Compare the source trim, before the SKU display name gains another
+  // provider's range/drive suffix. A duplicate ID cannot identify a row.
+  function comparisonPagesFor(rows, feed) {
+    var result = new Map();
+    var records = CarsCore.uniqueIndex(datedRecords(feed), item=>item?.id);
+    if (!records.size) { return result; }
+    var owners = CarsCore.uniqueIndex(rows.flatMap(row=>(row[SKU_SOURCE_LINKS] || [])
+      .filter(link=>link.source==="懂车帝" && records.get(link.id)).map(link=>({row,id:link.id}))), x=>x.id);
+    owners.forEach(function (owner, id) {
+      if (!owner) { return; }
+      var record=records.get(id), row=owner.row;
+      var url=/^https:\/\/www\.dongchedi\.com\/auto\/params-carIds-([1-9]\d{0,11}(?:-[1-9]\d{0,11}){0,19})$/.exec(record.url);
+      var value=/^(\d+(?:\.\d+)?)m$/.exec(record["最小转弯半径"]);
+      if (!url || url[1].split("-").filter(x=>x===id).length!==1 || !value || !officialScalar(RADIUS,value[1]) ||
+          typeof record.name!=="string" || !record.name || !record.series || !/^\d+(\.\d+)?$/.test(record.price) ||
+          !/^20\d\d$/.test(record.year) || !/^[1-9]\d{0,11}$/.test(record.seriesId) ||
+          record.series!==row["车系"] || record.year!==modelYear(row) ||
+          priceSegment(row["官方指导价"])!==priceSegment(record.price)) { return; }
+      var inputs=(row[SKU_INPUTS] || []).filter(item=>skuSourceLinks(item).some(link=>
+        link.source==="懂车帝" && link.id===id));
+      if (inputs.length!==1) { return; }
+      var item=inputs[0];
+      if (!rowHasSource(item,"懂车帝") || String(item["车系ID"])!==record.seriesId ||
+          item["车系"]!==record.series || modelYear(item)!==record.year ||
+          makerTrimKey(item["车系"],item["车型名称"],item["官方指导价"])!==
+          makerTrimKey(record.series,record.name,record.price)) { return; }
+      result.set(row,{url:record.url,text:value[0],date:feed.observedOn});
+    });
+    return result;
+  }
+
+  function fieldAudit(row, aliases, reverseAliases, page) {
     var items = row[SKU_INPUTS] || [];
     var reports = new Map();
     var notes = new Map();
@@ -3097,11 +3131,29 @@ const CarsCore = (() => {
         });
       });
     });
+    if (page) {
+      var prior=reports.get(RADIUS) || [];
+      if (prior.some(f=>f.source==="懂车帝" || !measurementPatterns.get(RADIUS).test(f.text))) {
+        page=null;
+      } else {
+        add(RADIUS,"懂车帝",page.text,"懂车帝参数页 · "+page.text);
+        if (!prior.length) { row[RADIUS]=measurementValue(RADIUS,page.text); }
+      }
+    }
     presentWarranties.forEach(function (key) {
       if (!reports.has(key) && ((OWNER_TERMS[key] && reports.has(OWNER_TERMS[key])) ||
           (key==="整车质保" && reports.has(CORE_WARRANTY)))) { delete row[key]; }
     });
+    // Keep simple source labels apart from the heavier disagreement records.
+    var origins = [[],[],[]];
     reports.forEach(function (facts, column) {
+      if (measurementPatterns.has(column) || column==="风阻系数(Cd)") {
+        notes.set(column,{column,facts,status:"原始记录"});
+      }
+      if (facts.length===1 && String(row[column])===facts[0].text) {
+        var slot=FIELD_PROVIDERS.indexOf(facts[0].source);
+        if (slot>=0) { origins[slot].push(column); }
+      }
       if (SCOPED_SPECS.has(column)) {
         // Reconcile these after attaching the exact provider/trim option records.
         notes.set(column,{column,facts,status:"原始记录"});
@@ -3204,7 +3256,13 @@ const CarsCore = (() => {
         return;
       }
       if (groups.size === 1 && Array.from(groups.values())[0].size >= 2 &&
-          Array.from(groups.values().next().value).every(function (name) { return links.has(name); })) { witnesses += 1; }
+          Array.from(groups.values().next().value).every(function (name) { return links.has(name); })) {
+        witnesses += 1;
+        for (var name of groups.values().next().value) {
+          var slot=FIELD_PROVIDERS.indexOf(name);
+          if (slot>=0) { origins[slot].push(column); }
+        }
+      }
       if (CYCLE_MEASUREMENT_COLUMNS.has(column)) {
         var labeled = new Set(facts.filter(function (f) { return f.text.includes(":"); })
           .map(function (f) { return f.text.split(":").pop(); }));
@@ -3406,7 +3464,10 @@ const CarsCore = (() => {
       row[YEAR_INPUTS]=items;
     }
     delete row[SKU_INPUTS];
-    row[AUDIT] = {notes:notes, agrees:witnesses};
+    if (page && notes.has(RADIUS)) {
+      evidenceReference(notes.get(RADIUS),"懂车帝参数页 · "+page.date+" · "+page.text,[page.url]);
+    }
+    row[AUDIT] = {notes:notes, agrees:witnesses, origins};
     reconcileHybridOutputs(row,items);
     return row;
   }
@@ -10017,7 +10078,8 @@ const CarsCore = (() => {
 
   function compareNamedSources(column, note, value) {
     if (!note.official?.trimVerified) { return; }
-    var normal=column==="车载智能芯片" ? cockpitPart : text=>officialScalar(column,String(text));
+    var normal=column==="车载智能芯片" ? cockpitPart : text=>officialScalar(column,
+      column===RADIUS ? String(text).replace(/\s*(m|米)$/i,"") : String(text));
     var target=normal(value);
     if (!target) { return; }
     var bySource=new Map();
@@ -10844,6 +10906,22 @@ const CarsCore = (() => {
 
   function reconcileDifferences(row) {
     var records=row[MANUFACTURER_REPORTS];
+    // A single provider can also be corroborated or contradicted by the OEM.
+    for (var key of [RADIUS,"风阻系数(Cd)"]) {
+      var report=row[AUDIT].notes.get(key), refs=records?.get(key);
+      if (!report?.facts?.length || flagged(report) || report.resolution || !refs?.length ||
+          !refs.every(r=>r.reference?.trimVerified)) { continue; }
+      var scalar=officialScalar(key,refs[0].value);
+      if (!scalar || !refs.every(r=>officialScalar(key,r.value)===scalar)) { continue; }
+      var readings=report.facts.map(f=>officialScalar(key,key===RADIUS ? f.text.replace(/\s*(m|米)$/i,"") : f.text));
+      if (!readings.every(Boolean)) { continue; }
+      if (readings.every(v=>v===scalar)) {
+        report.official=Object.assign({},refs[0].reference,{exact:refs[0].exact,comparison:"与官网车款参数一致"});
+        report.status="官网核实";
+      } else {
+        report.status="冲突";
+      }
+    }
     row[AUDIT].notes.forEach(function(note,column) {
       if (!flagged(note)) { return; }
       var group=records?.get(column.replace(/数量\(个\)$/,"数量")) || [];
@@ -11915,13 +11993,15 @@ const CarsCore = (() => {
     if (!evidence || !evidence.notes.size) { return; }
     evidence.notes.forEach(function (note, column) {
       var adopted=["official","official-backfill","series-reference","layers","trim","powertrain","cycle","cross-check"].includes(note.resolution?.kind);
-      if (!flagged(note) && !adopted) { return; }
+      var verified=note.status==="官网核实" || (note.checkLinks?.length && column===RADIUS);
+      if (!flagged(note) && !adopted && !verified) { return; }
       var block = document.createElement("div");
       block.className = "fact-evidence";
       var label = document.createElement("b");
-      label.textContent = column + " · " + (adopted ? "" : "⚠ ") + note.status;
+      var status=verified && note.status==="原始记录" ? measurementSource(note) : note.status;
+      label.textContent = column + " · " + (flagged(note) ? "⚠ " : "") + status;
       block.appendChild(label);
-      if (!adopted && note.facts.length) {
+      if (!adopted && flagged(note) && note.facts.length) {
         var labels = new Map();
         note.facts.forEach(function (f) {
           if (!labels.has(f.source)) { labels.set(f.source,new Set()); }
@@ -12034,6 +12114,35 @@ const CarsCore = (() => {
     td.appendChild(list);
   }
 
+  function measurementSource(note) {
+    var names=new Set(note.facts.map(f=>f.source).filter(s=>FIELD_PROVIDERS.includes(s)));
+    if (!names.size || note.facts.some(f=>f.source==="来源未细分") && names.size===1) { return "来源未细分"; }
+    return names.size>1 ? "多源一致" : "单源提供";
+  }
+
+  function showFieldSource(td, note, row, column) {
+    var names=FIELD_PROVIDERS.filter((source,i)=>row[AUDIT]?.origins?.[i].includes(column));
+    var measure=measurementPatterns.has(column) || column==="风阻系数(Cd)";
+    if (measure && note?.facts?.length) {
+      names=Array.from(new Set(note.facts.map(f=>f.source).filter(s=>FIELD_PROVIDERS.includes(s))));
+    }
+    var status="";
+    if (flagged(note)) { status=note.status; }
+    else if (note?.official?.trimVerified && (note.status==="官网核实" ||
+        ["official","official-backfill"].includes(note.resolution?.kind))) { status="官网核实"; }
+    else if (note?.resolution) { return; }
+    else if (measure && note?.facts?.length) { status=measurementSource(note); }
+    else if (names.length>1) { status="多源一致"; }
+    else if (names.length) { status="单源提供"; }
+    if (!status) { return; }
+    var summary=status+(names.length ? " · "+names.join("、") : "");
+    td.title=[td.title,summary,...(note?.checks || [])].filter(Boolean).join("\n");
+    // Generated text stays outside clipboard, numeric sorting and CSV values.
+    if (measure && !flagged(note)) {
+      td.dataset.fieldSource=status==="单源提供" ? names[0] : status;
+    }
+  }
+
   function renderFactCell(td, text, note, row, column, width) {
     if (columnType(column)==="equipment" || column===ENTRY) {
       var observation=String(row[column] || "");
@@ -12056,6 +12165,7 @@ const CarsCore = (() => {
       td.title=[td.title,note.comparison,note.official?.comparison,note.official?.url,...(note.evidence || [])]
         .filter(Boolean).join("\n");
     }
+    if (text && text!=="-") { showFieldSource(td,note,row,column); }
     if (column==="导航辅助驾驶" && row[ROAD_FACTS]) {
       var evidence=row[ROAD_FACTS];
       td.title="● 标配　○ 选配　？ 未注明标配或选配　× 不支持"+(evidence.source ? "\n分项依据 "+evidence.source : "");
@@ -15048,8 +15158,9 @@ const CarsCore = (() => {
     var aliases = Object.assign(Object.create(null), columnAliasMap());
     var reversed = Object.create(null);
     Object.keys(aliases).forEach(function (name) { reversed[aliases[name]] = true; });
+    var pages=comparisonPagesFor(state.rows,state.trimObservations?.comparisonPages);
     state.rows.forEach(function (row) {
-      fieldAudit(row, aliases, reversed);
+      fieldAudit(row, aliases, reversed, pages.get(row));
       finalizeQuotes(row);
     });
     restoreRangeCycles(state.rows,inputRows);

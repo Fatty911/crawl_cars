@@ -1,6 +1,32 @@
 {
   "version": 1,
   "observedOn": "2026-12-26",
+  "comparisonPages": {
+    "version": 1,
+    "observedOn": "2026-12-27",
+    "records": [
+      {
+        "id": "91486",
+        "seriesId": "4870",
+        "series": "智己L7",
+        "year": "2024",
+        "name": "MAX 超长续航版",
+        "price": "29.99",
+        "url": "https://www.dongchedi.com/auto/params-carIds-91486",
+        "最小转弯半径": "5.4m"
+      },
+      {
+        "id": "257036",
+        "seriesId": "3352",
+        "series": "小鹏P7",
+        "year": "2025",
+        "name": "750 四驱 Max",
+        "price": "24.38",
+        "url": "https://www.dongchedi.com/auto/params-carIds-257034-257035-257036-250722",
+        "最小转弯半径": "5.95m"
+      }
+    ]
+  },
   "records": [
     {
       "source": "汽车之家",

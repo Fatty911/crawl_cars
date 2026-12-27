@@ -8954,6 +8954,45 @@ test("IM generations require matching range, battery and drive, without equating
   }
 });
 
+test("comparison page measurements bind to exact DCD trims and participate in radius filtering", () => {
+  const {hooks:h}=catalogueApp(), field="最小转弯半径(m)";
+  const saved=JSON.parse(fs.readFileSync(path.join(__dirname,"../docs/trim-observations.json"),"utf8"));
+  const feed={...saved.comparisonPages,observedOn:"2025-12-27"};
+  h.state.trimObservations={comparisonPages:feed};
+  const cars=feed.records.filter(x=>["91486","257036"].includes(x.id)).map(x=>({
+    ...row("汽车之家+懂车帝",+x.year,x.series+" "+x.year+"款 "+x.name),车系:x.series,车系ID:x.seriesId,
+    车款ID_汽车之家:x.id==="91486"?"66834":"76791",懂车帝车型ID:x.id,官方指导价:x.price+"万"
+  }));
+  h.initializeRows(cars);
+  const condition=h.state.config.conditions.find(c=>c.id==="turning_radius");
+  for (const [series,expected] of [["智己L7",5.4],["小鹏P7",5.95]]) {
+    const car=h.state.rows.find(c=>c.车系===series), note=h.fieldNotes(car).get(field), td=new FakeElement("td");
+    assert.equal(car[field],expected);
+    assert.equal(h.conditionMatches(car,condition),expected<=5.7);
+    assert.equal(note.facts.length,1);
+    assert.ok(note.checkLinks[0].includes(car.懂车帝车型ID));
+    h.renderFactCell(td,String(car[field]),note,car,field,70);
+    assert.equal(td.dataset.fieldSource,"懂车帝");
+    assert.match(td.title,/单源提供 · 懂车帝/);
+  }
+  const p7=cars.find(r=>r.车系==="小鹏P7");
+  for (const patch of [{车型名称:"750 四驱鹏翼 Ultra"},{年款:"2024"},{官方指导价:"30万"},{车系ID:"999"}]) {
+    h.initializeRows([{...p7,...patch}]);
+    assert.equal(h.state.rows[0][field],undefined);
+  }
+  for (const [raw, label] of [["汽车之家:5.95","多源一致"],["懂车帝:5.7","懂车帝"],["汽车之家:6.1","冲突"]]) {
+    h.initializeRows([{...p7,最小转弯半径:raw}]);
+    const r=h.state.rows[0], note=h.fieldNotes(r).get(field), td=new FakeElement("td");
+    h.renderFactCell(td,String(r[field]),note,r,field,70);
+    if (label==="冲突") { assert.ok(h.flagged(note)); }
+    else { assert.equal(td.dataset.fieldSource,label); }
+    if (label==="懂车帝") { assert.equal(r[field],5.7); }
+  }
+  feed.records=feed.records.concat(feed.records);
+  h.initializeRows([p7]);
+  assert.equal(h.state.rows[0][field],undefined);
+});
+
 test("laser edition labels keep powertrain and chip variants distinct", () => {
   const {hooks:h}=catalogueApp(), field="车载智能芯片";
   h.state.trimFeeds=[{version:1,documents:[{
@@ -8967,6 +9006,16 @@ test("laser edition labels keep powertrain and chip variants distinct", () => {
   h.initializeRows([{...car,[field]:"汽车之家:高通骁龙8295|易车:高通骁龙8295*2"}]);
   assert.equal(h.state.rows[0]["最小转弯半径(m)"],"5.8");
   assert.equal(h.state.rows[0][field],"高通骁龙8295*2");
+  for (const reading of ["易车:5.8m","汽车之家:6.1"]) {
+    h.initializeRows([{...car,最小转弯半径:reading}]);
+    const radius="最小转弯半径(m)", actual=h.state.rows[0], note=h.fieldNotes(actual).get(radius);
+    assert.equal(Number(actual[radius]),5.8);
+    assert.equal(note.facts[0].text,reading.split(":")[1]);
+    assert.equal(note.official.trimVerified,true);
+    const td=new FakeElement("td");
+    h.renderFactCell(td,"5.8",note,actual,radius,70);
+    assert.equal(td.dataset.fieldSource,"官网核实");
+  }
   for (const name of ["680Ultra激光版","680Ultra+版"]) {
     h.initializeRows([{...car,车型名称:name,[field]:"汽车之家:高通骁龙8295P|易车:高通骁龙8295*2"}]);
     assert.equal(h.state.rows[0]["最小转弯半径(m)"],undefined);

@@ -95,6 +95,37 @@ def test_boolean_capability_domain_is_not_collapsed():
     assert "选装" in text, "选装侧丢了：%r" % text
 
 
+def test_measurement_sources_survive_consensus_and_late_yiche_merge():
+    field = "最小转弯半径"
+    for provider in ("汽车之家", "懂车帝", "易车"):
+        a, b, y = [{field: "5.4m" if s == provider else "-"} for s in ("汽车之家", "懂车帝", "易车")]
+        pair = MD.merge_single_row(a, b)
+        result = MD._merge_existing_with_source(pair, "汽车之家+懂车帝", "易车", y)
+        assert result[field] == provider + ":5.4m"
+    pair = _merge_two(field, "5.4", "5.4m")
+    result = MD._merge_existing_with_source(pair, "汽车之家+懂车帝", "易车", {field: "5.9"})
+    assert result[field] == "汽车之家:5.4|懂车帝:5.4m|易车:5.9"
+    legacy = MD._merge_existing_with_source({field: "5.4"}, "汽车之家+懂车帝", "易车", {field: "5.9"})
+    assert legacy[field] == "5.4|易车:5.9"
+
+
+def test_reviewed_page_requires_one_exact_trim_and_a_missing_radius():
+    item = dict(id="123", seriesId="555", series="示例", name="四驱", price="18.5", year="2025",
+                url="https://www.dongchedi.com/auto/params-carIds-234-123", 最小转弯半径="5.95m")
+    feed = dict(version=1, observedOn="2025-11-01", records=[item])
+    row = dict(懂车帝车型ID="123", 车系ID="555", 车系="示例", 车型名称="示例 2025款 四驱", 年款="2025", 官方指导价="18.50万")
+    for patch in [dict(年款="2024"), dict(车型名称="后驱"), dict(车系ID="5555"), dict(官方指导价="18.8万"),
+                  {"最小转弯半径(m)": "5.7"}]:
+        other = {**row, **patch}
+        MD._fill_comparison_radii([other], feed)
+        assert "最小转弯半径" not in other
+    MD._fill_comparison_radii([row, row.copy()], feed)
+    MD._fill_comparison_radii([row], dict(feed, records=[item, item]))
+    assert "最小转弯半径" not in row
+    MD._fill_comparison_radii([row], feed)
+    assert row["最小转弯半径"] == "5.95m"
+
+
 def test_numeric_divergence_stays_divergent():
     """红线：`6` 与 `5.815m` 是两个源给了两个数，是真分歧，不许当归一问题折掉。"""
     assert MD.canonical_compare("6", "最小转弯半径") != \
