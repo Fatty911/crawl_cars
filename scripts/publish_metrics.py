@@ -10,6 +10,7 @@ import re
 
 from . import aws_raw_bundle as raw
 from . import metric_evidence as me
+from . import dongchedi_grid as grid
 
 
 def previous(site):
@@ -60,7 +61,7 @@ def validate(item):
         raise ValueError("invalid metric reading")
 
 
-def assemble(seed, history, current, tag):
+def assemble(seed, history, current, tag, *, comparisons=()):
     if seed.get("schema") != 1 or not re.fullmatch("[0-9a-f]{64}", seed["baselineSha256"]):
         raise ValueError("invalid seed")
     records = {}
@@ -84,6 +85,18 @@ def assemble(seed, history, current, tag):
                 if not prior["values"].keys() <= item["values"].keys():
                     continue
             records[key] = item
+    # A captured comparison is a page observation, never a successful request
+    # by this AWS batch. Do not replace a previous record or re-date its fields.
+    captured = {}
+    for page in comparisons:
+        for entry in grid.project(page):
+            validate(entry)
+            key = entry["source"], entry["id"]
+            if key in captured:
+                raise ValueError("ambiguous desktop comparison ID")
+            captured[key] = entry
+    for key, entry in captured.items():
+        records.setdefault(key, entry)
     counters = current["collection"] if current else {}
     for row in (counters, seed["collection"]):
         if not isinstance(row, dict) or not all(re.fullmatch("[a-zA-Z][a-zA-Z0-9_]{0,45}", key)
@@ -93,6 +106,8 @@ def assemble(seed, history, current, tag):
         raise ValueError("empty or oversized metric feed")
     return {"schema": 1, "records": [records[key] for key in sorted(records)],
             "collection": {"batch": tag, "current": counters, "seed": seed["collection"],
+                           "desktop": {"pages": len(comparisons), "radii": len(captured),
+                                       "adopted": sum(records[k] == v for k, v in captured.items())},
                            "baselineSha256": seed["baselineSha256"]}}
 
 
@@ -115,7 +130,8 @@ def main():
             if key not in editions or (record["source"] == "懂车帝" and record["id"] not in ids):
                 raise ValueError("metric observation outside raw batch")
     seed = json.loads(Path("config/metric-evidence.json").read_bytes())
-    result = assemble(seed, previous(Path("src-data/published-site")), current, tag)
+    pages = json.loads(Path("config/dongchedi-comparisons.json").read_bytes())
+    result = assemble(seed, previous(Path("src-data/published-site")), current, tag, comparisons=pages)
     encoded = json.dumps([result], ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode()
     if len(encoded) > 16 * 1024 * 1024:
         raise ValueError("metric evidence exceeds the publication budget")
@@ -131,6 +147,8 @@ def main():
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
             out.write("### 本批参数来源\n\n")
+            desktop = result["collection"]["desktop"]
+            out.write(f"- 懂车帝桌面配置表归档 {desktop['pages']} 页，已采用 {desktop['adopted']} 款，单独统计\n")
             out.write(f"- 懂车帝网页请求 {c.get('pageAttempts',0)}，空响应 {c.get('page_empty',0)}，"
                       f"解析到半径 {c.get('pageRadii',0)} 款\n")
             out.write(f"- 太平洋汽车有效配置表 {c.get('pcValidTables',0)}，有补充读数 {c.get('pcTrims',0)} 款\n\n")

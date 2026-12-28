@@ -950,17 +950,26 @@ _PAGE_METRICS = {
 
 def _comparison_readings(html, cars):
     from bs4 import BeautifulSoup
+    from scripts.dongchedi_grid import from_html
 
     soup = BeautifulSoup(html, "html.parser")
     scripts = soup.find_all("script", id="__NEXT_DATA__")
     if not scripts:
+        desktop = from_html(soup, cars)
+        if desktop is not None:
+            return desktop
         return _html_comparison(soup, cars)
     if len(scripts) != 1 or not scripts[0].string:
         raise ValueError("missing comparison table")
     page = json.loads(scripts[0].string)
     if is_login_required_next_data(page):
         raise ValueError("not a public comparison table")
-    raw = page["props"]["pageProps"]["rawData"]
+    desktop = from_html(soup, cars)
+    raw = page["props"]["pageProps"].get("rawData")
+    if not raw and desktop is not None:
+        return desktop
+    if not raw:
+        raise ValueError("missing comparison table")
     fields = {}
     for prop in raw["properties"]:
         key, label = prop.get("key"), str(prop.get("text") or "").strip().replace("（", "(").replace("）", ")")
@@ -987,6 +996,16 @@ def _comparison_readings(html, cars):
             match = re.fullmatch(pattern, text, re.I)
             if match and lower <= float(match[1]) <= upper:
                 result.setdefault(native, {})[label] = text
+    if desktop:
+        from scripts.metric_evidence import RADIUS, _scalar
+        for native, observed in desktop.items():
+            current = result.get(native, {})
+            value = observed["最小转弯半径"]
+            if any(_scalar(RADIUS, current[k]) != _scalar(RADIUS, value)
+                   for k in (RADIUS, "最小转弯半径") if k in current):
+                raise ValueError("comparison radius differs between page and table")
+            if RADIUS not in current:
+                result.setdefault(native, {}).update(observed)
     return result
 
 

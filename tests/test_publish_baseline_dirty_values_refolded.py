@@ -58,6 +58,26 @@ def _row(**over):
     return row
 
 
+def test_partial_dcd_pair_keeps_verified_yiche_fallback_key_without_retiring_ids():
+    base = _row(数据来源="仅易车", 易车上市状态="approved", 车款ID="7001",
+                易车车型ID="7001", 车款ID_易车="7001", 能源类型="纯电动")
+    fresh = dict(base, 数据来源="懂车帝+易车", 车系ID="228", 懂车帝车型ID="8601",
+                 车款ID_懂车帝="8601", 最小转弯半径="5.6m")
+    rows, stats = PB.preserve_partial_rows([base], [fresh])
+    assert stats["candidate_added"] == 0
+    assert len(rows) == 1 and PB.identity_key(rows[0]) == PB.identity_key(base)
+    assert (rows[0]["易车车型ID"], rows[0]["懂车帝车型ID"], rows[0]["最小转弯半径"]) == ("7001", "8601", "5.6m")
+    assert "车系ID" not in rows[0] and fresh["车系ID"] == "228"
+    assert PB.preserve_partial_rows(rows, [fresh])[0] == rows
+    for change in (dict(官方指导价="11万"), dict(品牌="另一品牌"), dict(车型名称="另一版"),
+                   dict(车款ID_易车="7002"), dict(车款ID_懂车帝="8602"),
+                   dict(能源类型="汽油"), dict(车款ID_汽车之家="7001")):
+        assert PB._keep_yiche_identity(base, dict(fresh, **change))["车系ID"] == "228"
+    other = dict(base, 车型名称="另一个旧名称")
+    assert len(PB.preserve_partial_rows([base, other], [fresh])[0]) == 3
+    assert len(PB.preserve_partial_rows([dict(base, 懂车帝车型ID="8602")], [fresh])[0]) == 2
+
+
 def _counts(text):
     return {s: len(re.findall(re.escape(s) + r"\s*[:：]", str(text))) for s in SOURCES}
 

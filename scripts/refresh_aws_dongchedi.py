@@ -53,6 +53,7 @@ def collect(output: Path, targets: list[dict[str, str]], max_trims: int, *, dead
             "collector_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "runtime_sha256": hashlib.sha256((ROOT / "scripts/aws_crawl_runtime.py").read_bytes()).hexdigest(),
             "metric_sha256": hashlib.sha256((ROOT / "scripts/metric_evidence.py").read_bytes()).hexdigest(),
+            "grid_sha256": hashlib.sha256((ROOT / "scripts/dongchedi_grid.py").read_bytes()).hexdigest(),
             "pcauto_sha256": hashlib.sha256((ROOT / "scripts/pcauto_specs.py").read_bytes()).hexdigest(),
         }
         if plan_path.exists():

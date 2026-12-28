@@ -637,6 +637,40 @@ def _dongchedi_id(row):
     return value if re.fullmatch(r"[1-9][0-9]{0,11}", value) else ""
 
 
+def _yiche_id(row):
+    values = {str(row.get(k) or "").strip() for k in ("易车车型ID", "车款ID_易车")} - {"", "-"}
+    if len(values) != 1:
+        return ""
+    native = next(iter(values))
+    return native if re.fullmatch(r"[1-9][0-9]{0,11}", native) else ""
+
+
+def _keep_yiche_identity(base, fresh):
+    """A new DCD series ID must not re-key a published Yiche-only trim."""
+    if (base is None or not missing_value(base.get("车系ID"))
+            or fresh.get("数据来源") != "懂车帝+易车"
+            or base.get("数据来源") not in {"仅易车", "易车+懂车帝"}
+            or not re.fullmatch(r"[1-9][0-9]{0,11}", str(fresh.get("车系ID") or ""))
+            or not _dongchedi_id(fresh) or not _yiche_id(base)
+            or base.get("易车上市状态") != "approved" or fresh.get("易车上市状态") != "approved"):
+        return fresh
+    for row in (base, fresh):
+        if (_yiche_id(row) != _yiche_id(base) or str(row.get("车款ID")) != _yiche_id(base)
+                or any(not missing_value(row.get(k)) for k in ("车款ID_汽车之家", "汽车之家车款ID"))):
+            return fresh
+    if any(not missing_value(base.get(k)) and str(base[k]) != _dongchedi_id(fresh)
+           for k in ("车款ID_懂车帝", "懂车帝车型ID")):
+        return fresh
+    if (not _price_norm(base.get("官方指导价"))
+            or _price_norm(base.get("官方指导价")) != _price_norm(fresh.get("官方指导价"))
+            or model_variant_conflict_reason(base, fresh) or _declared_pair_conflict(base, fresh)):
+        return fresh
+    # Keep both providers' native trim IDs. Only the generic series key
+    # belongs to the incoming DCD record, not to this Yiche publication.
+    projected = {k: v for k, v in fresh.items() if k != "车系ID"}
+    return projected if identity_key(projected) == identity_key(base) else fresh
+
+
 def _published_observation(base, fresh, *, electric_alias=False):
     """Use an established provider key only for an exact, compatible trim."""
     if not base.get("品牌") or base["品牌"] != fresh.get("品牌") or not row_year(base):
@@ -742,7 +776,16 @@ def preserve_partial_rows(
                     return None
         return enrich_baseline_row(base, row, keep_existing_values=True)
 
-    candidate_rows = normalized
+    # A newly paired DCD + Yiche row could otherwise be appended under
+    # a second key and then replace the original during SKU deduplication.
+    existing_keys = Counter(identity_key(row) for row in baseline_rows)
+    incoming_keys = {identity_key(row) for row in normalized}
+    candidate_rows = []
+    for fresh, base in _unique_trim_matches(baseline_rows, normalized, _yiche_id):
+        if (base is not None and existing_keys[identity_key(base)] == 1
+                and identity_key(fresh) not in existing_keys and identity_key(base) not in incoming_keys):
+            fresh = _keep_yiche_identity(base, fresh)
+        candidate_rows.append(fresh)
     output, stats = merge_partial(
         baseline_rows, candidate_rows, identity=identity_key, enrich=enrich_match
     )

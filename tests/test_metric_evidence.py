@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from scripts import collect_metric_gaps as collect
+from scripts import dongchedi_grid as grid
 from scripts import metric_evidence as m
 from scripts import publish_metrics as pub
 
@@ -14,6 +15,96 @@ from scripts import publish_metrics as pub
 def car(**overrides):
     return dict({"车系": "示例5", "年款": "2027", "车型名称": "示例5 2027款 500 Pro",
                  "懂车帝车型ID": "125", "官方指导价": "10.58万", "数据来源": "仅懂车帝"}, **overrides)
+
+
+def _visible_grid():
+    return dict(observedOn="2025-12-01", url=m.PAGE+"125-126",
+                headers=[["/auto/series/65/model-126", "示例5 2027款 500 Max"],
+                         ["/auto/series/65/model-125", "示例5 2027款 500 Pro"]],
+                rows=[["官方指导价", "11.58万", "10.58万"], ["最小转弯半径", "5.18m", "5.29米"]])
+
+
+def test_desktop_queue_is_verified_unique_and_bounded(tmp_path):
+    from scripts import collect_dongchedi_grids as desktop
+    path = tmp_path / "data"
+    path.mkdir()
+    def gap(n):
+        return dict(links=dict(dongchedi=str(n)), series="示例5", year="2027",
+                    trim="500 Pro", price="10.58", missing=[m.RADIUS])
+    rows = [gap(n) for n in range(120, 135)] + [gap(120), gap("../15"),
+            dict(gap(136), missing=[m.COST]), dict(gap(137), price="")]
+    raw = json.dumps(dict(schema=1, gaps=rows)).encode()
+    file = path / "metric-coverage.json"
+    file.write_bytes(raw)
+    ref = dict(path="data/metric-coverage.json", size=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+    (path / "manifest.json").write_text(json.dumps(dict(files=dict(additionalDataAssets=[ref]))))
+    groups = desktop.targets(tmp_path, [_visible_grid()])
+    assert [len(g) for g in groups] == [10, 2]
+    assert set().union(*groups) == {str(n) for n in range(121, 135) if n not in (125, 126)}
+    file.write_bytes(raw.replace(b'120', b'119'))
+    with pytest.raises(ValueError):
+        desktop.targets(tmp_path, [])
+
+
+def test_browser_read_stops_on_wrong_price_or_login():
+    from scripts import collect_dongchedi_grids as desktop
+    from unittest.mock import MagicMock
+    captured = _visible_grid()
+    page = MagicMock()
+    page.url = captured["url"]
+    page.goto.return_value.status = 200
+    page.evaluate.return_value = dict(captured)
+    keys = {str(n): m.edition("示例5", "2027", title, price) for n, title, price in
+            [(125, "500 Pro", "10.58"), (126, "500 Max", "11.58")]}
+    assert desktop.collect_page(page, keys)["rows"] == captured["rows"]
+    with pytest.raises(ValueError, match="different trim"):
+        desktop.collect_page(page, {**keys, "125": keys["126"]})
+    page.url = "https://www.dongchedi.com/login-required"
+    with pytest.raises(ValueError, match="redirected"):
+        desktop.collect_page(page, keys)
+
+
+def test_visible_grid_uses_model_links_and_preserves_automatic_receipts():
+    data = _visible_grid()
+    values = grid.project(data)
+    assert [(v["id"], v["price"], v["values"][m.RADIUS]) for v in values] == [
+        ("126", "11.58", "5.18"), ("125", "10.58", "5.29")]
+    seed = dict(schema=1, baselineSha256="a"*64, records=[record()], collection={})
+    latest = {**values[0], "observedOn": "2025-12-02", "values": {m.RADIUS: "5.4"}}
+    current = {"records": [latest], "collection": {"pageRadii": 1}}
+    result = pub.assemble(seed, [], current, "test", comparisons=[data])
+    assert latest in result["records"] and values[1] in result["records"]
+    assert result["collection"]["current"] == {"pageRadii": 1}
+    assert result["collection"]["desktop"] == {"pages": 1, "radii": 2, "adopted": 1}
+    with pytest.raises(ValueError, match="ambiguous"):
+        pub.assemble(seed, [], None, "test", comparisons=[data, data])
+    data["rows"][1][1:] = ["5.18m（后轮转向）", "直径10.58米"]
+    assert not grid.project(data)
+
+
+def test_rendered_div_table_and_identity_rejections():
+    with patch.object(sys, "argv", ["crawl_dongchedi.py"]):
+        from scripts import crawl_dongchedi as dcd
+    data = _visible_grid()
+    cars = {str(i): dict(car_id=i, series_id="65", series_name="示例5", car_year="2027",
+                        car_name=name, official_price=price)
+            for i, name, price in [(125, "500 Pro", "10.58万"), (126, "500 Max", "11.58万")]}
+    def row(items):
+        return '<div class="table_row__abc">' + ''.join(f"<div>{v}</div>" for v in items) + "</div>"
+    html = row(["共2款"]+[f'<h1><a href="{href}">{title}</a></h1>' for href, title in data["headers"]])
+    html += row(["经销商参考价", "9.5万", "8.5万"]) + "".join(row(items) for items in data["rows"])
+    assert dcd._comparison_readings(html, cars) == {
+        "126": {"最小转弯半径": "5.18m"}, "125": {"最小转弯半径": "5.29m"}}
+    for bad in (html.replace("model-126", "model-125"), html.replace("11.58万", "11.59万"),
+                html.replace("series/65", "series/75"), html.replace("500 Pro", "500 Plus"),
+                html.replace("2027款", "2026款"), html.replace("<div>5.18m</div>", ""),
+                html+row(data["rows"][1]), html+'<script id="__NEXT_DATA__">{"page":"/login-required"}</script>'):
+        with pytest.raises(ValueError):
+            dcd._comparison_readings(bad, cars)
+    for change in (dict(url=m.PAGE+"125-125"), dict(url=m.PAGE+"126-125?key=x"),
+                   dict(observedOn="2999-01-01"), dict(extra="unexpected")):
+        with pytest.raises(ValueError):
+            grid.project(dict(data, **change))
 
 
 def record(**overrides):

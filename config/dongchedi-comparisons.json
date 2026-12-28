@@ -1,0 +1,80 @@
+[
+  {
+    "headers": [
+      [
+        "/auto/series/25682/model-264301",
+        "零跑Lafa5 2027款 560 Pro"
+      ]
+    ],
+    "rows": [
+      [
+        "官方指导价",
+        "10.58万"
+      ],
+      [
+        "最小转弯半径",
+        "5.17m"
+      ]
+    ],
+    "url": "https://www.dongchedi.com/auto/params-carIds-264301",
+    "observedOn": "2026-12-28"
+  },
+  {
+    "headers": [
+      [
+        "/auto/series/4870/model-91486",
+        "智己L7 2024款 MAX 超长续航版"
+      ]
+    ],
+    "rows": [
+      [
+        "官方指导价",
+        "29.99万"
+      ],
+      [
+        "最小转弯半径",
+        "5.4m"
+      ]
+    ],
+    "url": "https://www.dongchedi.com/auto/params-carIds-91486",
+    "observedOn": "2026-12-28"
+  },
+  {
+    "headers": [
+      [
+        "/auto/series/3352/model-257034",
+        "小鹏P7 2025款 702 Max"
+      ],
+      [
+        "/auto/series/3352/model-257035",
+        "小鹏P7 2025款 820 Max"
+      ],
+      [
+        "/auto/series/3352/model-257036",
+        "小鹏P7 2025款 750 四驱 Max"
+      ],
+      [
+        "/auto/series/3352/model-250722",
+        "小鹏P7 2025款 750 四驱鹏翼 Ultra"
+      ]
+    ],
+    "rows": [
+      [
+        "官方指导价",
+        "20.38万",
+        "22.38万",
+        "24.38万",
+        "30.18万"
+      ],
+      [
+        "最小转弯半径",
+        "5.95m",
+        "5.95m",
+        "5.95m",
+        "5.95m"
+      ]
+    ],
+    "url": "https://www.dongchedi.com/auto/params-carIds-257034-257035-257036-250722",
+    "observedOn": "2026-12-28"
+  }
+]
