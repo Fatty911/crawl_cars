@@ -52,6 +52,10 @@ def test_toyota_aligns_only_complete_powertrain_panels():
             read(bad)
     with pytest.raises(ValueError):
         read(full, "双擎")
+    captured = [("凯美瑞", "汽油", 0, full.encode())]
+    data = tables.refresh(fetch=lambda url: b"{}", gac_render=lambda _: (captured, "TimeoutError"))
+    assert data["pending"]["gac:menu"] == "TimeoutError"
+    assert next(d for d in data["documents"] if d["id"] == "gac:camry-0")["trims"] == read(full)["trims"]
 
 
 def test_byd_menu_includes_tail_models_and_keeps_measured_radius_qualified():

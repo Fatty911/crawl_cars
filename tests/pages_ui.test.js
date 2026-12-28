@@ -6649,12 +6649,21 @@ test("single platform turning radii require independent trim evidence and preser
     return {cell,note,r};
   }
   for (const label of ["汽车之家","易车","懂车帝"]) {
-    const {note,cell}=check([{...car,数据来源:"仅"+label}],[doc]);
+    const {note,cell,r}=check([{...car,数据来源:"仅"+label}],[doc]);
     assert.equal(note.official.url,doc.url);
     assert.equal(cell.dataset.fieldSource,"多源一致");
     assert.match(cell.title,new RegExp(label+"、车企"));
     assert.match(cell.title,/未标年款/);
     assert.equal(note.facts.length,1);
+    const links=()=>{
+      const detail=h.skuDetails(r,r.车型名称);
+      detail.open=true;detail.dispatch("toggle");
+      return descendants(detail).filter(x=>x.tagName==="A" && x.href===note.official.url);
+    };
+    assert.equal(links().length,1);
+    assert.equal(links()[0].rel,"noopener noreferrer");
+    note.official.url="https://example.invalid/forged";
+    assert.equal(links().length,0);
   }
   for (const patch of [{能源类型:"汽油"},{"轴距(mm)":"2824"},{官方指导价:"17.99万"},
        {品牌:"其他"},{车型名称:"2026款 双擎 2.0HE 精英版 改款"}]){

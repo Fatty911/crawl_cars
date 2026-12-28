@@ -93,9 +93,11 @@ def gac_sheet(model, tab, raw, fields, price, plain):
 
 def gac_render(browser, deadline, blocked):
     """Only follow model and powertrain controls actually listed on the official page."""
+    from playwright.sync_api import TimeoutError as PageTimeout
     page = browser.new_page(service_workers="block")
-    page.set_default_timeout(5500)
+    page.set_default_timeout(10000)
     denied = []
+    output = []
     def route(req):
         resource = req.request
         u = urlsplit(resource.url)
@@ -115,7 +117,7 @@ def gac_render(browser, deadline, blocked):
     try:
         page.route("**/*", route)
         page.on("response", observe)
-        response = page.goto(TOYOTA, wait_until="domcontentloaded", timeout=15000)
+        response = page.goto(TOYOTA, wait_until="domcontentloaded", timeout=20000)
         check(response.status == 200 and page.url == TOYOTA)
         page.locator(".version-card-item .ver-name").first.wait_for()
         if page.locator(".cookie-close-btn").count():
@@ -125,7 +127,6 @@ def gac_render(browser, deadline, blocked):
         names = page.locator(".menu-item .car-name-text").all_text_contents()
         choose.click()
         first = page.locator("h1.selected-model-name").inner_text().strip()
-        output = []
         for model in dict.fromkeys([first] + names):
             if model not in GAC_MODELS or not ready():
                 continue
@@ -152,10 +153,22 @@ def gac_render(browser, deadline, blocked):
                         document.querySelector('.tab-btn.active .tab-label')?.innerText.trim()===tab;
                     }""", arg=[tab,old])
                 check(page.url == TOYOTA)
-                page.wait_for_load_state("networkidle")
+                # Analytics can stay active after the table has finished. Only
+                # consider the selected model once headings and cells align.
+                page.wait_for_function("""model=>{
+                  const n=document.querySelectorAll('.version-card-list .version-card-item').length;
+                  const rows=[...document.querySelectorAll('.spec-row-item')].filter(
+                    r=>/^(?:长[×*]宽[×*]高|轴距|最小转弯半径)/.test(r.querySelector('.spec-label')?.innerText.trim()||''));
+                  return n>0 && rows.length>=2 && rows.every(r=>r.querySelectorAll('.spec-val-cell').length===n) &&
+                    document.querySelector('h1.selected-model-name')?.innerText.trim()===model;
+                }""", arg=model)
                 if ready() and page.get_by_text(re.compile("^最小转弯半径")).count():
                     output.append((model, tab, index, page.content().encode('utf8')))
-        return output
+        return output, None if ready() else "budget"
+    except PageTimeout:
+        # No unverified panel can enter output. Keep earlier complete panels
+        # and signal the outage for bounded carry-over of the remaining ones.
+        return output, "TimeoutError"
     finally:
         page.close()
         if denied:

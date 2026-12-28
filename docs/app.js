@@ -12608,6 +12608,7 @@ const CarsCore = (() => {
 
   // Radius-only corroboration runs after supplements. It cannot confer any
   // other equipment, create a trim, or count a second website of the same maker.
+  var RADIUS_SHEET=Symbol("verified radius sheet");
   function radiusSheet(doc, now) {
     if (!doc || typeof doc.id!=="string" || typeof doc.series!=="string" ||
         !Array.isArray(doc.trims) || !doc.trims.length || doc.trims.length>80 ||
@@ -12765,6 +12766,7 @@ const CarsCore = (() => {
       var label=ref.id.startsWith("lexus:") ? "车轮最小转弯半径" :
         hit.trim.measuredRadius ? "实测最小转弯半径" : "最小转弯半径";
       var agrees=Number(hit.reading)===check.value;
+      note[RADIUS_SHEET]={url:ref.url,digest:ref.sha256};
       note.official={url:ref.url,digest:ref.sha256,trimVerified:true,exact:check.dated,value:hit.reading,
         date:new Date(ref.checked*1000).toISOString().slice(0,10),
         comparison:ref.series+" "+hit.trim.name+" · 车企"+label+" "+hit.reading+" m"+(agrees ? "，与平台一致" : "，与平台不一致")+
@@ -13295,8 +13297,10 @@ const CarsCore = (() => {
         block.appendChild(link);
       });
       var reference=note.official || note.relatedScreen;
-      if (reference?.url && proof && (reference.url===proof.url ||
-          proof.seriesFacts?.some(f=>f.field===column && f.url===reference.url && f.sha256===reference.digest))) {
+      var sheet=column===RADIUS && note[RADIUS_SHEET];
+      var radiusProof=sheet && reference?.trimVerified && sheet.url===reference.url && sheet.digest===reference.digest;
+      if (reference?.url && (radiusProof || (proof && (reference.url===proof.url ||
+          proof.seriesFacts?.some(f=>f.field===column && f.url===reference.url && f.sha256===reference.digest))))) {
         var link=document.createElement("a");
         link.href=reference.url;
         link.target="_blank";

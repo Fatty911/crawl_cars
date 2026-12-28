@@ -2599,8 +2599,10 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
                 add(key, lambda c=code, m=mid, a=alias, y=year_name, r=raw_bytes: zeekr_table(c, m, a, y, r))
         if gac_render:
             deadline = step_deadline(35)
-            panels = collect("gac:menu", lambda: gac_render(deadline))
-            if time.monotonic() >= deadline:
+            panels, reason = collect("gac:menu", lambda: gac_render(deadline)) or ([], None)
+            if reason:
+                pend.setdefault("gac:menu", reason)
+            elif time.monotonic() >= deadline:
                 pend.setdefault("gac:menu", "budget")
             for model, tab, index, raw in panels or ():
                 key = "gac:" + radius_tables.GAC_MODELS[model] + "-" + str(index)
