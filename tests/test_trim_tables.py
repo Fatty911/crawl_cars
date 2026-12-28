@@ -7,6 +7,63 @@ from pathlib import Path
 import pytest
 
 from deploy.oem import trim_tables as tables
+from deploy.oem import radius_tables as radii
+
+
+def test_lexus_radius_is_bound_to_model_and_wheel_measurement():
+    values = {"车身全长(毫米)": "4,660", "车身全宽(毫米)": "1,865", "轴距(毫米)": "2,690",
+              "最小转弯半径（车轮）（米）": "5.8", "最小转弯半径(车身)(米)": "6.2", "驱动系统": "前轮驱动"}
+    car = {"carInfo": {"price": "￥359,800", "name": "NX 350h<br />JOY"},
+           "carModelSpec": {"items": [{"child": [{"key": k, "value": v} for k, v in values.items()]}]}}
+    props = {"modelKeyName": "nx", "data": {"retCode": 0, "data": [car]}}
+    def read():
+        page = {'props': {'pageProps': props}}
+        body = ('<script id="__NEXT_DATA__">' + json.dumps(page) + '</script>').encode()
+        return radii.lexus_sheet("nx", body, tables.catalogue_fields, tables.price, tables.plain)
+    doc = read()
+    assert doc["trims"][0]["values"][radii.RADIUS] == "5.8"
+    assert doc["trims"][0]["price"] == "35.98"
+    assert doc["trims"][0]["drive"] == "前轮驱动"
+    props["modelKeyName"] = "rx"
+    with pytest.raises(ValueError):
+        read()
+    props["modelKeyName"] = "nx"
+    car["carModelSpec"]["items"][0]["child"].append({"key": "最小转弯半径(车轮)(米)", "value": "5.9"})
+    with pytest.raises(ValueError):
+        read()
+
+
+def test_toyota_aligns_only_complete_powertrain_panels():
+    def row(label, *numbers):
+        cells = "".join(f'<li class="spec-val-cell">{v}</li>' for v in numbers)
+        return f'<div class="spec-row-item"><span class="spec-label">{label}</span><ul class="spec-val-list">{cells}</ul></div>'
+    html = ('<h1 class="selected-model-name">凯美瑞</h1><div class="tab-btn active"><span class="tab-label">汽油</span></div>'
+            '<ul class="version-card-list">' +
+            "".join(f'<li class="version-card-item"><h3 class="ver-name">{name}</h3><span class="price-val">¥{price}万起</span></li>'
+                    for name, price in [("精英版", "17.18"), ("豪华版", "18.18")]) + "</ul>" +
+            row("长×宽×高（mm）", "4915×1840×1450", "4915×1840×1450") + row("轴距(mm)", "2825", "2825"))
+    def read(content, tab="汽油"):
+        return radii.gac_sheet("凯美瑞", tab, content.encode(), tables.catalogue_fields, tables.price, tables.plain)
+    full = html + row("最小转弯半径(m)", "5.7", "5.8")
+    assert [v["values"][radii.RADIUS] for v in read(full)["trims"]] == ["5.7", "5.8"]
+    for bad in (html + row("最小转弯半径(m)", "5.7"), full.replace("半径", "直径"),
+                full.replace("5.7", "约5.7"), full.replace("凯美瑞", "汉兰达")):
+        with pytest.raises(ValueError):
+            read(bad)
+    with pytest.raises(ValueError):
+        read(full, "双擎")
+
+
+def test_byd_menu_includes_tail_models_and_keeps_measured_radius_qualified():
+    entries = [{"id": i, "name": f"系列{i}", "salesNetworkId": "3"} for i in range(1, 42)]
+    assert len(tables.byd_menu(json.dumps({"code": 0, "data": entries}).encode())) == 41
+    raw = {"code": 0, "data": {"configs": [{"value": [
+        {"name": "车型信息", "value": ["旗舰型"]}, {"name": "上市指导价（元）", "value": ["149800"]},
+        {"name": "长×宽×高(mm)", "value": ["4800×1860×1500"]}, {"name": "轴距(mm)", "value": ["2800"]},
+        {"name": "最小转弯半径实测（m）", "value": ["5.25"]}]}]}}
+    trim = tables.byd_table("101", "示例EV", json.dumps(raw).encode())["trims"][0]
+    assert trim["measuredRadius"] == "5.25" and radii.RADIUS not in trim["values"]
+    assert tables.xpeng_menu(b'{"text":"GX","link":"/gx.html","cover":""}') == ["gx"]
 
 
 def test_declared_counts_and_text_are_typed_without_combining_scopes():

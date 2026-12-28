@@ -6632,6 +6632,65 @@ test("compatible granularity and spelling keep distinct measurements disputed",(
   }
 });
 
+test("single platform turning radii require independent trim evidence and preserve disagreements",()=>{
+  const {hooks:h}=catalogueApp(), k="最小转弯半径(m)";
+  const values={"长(mm)":"4915","宽(mm)":"1840","轴距(mm)":"2825",[k]:"5.70"};
+  const trim={name:"智能电混双擎2.0HE精英版",price:"17.98",values};
+  const doc={id:"gac:camry-1",year:"",series:"凯美瑞",title:"凯美瑞",tab:"智能电混双擎",
+    url:"https://www.gac-toyota.com.cn/specs/3",checked:Math.floor(Date.now()/1000),
+    sha256:"4".repeat(64),trims:[trim]};
+  const car={...row("仅汽车之家",2026,"凯美瑞 2026款 双擎 2.0HE 精英版"),品牌:"丰田",
+    车系:"凯美瑞",能源类型:"油电混合",官方指导价:"17.98万",...values,[k]:"5.7"};
+  function check(items,docs) {
+    h.state.radiusFeed={version:1,documents:docs};
+    h.initializeRows(items);
+    const r=h.state.rows[0], note=h.fieldNotes(r).get(k), cell=new FakeElement("td");
+    h.renderFactCell(cell,h.formatTableCellDisplayText(k,r[k],r),note,r,k,80);
+    return {cell,note,r};
+  }
+  for (const label of ["汽车之家","易车","懂车帝"]) {
+    const {note,cell}=check([{...car,数据来源:"仅"+label}],[doc]);
+    assert.equal(note.official.url,doc.url);
+    assert.equal(cell.dataset.fieldSource,"多源一致");
+    assert.match(cell.title,new RegExp(label+"、车企"));
+    assert.match(cell.title,/未标年款/);
+    assert.equal(note.facts.length,1);
+  }
+  for (const patch of [{能源类型:"汽油"},{"轴距(mm)":"2824"},{官方指导价:"17.99万"},
+       {品牌:"其他"},{车型名称:"2026款 双擎 2.0HE 精英版 改款"}]){
+    assert.equal(check([{...car,...patch}],[doc]).note.official,undefined);
+  }
+  for (const patch of [{checked:doc.checked-8*86400},{url:doc.url+".x"},{id:"gac:wildlander-1"},
+       {trims:[trim,trim]},{trims:[{...trim,year:"2025"}]},{trims:[{...trim,values:{...values,[k]:"约5.7"}}]}]){
+    assert.equal(check([car],[{...doc,...patch}]).note.official,undefined);
+  }
+  const changed=check([{...car,[k]:"5.8"}],[doc]);
+  assert.equal(changed.note.status,"冲突");
+  assert.equal(Number(changed.r[k]),5.8);
+  assert.equal(changed.note.official.value,"5.70");
+  assert.equal(check([car,{...car,年款:"2025",车型名称:"2025款 双擎 2.0HE 精英版"}],[doc]).note.official,undefined);
+});
+
+test("Lexus wheel radius respects model, drive and freshness of a replacement sheet",()=>{
+  const {hooks:h}=catalogueApp(), k="最小转弯半径(m)";
+  const values={"长(mm)":"4660","宽(mm)":"1865","轴距(mm)":"2690",[k]:"5.8"};
+  const trim={name:"NX350hJOY",drive:"前轮驱动",price:"35.98",values};
+  const doc={id:"lexus:nx",year:"",series:"雷克萨斯NX",title:"雷克萨斯NX",
+    url:"https://www.lexus.com.cn/models/nx/spec",checked:Math.floor(Date.now()/1000)-60,
+    sha256:"7".repeat(64),trims:[trim]};
+  const car={...row("仅易车",2025,"2025款 350h 两驱JOY"),品牌:"雷克萨斯",
+    车系:"雷克萨斯NX",能源类型:"油电混合",官方指导价:"35.98万",...values};
+  h.state.radiusFeed={version:1,documents:[doc]};
+  h.initializeRows([car]);
+  assert.match(h.fieldNotes(h.state.rows[0]).get(k).official.comparison,/车轮最小转弯半径/);
+  h.initializeRows([{...car,车型名称:"2025款 350h 四驱JOY"}]);
+  assert.equal(h.fieldNotes(h.state.rows[0]).get(k).official,undefined);
+  h.state.trimFeeds=[{version:1,documents:[{...doc,checked:doc.checked+20,sha256:"8".repeat(64),
+    trims:[{...trim,values:{...values,[k]:"6"}}]}]}];
+  h.initializeRows([car]);
+  assert.equal(h.fieldNotes(h.state.rows[0]).get(k).status,"冲突");
+});
+
 test("manufacturer model tables require exact domain, series, price, powertrain, version and dimensions",()=>{
   const {hooks:h}=catalogueApp(), field="前轮胎规格";
   const proof={id:"mazda:ez-60",title:"MAZDA EZ-60",url:"https://www.changan-mazda.com.cn/compare/?name=MAZDA+EZ-60",

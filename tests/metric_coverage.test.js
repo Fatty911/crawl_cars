@@ -40,7 +40,7 @@ function fixture(t) {
     return {report:read("metric-coverage"), sku:read("sku-link-gaps"), warnings:result.stderr,
       summary:fs.readFileSync(summary,"utf8")};
   }
-  return {run,stage,save,read};
+  return {run,stage,save,read,file};
 }
 
 test("per-column empty rates are ordered and status-only phone evidence stays in the queue", t => {
@@ -53,6 +53,23 @@ test("per-column empty rates are ordered and status-only phone evidence stays in
   assert.equal(fields.find(v=>v.field==="手机互联映射").missing,1);
   assert.deepEqual(report.fieldPriorities,priorities);
   assert.ok(priorities.some(([source,brand,series])=>source==="dongchedi" && brand==="示例" && series==="示例系列"));
+});
+
+test("radius monitoring separates current OEM agreement from platform-only evidence", t=>{
+  const {run,read,file}=fixture(t);
+  const car1=car("871",{品牌:"丰田",车系:"凯美瑞",车型名称:"2026款 2.0E 精英版",能源类型:"汽油",
+    官方指导价:"17.18万","长(mm)":"4915","轴距(mm)":"2825",[radius]:"5.7m"});
+  const doc={id:"gac:camry-0",year:"",series:"凯美瑞",title:"凯美瑞",tab:"汽油",
+    url:"https://www.gac-toyota.com.cn/specs/3",checked:Math.floor(Date.now()/1000),
+    sha256:"c".repeat(64),trims:[{name:"汽油2.0E精英版",price:"17.18",
+      values:{"长(mm)":"4915","轴距(mm)":"2825",[radius]:"5.7"}}]};
+  fs.writeFileSync(path.join(path.dirname(file("latest")),"../oem-radius.json"),
+    JSON.stringify({version:1,documents:[doc]}));
+  run([car1,car("872",{[radius]:"4.7"})]);
+  const counts=read("field-coverage").radiusReview;
+  assert.deepEqual(counts.byPlatform["懂车帝"],{matches:1,stillSingle:1,disagreements:0});
+  run([{...car1,[radius]:"5.9m"}]);
+  assert.equal(read("field-coverage").radiusReview.disagreements,1);
 });
 
 test("a remerge measures the exact OEM overlay before sealing, an archived site reads only its own feed",t=>{

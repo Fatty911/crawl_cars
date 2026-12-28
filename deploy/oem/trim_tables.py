@@ -18,8 +18,10 @@ import requests
 
 if __package__:
     from .manual_evidence import im_manual_evidence
+    from . import radius_tables
 else:
     from manual_evidence import im_manual_evidence
+    import radius_tables
 
 MG = "https://www.saicmg.com/"
 DEEPAL = "https://deepal.com.cn/car/configuration?car={}&source=1&sort=1"
@@ -586,7 +588,7 @@ def deepal_table(code, raw):
 def xpeng_table(slug, raw):
     doc = BeautifulSoup(raw.decode("utf8"), "html.parser")
     title = compact(doc.title.get_text())
-    series = re.fullmatch(r"(?:全新)?(?:(20\d\d)款)?(?:小鹏)?(?:MONA)?([A-Z]\d+(?:\+|i)?)参数配置表", title)
+    series = re.fullmatch(r"(?:全新)?(?:(20\d\d)款)?(?:小鹏)?(?:MONA)?([A-Z]\d+(?:\+|i)?|GX)参数配置表", title)
     require(series and re.fullmatch(re.escape(series[2].lower().replace("+", "_plus")) + r"(?:n|_20\d\d)?", slug))
     records = []
     for script in doc.select("script"):
@@ -649,6 +651,16 @@ def xpeng_sheet(slug, raw, title, sheet, model, year):
                     if fact not in chips[i]:
                         chips[i].append(fact)
     result = table(model, XPENG.format(slug), raw, title, names, prices, lines, year, chips)
+    if slug == "gx":
+        for field, key, options in (
+            ("能源类型", "energy", {"REEV增程式电动": "增程式", "BEV纯电动": "纯电动"}),
+            ("驱动形式", "drive", {"单电机两驱": "两驱", "双电机四驱": "四驱"}),
+        ):
+            columns = [values for label, values in lines if label == field]
+            require(len(columns) == 1 and len(columns[0]) == len(names))
+            for item, value in zip(result["trims"], columns[0], strict=True):
+                require(plain(value) in options)
+                item[key] = options[plain(value)]
     for trim, choices in zip(result["trims"], equipment, strict=True):
         flags = {k: next(iter(v)) for k, v in choices.items() if len(v) == 1}
         if flags:
@@ -730,7 +742,7 @@ def avatr_generation(code, raw):
 def xpeng_menu(data):
     # Follow the public navigation names, not a guessed translation of the trim.
     html = data.decode("utf8").replace(r'\"', '"')
-    pairs = re.findall(r'"text":"(?:20\d\d款)?([A-Z]\d+\+?)","link":"/([a-z0-9_]{2,24})\.html","cover":', html)
+    pairs = re.findall(r'"text":"(?:20\d\d款)?([A-Z]\d+\+?|GX)","link":"/([a-z0-9_]{2,24})\.html","cover":', html)
     return sorted({slug for name, slug in pairs if slug.startswith(name.lower().replace("+", "_plus"))})
 
 
@@ -1490,7 +1502,7 @@ def byd_menu(raw):
         return (len(priority_prefixes), int(entry[0]) * -1)
     entries.sort(key=rank)
     require(entries)
-    return entries[:20]
+    return entries[:50]
 
 
 def _is_zeekr_host(host):
@@ -1568,10 +1580,12 @@ def byd_table(goods_id, name, raw):
             vals = item.get("value")
             if label and isinstance(vals, list) and vals:
                 rows.append((label, vals))
-    model_row = next((vals for label, vals in rows if label in {"车型", "车型名称"}), None)
+    model_labels = {"车型", "车型名称", "车型信息", "销售宣传名称"}
+    model_row = next((vals for label, vals in rows if label in model_labels), None)
     explicit_price_labels = {
         "建议零售价(元)", "官方指导价(元)", "厂商指导价(元)", "指导价(元)",
         "建议零售价", "官方指导价", "厂商指导价", "指导价",
+        "上市指导价(元)",
     }
     fallback_price_labels = {"价格(元)", "价格"}
     promo_words = ("限时", "补贴", "权益", "优惠", "置换", "焕新")
@@ -1593,7 +1607,7 @@ def byd_table(goods_id, name, raw):
     width = len(names)
     require(0 < width == len(prices) <= 36 and len(set(names)) == width)
     entries = [[] for _ in range(width)]
-    skip_labels = {"车型", "车型名称", matched_price_label} | explicit_price_labels | fallback_price_labels
+    skip_labels = model_labels | {matched_price_label} | explicit_price_labels | fallback_price_labels
     for label, vals in rows:
         if label in skip_labels:
             continue
@@ -1614,7 +1628,13 @@ def byd_table(goods_id, name, raw):
         fields = catalogue_fields(entries[i])
         if len(fields) < 2:
             continue
-        trims.append(dict(name=names[i], price=price(prices[i]), values=fields, year=year))
+        trim = dict(name=names[i], price=price(prices[i]), values=fields, year=year)
+        measured = [v for k, v in entries[i] if k == "最小转弯半径实测(m)"]
+        if len(measured) == 1 and "最小转弯半径(m)" not in fields:
+            reading = extract("最小转弯半径(m)", measured[0])
+            if reading:
+                trim["measuredRadius"] = reading["最小转弯半径(m)"]
+        trims.append(trim)
     return catalogue_table(series, name, BYD_COMPARE.format(goods_id), hashlib.sha256(raw).hexdigest(), trims)
 
 
@@ -2205,7 +2225,7 @@ def arcfox_table(slug, page_raw, api_raw):
     return catalogue_table(series, series, ARCFOX + page_name, digest, trims)
 
 
-def refresh(previous=None, fetch=download, render=None, versions=None, byd_render=None, zeekr_render=None, total_budget=210, max_workers=None):
+def refresh(previous=None, fetch=download, render=None, versions=None, byd_render=None, zeekr_render=None, total_budget=210, max_workers=None, gac_render=None):
     now = int(time.time())
     overall_deadline = time.monotonic() + total_budget
     def step_deadline(seconds):
@@ -2305,6 +2325,19 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
             if defer_item("xp", key, deadline):
                 continue
             add(key, lambda s=slug: xpeng_table(s, fetch(XPENG.format(s))))
+        return docs, pend, pzd, ann, False
+
+    def run_lexus():
+        docs, pend, pzd, ann, collect, defer_item, add = make_context()
+        deadline = step_deadline(25)
+        menu = collect("lexus:menu", lambda: radius_tables.lexus_menu(fetch(radius_tables.LEXUS + "overview")))
+        if menu:
+            ann["lexus:menu"] = {"lexus:" + item for item in menu}
+        for slug in prioritize_items(menu or [], lambda s: "lexus:" + s):
+            key = "lexus:" + slug
+            if not defer_item("lexus", key, deadline):
+                add(key, lambda s=slug: radius_tables.lexus_sheet(
+                    s, fetch(radius_tables.LEXUS + s + "/spec"), catalogue_fields, price, plain))
         return docs, pend, pzd, ann, False
 
     def run_hima():
@@ -2543,7 +2576,12 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
         if byd_render:
             deadline = step_deadline(25)
             b_menu = collect("byd:menu", lambda: byd_menu(fetch(BYD_MENU)))
-            for gid, gname, _net in prioritize_items(b_menu or [], lambda item: "byd:" + item[0]):
+            if b_menu:
+                ann["byd:menu"] = {"byd:" + entry[0] for entry in b_menu}
+            # Rotate through all listed models inside the existing 25 second budget.
+            last = {d["id"]: d["checked"] for d in prev_docs if type(d.get("checked")) is int}
+            order = prioritize_items(b_menu or [], lambda item: "byd:" + item[0])
+            for gid, gname, _net in sorted(order, key=lambda e: last.get("byd:" + e[0], 0)):
                 key = "byd:" + gid
                 if defer_item("byd", key, deadline):
                     continue
@@ -2559,6 +2597,14 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
             for code, mid, alias, year_name, raw_bytes in z_items or []:
                 key = "zeekr:" + code
                 add(key, lambda c=code, m=mid, a=alias, y=year_name, r=raw_bytes: zeekr_table(c, m, a, y, r))
+        if gac_render:
+            deadline = step_deadline(35)
+            panels = collect("gac:menu", lambda: gac_render(deadline))
+            if time.monotonic() >= deadline:
+                pend.setdefault("gac:menu", "budget")
+            for model, tab, index, raw in panels or ():
+                key = "gac:" + radius_tables.GAC_MODELS[model] + "-" + str(index)
+                add(key, lambda m=model, t=tab, b=raw: radius_tables.gac_sheet(m, t, b, catalogue_fields, price, plain))
         return docs, pend, pzd, ann, False
 
     def run_isolated(fn):
@@ -2576,7 +2622,7 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
         ("kia", run_kia), ("chery", run_chery), ("mazda", run_mazda),
         ("changan", run_changan), ("im", run_im), ("galaxy", run_galaxy),
         ("hongqi", run_hongqi), ("jetour", run_jetour), ("exeed", run_exeed),
-        ("arcfox", run_arcfox), ("avatr", run_avatr),
+        ("arcfox", run_arcfox), ("avatr", run_avatr), ("lexus", run_lexus),
     ]
     # Starvation-free scheduling: families with no cached docs (when a prior
     # snapshot exists) or previously deferred by transient outages/budget run
@@ -2655,6 +2701,7 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
     # failure. Keep only the affected catalogue's prior entries. A successful
     # menu omission, incompatible schema or access refusal is not an outage.
     dependencies = {
+        "lexus": ("lexus:menu",), "gac": ("gac:menu",),
         "mg": ("mg:menu",), "xp": ("xp:menu",), "deep": ("deep:menu",),
         "aito": ("aito:menu", "aito:models"), "kia": ("kia:menu", "kia:specs"),
         "chery": ("chery:menu",), "mazda": ("mazda:compare", "mazda:models"),
@@ -2713,6 +2760,7 @@ def main():
                 versions=kia_versions,
                 byd_render=lambda gid: byd_render(gid, browser),
                 zeekr_render=lambda dl: zeekr_discover_and_render(browser, dl),
+                gac_render=lambda dl: radius_tables.gac_render(browser, dl, HOLD | {429}),
             )
         finally:
             browser.close()

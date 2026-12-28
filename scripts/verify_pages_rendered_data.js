@@ -163,6 +163,7 @@ hooks.state.trimFeeds=[readConfig("oem-trims.json",null),auditTrimFeed()];
 hooks.state.energyLabels=readConfig("energy-labels.json",null);
 hooks.state.trimObservations=readConfig("trim-observations.json",null);
 hooks.state.catalogueFeed=readConfig("catalogue-observations.json",null);
+hooks.state.radiusFeed=readConfig("oem-radius.json",null);
 const feed=readConfig("data/metric-observations.json",null);
 if (feed !== null) {
   assert.ok(Array.isArray(feed) && feed.length===1 && feed[0] && typeof feed[0]==="object" && !Array.isArray(feed[0]),

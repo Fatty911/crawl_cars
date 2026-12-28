@@ -141,6 +141,7 @@ function measure(hooks, rawRows, prior = null) {
 // and a positive flag without a named item are different observations.
 function auditFields(hooks, cycle=0) {
   const rows=hooks.state.rows, pending=new Map();
+  const radiusReview={matches:0,disagreements:0,stillSingle:0,byPlatform:{}};
   const columns=new Map(hooks.state.columns.map(field=>[field,{field,observed:0,missing:0,
     flagOnly:0,unresolved:0,ungraded:0,conflict:0}]));
   const schedule=(row, reason)=>{
@@ -168,6 +169,18 @@ function auditFields(hooks, cycle=0) {
       if (Object.hasOwn(bounds,key) && hooks.fieldStatus(row,key)==="待补证") {
         col.unresolved++;
         priority++;
+      }
+      if (key==="最小转弯半径(m)" && note?.facts?.length) {
+        const names=new Set(note.facts.map(f=>f.source).filter(s=>providers.has(s) || s==="太平洋汽车"));
+        if (names.size===1) {
+          const platform=names.values().next().value;
+          const counts=radiusReview.byPlatform[platform] ||= {matches:0,disagreements:0,stillSingle:0};
+          const status=hooks.fieldStatus(row,key);
+          const outcome=status===platform ? "stillSingle" :
+            note.official?.trimVerified && status==="多源一致" ? "matches" :
+            note.official?.trimVerified && hooks.flagged(note) ? "disagreements" : null;
+          if (outcome) { counts[outcome]++; radiusReview[outcome]++; }
+        }
       }
       if (/^(?:前|后)轮胎规格$/.test(key) || key==="手机互联映射") {
         const text=hooks.renderValue(key,v,row);
@@ -209,7 +222,7 @@ function auditFields(hooks, cycle=0) {
     const tail=candidates.slice(32), start=(cycle*32)%tail.length;
     return candidates.slice(0,32).concat(tail.slice(start).concat(tail.slice(0,start)).slice(0,32));
   });
-  return {schema:1,renderedRows:rows.length,fields,priorities};
+  return {schema:1,renderedRows:rows.length,fields,priorities,radiusReview};
 }
 
 function publish(hooks, rawRows, site, priorSite) {
@@ -250,6 +263,9 @@ function publish(hooks, rawRows, site, priorSite) {
   }
   lines.push("", "同一车款多家提供相同补充值时，每个来源各计一次，补入总量只计一次。", "");
   const missing=audit.fields.reduce((n,c)=>n+c.unresolved,0);
+  const review=audit.radiusReview;
+  lines.push("单平台转弯半径与车企同款参数一致 "+review.matches+" 款，存在分歧 "+review.disagreements+
+             " 款，仍为单平台 "+review.stillSingle+" 款。","");
   const ungraded=audit.fields.reduce((n,c)=>n+c.ungraded,0);
   lines.push("已按空值率排序核对 "+audit.fields.length+" 列，参数待补证 "+missing+" 格，轮胎等级待核 "+ungraded+" 格。","");
   if (missing || ungraded) process.stderr.write("::warning title=配置补证::参数待补证 "+missing+" 格，轮胎等级待核 "+ungraded+" 格\n");
