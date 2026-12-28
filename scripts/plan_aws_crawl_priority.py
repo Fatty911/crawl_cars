@@ -226,7 +226,20 @@ def metric_gap_summary(report):
         # refresh a car merely for an unpublished optional boot or cost.
         if brand and series and ("最小转弯半径(m)" in row["missing"] or "风阻系数(Cd)" in row["missing"]):
             counts[brand, series] = counts.get((brand, series), 0) + 1
-    return [["dongchedi", brand, series, 0, n] for (brand, series), n in sorted(counts.items())]
+    result = [["dongchedi", brand, series, 0, n] for (brand, series), n in sorted(counts.items())]
+    extra = report.get("fieldPriorities", [])
+    if not isinstance(extra, list) or len(extra) > 192:
+        raise ValueError("invalid evidence feedback budget")
+    for item in extra:
+        if (not isinstance(item, list) or len(item) != 4 or item[0] not in TARGET_FIELDS
+                or not all(isinstance(s, str) and 0 < len(s) <= 120 and not re.search(r"[\x00-\x1f]|://", s)
+                           for s in item[1:3])
+                or type(item[3]) is not int or not 0 < item[3] <= 1000000):
+            raise ValueError("invalid evidence priority")
+        brand, series = sku_series_key(item[1], item[2])
+        if brand and series:
+            result.append([item[0], brand, series, 0, item[3]])
+    return result
 
 
 def _base_series_name(name):

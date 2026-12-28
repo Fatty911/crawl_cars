@@ -1545,6 +1545,8 @@ td .equipment-optional,
 .enum-actions button { padding: 4px 10px; font-size: 12px; }
 .enum-actions button:last-child { background: var(--accent); color: white; }
 
+#catalogueScope { grid-column: 1 / -1; display: block; margin: 0; }
+.center-choice-options label:has(input:disabled) { color: var(--muted); opacity: .65; cursor: not-allowed; }
 #factStats { grid-column: 1 / -1; font-size: 12px; color: var(--muted); margin: 0 0 6px; }
 .sku-audit, .fact-warning { display: block; font-size: 11px; line-height: 1.5; }
 #tableBody td[data-field-source]::after {

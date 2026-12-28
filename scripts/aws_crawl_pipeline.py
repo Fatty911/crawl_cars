@@ -404,14 +404,15 @@ def verify_page_data(manifest, base, get_page, *, sku_feedback=None):
                 continue
             entry = (metadata.get("sha256"), metadata.get("size"))
             if name in expected and (expected[name] != entry or name in
-                                      (SKU_LINK_ASSET, "data/metric-coverage.json", "data/metric-observations.json")):
+                                      (SKU_LINK_ASSET, "data/metric-coverage.json", "data/metric-observations.json",
+                                       "data/field-coverage.json")):
                 raise ValueError("conflicting asset descriptors")
             expected[name] = entry
         references = []
         # Older immutable releases predate the rendered-link measurement.
         if SKU_LINK_ASSET in expected:
             references.append(SKU_LINK_ASSET)
-        for name in ("data/metric-observations.json", "data/metric-coverage.json"):
+        for name in ("data/metric-observations.json", "data/metric-coverage.json", "data/field-coverage.json"):
             if name in expected:
                 references.append(name)
         for field in ("latestJsonChunks", "filteredJsonChunks"):
@@ -441,7 +442,7 @@ def verify_page_data(manifest, base, get_page, *, sku_feedback=None):
                 raise ValueError("missing exact asset digest")
             if type(size) is not int or not 0 < size <= MAX_PAGE_ASSET_BYTES:
                 raise ValueError("invalid asset byte bound")
-            if name in (SKU_LINK_ASSET, "data/metric-coverage.json") and size > 8 * 1024 * 1024:
+            if name in (SKU_LINK_ASSET, "data/metric-coverage.json", "data/field-coverage.json") and size > 8 * 1024 * 1024:
                 raise ValueError("oversized SKU feedback")
             total += size
             if total > MAX_PAGE_READBACK_BYTES:

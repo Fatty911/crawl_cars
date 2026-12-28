@@ -164,7 +164,7 @@ jobs:
         run: node --test tests/pages_ui.test.js tests/oem_edge.test.mjs tests/metric_coverage.test.js
 
       - name: Check exact-trim parameter evidence and collection failures
-        run: python -m pytest -q tests/test_pcauto_specs.py tests/test_metric_evidence.py tests/test_dongchedi_api_payload.py
+        run: python -m pytest -q tests/test_pcauto_specs.py tests/test_metric_evidence.py tests/test_dongchedi_api_payload.py tests/test_catalogue_observations.py
 
       - name: Test publication workflow guards and saved-row retention
         run: python -m pytest -q tests/test_pages_deploy_paths.py tests/test_pages_filter_defaults_not_hard_drops.py tests/test_frontend_verified_release.py tests/test_manufacturer_verification.py tests/test_trim_tables.py

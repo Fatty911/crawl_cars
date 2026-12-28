@@ -137,8 +137,98 @@ function measure(hooks, rawRows, prior = null) {
     metrics, collection:hooks.state.metricFeed?.collection ?? null, previous, gaps, cohort};
 }
 
+// Count the whole rendered CN catalogue. Missing, an explicit negative,
+// and a positive flag without a named item are different observations.
+function auditFields(hooks, cycle=0) {
+  const rows=hooks.state.rows, pending=new Map();
+  const columns=new Map(hooks.state.columns.map(field=>[field,{field,observed:0,missing:0,
+    flagOnly:0,unresolved:0,ungraded:0,conflict:0}]));
+  const schedule=(row, reason)=>{
+    const name=row["车系"],brand=row["品牌"];
+    if (![brand,name].every(v=>typeof v==="string" && v.length>0 && v.length<=120 &&
+          !/[\x00-\x1f]|:\/\//.test(v))) return;
+    for(const link of hooks.sources(row)) {
+      const source=providers.get(link.source);
+      if(!source) continue;
+      const key=JSON.stringify([source,brand,name]);
+      if(!pending.has(key)) pending.set(key,[source,brand,name,0]);
+      pending.get(key)[3]+=reason;
+    }
+  };
+  for(const row of rows) {
+    const notes=hooks.fieldNotes(row);
+    let priority=0;
+    for(const key of Object.keys(row)) {
+      const col=columns.get(key);
+      if(!col) continue;
+      const v=row[key], note=notes.get(key);
+      if (v==null || /^(?:[-－—]+|未知|待查|未提供|未公布|待公布|暂无|N\/A|null|nan)?$/i.test(String(v).trim())) continue;
+      if (hooks.flagged(note)) col.conflict++;
+      if (/^(?:●|○|标配|选配|选装|支持|有)$/.test(v)) col.flagOnly++;
+      if (Object.hasOwn(bounds,key) && hooks.fieldStatus(row,key)==="待补证") {
+        col.unresolved++;
+        priority++;
+      }
+      if (/^(?:前|后)轮胎规格$/.test(key) || key==="手机互联映射") {
+        const text=hooks.renderValue(key,v,row);
+        if (!text || text==="-") continue;
+        if (/^？/m.test(text)) { col.ungraded++; priority+=2; }
+      }
+      col.observed++;
+    }
+    for (const key of ["前轮胎规格","后轮胎规格","手机互联映射"]) {
+      if (hooks.renderValue(key,row[key],row)==="-") priority+=key==="手机互联映射" ? 1 : 3;
+    }
+    if(priority) schedule(row,priority);
+  }
+  const fields=[...columns.values()];
+  for (const field of fields) {
+    field.missing=rows.length-field.observed;
+    field.missingRate=rows.length ? field.missing/rows.length : null;
+  }
+  fields.sort((a,b)=>a.missing-b.missing || a.field.localeCompare(b.field,"zh-Hans"));
+  // A hole in an almost complete column is more actionable than an
+  // optional field that is inapplicable to most cars (e.g. engine vs BEV).
+  const sparse=fields.filter(x=>x.missing && x.missingRate<=0.05).slice(0,48);
+  for(const row of rows) {
+    let weight=0;
+    for(const {field} of sparse) {
+      if(/^(前|后)轮胎规格$/.test(field) || field==="手机互联映射") continue;
+      if(row[field]==null || /^(?:[-－—]+|未知|待查|未提供|未公布|待公布|暂无|N\/A|null|nan)?$/i.test(String(row[field]).trim())) {
+        weight++;
+      }
+    }
+    if(weight) schedule(row,Math.min(weight,4));
+  }
+  const byRank=[...pending.values()].sort((a,b)=>b[3]-a[3] || a[2].localeCompare(b[2],"zh-Hans"));
+  // The existing scheduler resolves names in each approved local catalog.
+  // Bound the feedback independently of the number of empty cells.
+  const priorities=[...providers.values()].flatMap(source=>{
+    const candidates=byRank.filter(x=>x[0]===source);
+    if(candidates.length<=64) return candidates;
+    const tail=candidates.slice(32), start=(cycle*32)%tail.length;
+    return candidates.slice(0,32).concat(tail.slice(start).concat(tail.slice(0,start)).slice(0,32));
+  });
+  return {schema:1,renderedRows:rows.length,fields,priorities};
+}
+
 function publish(hooks, rawRows, site, priorSite) {
   const report = measure(hooks, rawRows, baseline(priorSite));
+  // Rotate a bounded part of the queue with each accepted batch, including
+  // series outside the first screen of high-volume gaps.
+  const turn=priorSite ? JSON.parse(fs.readFileSync(path.join(priorSite,"data/manifest.json"),"utf8"))
+    .files?.additionalDataAssets?.find(e=>e.path==="data/field-coverage.json") : null;
+  let cycle=0;
+  if (turn) {
+    const previous=fs.readFileSync(path.join(priorSite,turn.path));
+    assert.ok(previous.length===turn.size && previous.length<=MAX_BYTES &&
+      createHash("sha256").update(previous).digest("hex")===turn.sha256,"字段覆盖率基线与清单不符");
+    const prior=JSON.parse(previous);
+    if(Number.isSafeInteger(prior.cycle) && prior.cycle>=0) cycle=(prior.cycle+1)%1000000;
+  }
+  const audit={...auditFields(hooks,cycle),cycle};
+  fs.writeFileSync(path.join(site,"data/field-coverage.json"), JSON.stringify(audit));
+  report.fieldPriorities=audit.priorities;
   const payload = Buffer.from(JSON.stringify(report));
   assert.ok(payload.length <= MAX_BYTES, "参数覆盖率报告超过 8 MiB，不能截断缺口计划");
   fs.writeFileSync(path.join(site, ASSET), payload);
@@ -159,6 +249,10 @@ function publish(hooks, rawRows, site, priorSite) {
     }
   }
   lines.push("", "同一车款多家提供相同补充值时，每个来源各计一次，补入总量只计一次。", "");
+  const missing=audit.fields.reduce((n,c)=>n+c.unresolved,0);
+  const ungraded=audit.fields.reduce((n,c)=>n+c.ungraded,0);
+  lines.push("已按空值率排序核对 "+audit.fields.length+" 列，参数待补证 "+missing+" 格，轮胎等级待核 "+ungraded+" 格。","");
+  if (missing || ungraded) process.stderr.write("::warning title=配置补证::参数待补证 "+missing+" 格，轮胎等级待核 "+ungraded+" 格\n");
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n"));
 }
 

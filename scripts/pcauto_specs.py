@@ -148,7 +148,7 @@ def _read_dimensions(record, label, text):
         record["dimensions"].setdefault(key, set()).add(mm)
 
 
-def parse_series(data, series_id, *, years=None, year_id=None):
+def parse_series(data, series_id, *, years=None, year_id=None, read_cell=None):
     url = _url("sg", series_id) if year_id is None else _url("s", year_id)
     tree, series = _page(data, series_id, url)
     tables = tree.xpath('//div[contains(concat(" ",normalize-space(@class)," ")," table-wrapper ")]')
@@ -185,6 +185,11 @@ def parse_series(data, series_id, *, years=None, year_id=None):
         if not len(line) or "table-is-label" not in line[0].classes:
             continue
         label = _text(line[0])
+        if (read_cell and len(line) == len(header) and
+                all("table-cell" in c.classes and "table-is-label" not in c.classes for c in line[1:])):
+            for record, cell in zip(records, line[1:]):
+                if record:
+                    read_cell(record, label, cell)
         field = _FIELDS.get(label)
         if not field and label not in _DIMENSIONS and label != "长×宽×高(mm)":
             continue

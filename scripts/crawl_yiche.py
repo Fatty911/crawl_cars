@@ -1101,7 +1101,7 @@ def extract_from_config_api(payload, target=None):
                     rows.append({})
                 base_info = parse_yiche_base_info(raw_value)
                 value = clean_text(raw_value.get("value"))
-                if (not value or value == "-") and raw_value.get("subList"):
+                if (not value or value in {"-", "●", "○", "标配", "选配", "选装"}) and raw_value.get("subList"):
                     standard_descs = []
                     optional_descs = []
                     fallback_values = []
@@ -1123,9 +1123,10 @@ def extract_from_config_api(payload, target=None):
                             entry_text = sub_desc if sub_value in {"○", "选配", "选装"} else f"{sub_desc}({sub_value})"
                             if f"○ {entry_text}" not in optional_descs:
                                 optional_descs.append(f"○ {entry_text}")
-                    if standard_descs or optional_descs:
+                    if (standard_descs or optional_descs) and not (
+                            value in {"○", "选配", "选装"} and standard_descs):
                         value = "|".join(standard_descs + optional_descs)
-                    elif fallback_values:
+                    elif fallback_values and value in {"", "-"}:
                         value = fallback_values[0]
                 # paramType=2 的项目把子功能放在 subList[].desc 里，例如"大灯功能"下的
                 # 自动开闭、"远程控制功能"下的车辆启动。只取 subList[0] 的符号会把整张

@@ -43,6 +43,34 @@ function fixture(t) {
   return {run,stage,save,read};
 }
 
+test("per-column empty rates are ordered and status-only phone evidence stays in the queue", t => {
+  const {run,read}=fixture(t);
+  const {report}=run([car("901",{前轮胎规格:"235/55 R19",手机互联映射:"●"}),
+    car("902",{前轮胎规格:"●225/50 R18|○245/40 R19",手机互联映射:"CarPlay"})]);
+  const {fields,priorities}=read("field-coverage");
+  assert.ok(fields.every((v,i)=>!i || fields[i-1].missingRate<=v.missingRate));
+  assert.equal(fields.find(v=>v.field==="前轮胎规格").missing,0);
+  assert.equal(fields.find(v=>v.field==="手机互联映射").missing,1);
+  assert.deepEqual(report.fieldPriorities,priorities);
+  assert.ok(priorities.some(([source,brand,series])=>source==="dongchedi" && brand==="示例" && series==="示例系列"));
+});
+
+test("round-robin feedback advances only from a verified prior field report",t=>{
+  const {run,read,save}=fixture(t);
+  const cars=Array.from({length:100},(_,n)=>car(String(100+n),{车系:"车型"+n,手机互联映射:"●"}));
+  run(cars);
+  const first=read("field-coverage");
+  const data=Buffer.from(JSON.stringify(first));
+  save("manifest",{files:{additionalDataAssets:[{path:"data/field-coverage.json",size:data.length,
+    sha256:createHash("sha256").update(data).digest("hex")}]}});
+  run(cars,true);
+  const next=read("field-coverage");
+  assert.equal(next.cycle,1);
+  assert.equal(next.priorities.length,64);
+  assert.notDeepEqual(next.priorities,first.priorities);
+  assert.deepEqual(next.priorities.slice(0,32),first.priorities.slice(0,32));
+});
+
 test("all rendered trims count, including off-sale rows, missing IDs, zeroes and unresolved conflicts", t => {
   const {run,save}=fixture(t);
   const collection={懂车帝:{attempted:2,received:0}};

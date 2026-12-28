@@ -5115,11 +5115,96 @@ test("consolidates warranty, V2L discharge, and rear seat folding aliases cleanl
   assert.equal(hooks.state.columns.includes("后排座椅放倒比例"), false);
 });
 
+test("core plug filter and energy choices stay in sync across refresh, reset and old history",()=>{
+  const {hooks:h,elements}=catalogueApp();
+  const fuels=["汽油","柴油","48V轻混系统","汽油+48V轻混系统","HEV","油电混合","纯电动","增程式","插电式混合动力","纯电动|汽油"];
+  h.initializeRows(fuels.map((fuel,i)=>({...row("懂车帝",2026,"能源样本"+i),能源类型:fuel})));
+  h.renderEverything();
+  const core=elements.get("coreConditionList"), common=elements.get("centerConditionList");
+  const toggle=()=>descendants(core).find(x=>x.type==="checkbox" && x.dataset.conditionId==="exclude_non_plug");
+  const choices=()=>descendants(common).filter(x=>x.type==="checkbox" && x.dataset.conditionId==="energy_type");
+  const option=role=>choices().find(x=>x.dataset.conditionChoice===role);
+  function change(parent,button,checked){button.checked=checked;parent.dispatch("change",{target:button});}
+  assert.equal(toggle().checked,true);
+  assert.deepEqual(choices().map(x=>x.dataset.conditionChoice),["bev","erev","phev","hev","ice"]);
+  for (const key of ["ice","hev"]) assert.ok(option(key).disabled && !option(key).checked);
+  elements.get("clearCoreFilters").dispatch("click");
+  h.state.featureFilters={remote_start:true,exclude_non_plug:true};
+  h.renderEverything();
+  const names=()=>Array.from(h.getFilteredRows(),r=>r.车型名称).sort();
+  assert.deepEqual(names(),["能源样本6","能源样本7","能源样本8"]);
+  change(core,toggle(),false);
+  assert.ok(!option("ice").disabled && !option("hev").disabled);
+  change(common,option("hev"),true);
+  assert.deepEqual(names(),["能源样本2","能源样本3","能源样本4","能源样本5"]);
+  change(core,toggle(),true);
+  assert.ok(option("hev").disabled && !option("hev").checked);
+  elements.get("applyFilterRefresh").dispatch("click");
+  assert.deepEqual(names(),["能源样本6","能源样本7","能源样本8"]);
+  change(core,toggle(),false);
+  assert.ok(option("hev").checked);
+  change(core,toggle(),true);
+  change(common,option("bev"),true);
+  change(core,toggle(),false);
+  assert.ok(!option("hev").checked);
+  assert.deepEqual(names(),["能源样本6"]);
+  h.applySnapshot({...h.snapshotFilters(),featureFilters:{energy_type:["other"]}});
+  assert.deepEqual(names(),["能源样本2","能源样本3","能源样本4","能源样本5"]);
+  h.applySnapshot({...h.snapshotFilters(),featureFilters:{exclude_non_plug:true,energy_type:["hev","phev"]}});
+  assert.deepEqual(names(),["能源样本8"]);
+  assert.ok(option("hev").disabled && !option("hev").checked);
+});
+
+test("recover the named parts under generic markers and keep provider-independent grade lists",()=>{
+  const {hooks:h}=catalogueApp(), wheel="前轮胎规格", seats="前排座椅功能",phone="手机互联映射";
+  const variants=[
+    {...row("仅易车",2026,"测试车系 2026款 旗舰"),跨源归并ID:"joined",车款ID_易车:"12",易车车型链接:"https://car.yiche.com/model/m12/peizhi/",
+      [wheel]:"●",[phone]:"●",[seats]:"●"},
+    {...row("仅汽车之家",2026,"测试车系 2026款 旗舰"),跨源归并ID:"joined",车款ID_汽车之家:"13",车款ID:"13",
+      [wheel]:"205/55 R16 / 215/50 R17",[seats]:"汽车之家:加热 / 通风|懂车帝:加热|记忆|○ 按摩(副驾)|○ 按摩(仅副驾驶位)"}
+  ];
+  const ref={source:"汽车之家",id:"13",seriesId:"455",year:"2026",series:"测试车系",price:"20",
+    name:"2026款 旗舰",sha256:"b".repeat(64),values:{[wheel]:"●205/55 R16|○215/50 R17",[phone]:"●支持CarPlay|○支持HUAWEI HiCar"}};
+  for(const input of [variants,[...variants].reverse()]){
+    h.state.catalogueFeed={version:1,observedOn:"2026-01-01",records:[ref]};
+    h.initializeRows(input);
+    assert.equal(h.state.rows.length,1);
+    const r=h.state.rows[0],read=k=>h.formatTableCellDisplayText(k,r[k],r);
+    assert.equal(read(wheel),"● 205/55 R16\n○ 215/50 R17");
+    assert.equal(read(seats),"● 加热\n● 通风\n● 记忆\n○ 按摩(仅副驾驶位)");
+    assert.equal(read(phone),"● CarPlay\n○ HUAWEI HiCar");
+    assert.equal(r.交叉核验,"双源核验");
+  }
+  for(const patch of [{year:"2025"},{price:"22"},{id:"24"},{series:"另一车系"},{sha256:"bad"}]){
+    h.state.catalogueFeed={version:1,observedOn:"2026-01-01",records:[{...ref,...patch}]};
+    h.initializeRows([variants[1]]);
+    const r=h.state.rows[0];
+    assert.equal(h.formatTableCellDisplayText(wheel,r[wheel],r),"？ 205/55 R16\n？ 215/50 R17");
+  }
+  const cell=new FakeElement("td");
+  h.renderFactCell(cell,"-",null,{},wheel,100);
+  assert.equal(cell.children[0].textContent,"规格待补证");
+});
+
+test("known agreeing evidence labels a metric even with an unattributed historical copy",()=>{
+  const {hooks:h}=catalogueApp(), k="最小转弯半径(m)";
+  for (const s of ["易车","懂车帝","汽车之家"]) {
+    const car={...row("汽车之家+懂车帝+易车",2026,"相同读数"),[k]:"5.5|"+s+":5.50m"};
+    h.initializeRows([car]);
+    const r=h.state.rows[0],cell=new FakeElement("td");
+    h.renderFactCell(cell,"5.5",h.fieldNotes(r).get(k),r,k,70);
+    assert.equal(cell.dataset.fieldSource,s);
+    assert.ok(cell.title.includes("单源提供 · "+s));
+    assert.doesNotMatch(cell.title,/来源未细分/);
+  }
+});
+
 test("data source explains center eligibility and sales scope only explains unknown status", () => {
   const html = fs.readFileSync(path.join(__dirname, "../docs/index.html"), "utf8");
   const sale = html.match(/id="saleScopeSection"[\s\S]*?<p class="scope-note">([^<]+)<\/p>/)[1];
   assert.equal(sale, "销售状态未知仅在“近三年全部”中显示。");
-  const source = html.match(/class="result-intro"[\s\S]*?<small class="scope-note">([^<]+)<\/small>/)[1];
+  const source = html.match(/<small class="scope-note" id="catalogueScope">([^<]+)<\/small>\s*<div id="factStats"/)[1];
+  assert.equal(html.split("按北京时间滚动保留").length,2);
   assert.match(source, /按北京时间滚动保留近36个月上市的车型。纯电车型最高有效续航须超过300 km，续航未知不据此剔除。/);
   assert.match(source, /燃油手动挡/);
   assert.match(source, /远程启动/);
@@ -5222,6 +5307,7 @@ test("core vs common condition split and clearCoreFilters/restoreCoreDefaults on
     "tire_pressure_display",
     "bev_heat_pump",
     "rain_sensor_wiper",
+    "exclude_non_plug",
   ];
   hooks.initializeRows([
     Object.assign(row("懂车帝", 2026, "满足核心的高价燃油车"), {
@@ -5254,6 +5340,10 @@ test("core vs common condition split and clearCoreFilters/restoreCoreDefaults on
   assert.equal(Object.keys(hooks.state.rangeFilters).length, 0);
   assert.deepEqual(Object.keys(hooks.state.featureFilters).sort(), expectedCoreIds.slice().sort());
   assert.equal(Object.keys(hooks.state.columnFilters).length, 0);
+  assert.equal(hooks.getFilteredRows().length,0);
+  const plug = descendants(elements.get("coreConditionList")).find(e=>e.dataset?.conditionId==="exclude_non_plug" && e.type==="checkbox");
+  plug.checked=false;
+  elements.get("coreConditionList").dispatch("change",{target:plug});
   assert.deepEqual(Array.from(hooks.getFilteredRows(), r => r["车型名称"]), ["满足核心的高价燃油车"]);
 
   // Restoring common defaults preserves optional core choices and repairs mandatory ones.
@@ -5275,7 +5365,9 @@ test("multi-value tire specs wrap standard vs optional wheel sizes onto separate
   const { elements, hooks, flushFrames } = loadAppForTest();
   hooks.state.config = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/filter_conditions.json"), "utf8"));
   assert.equal(hooks.formatTableCellDisplayText("前轮胎规格", "225/60 R18"), "225/60 R18");
-  assert.equal(hooks.formatTableCellDisplayText("前轮胎规格", "225/60 R18 / 255/45 R20|225/60 R18"), "225/60 R18\n255/45 R20");
+  assert.equal(hooks.formatTableCellDisplayText("前轮胎规格", "225/60 R18 / 255/45 R20|225/60 R18"), "？ 225/60 R18\n？ 255/45 R20");
+  assert.equal(hooks.formatTableCellDisplayText("前轮胎规格", "● 225/60 R18"), "225/60 R18");
+  assert.equal(hooks.formatTableCellDisplayText("前轮胎规格", "○ 225/60 R18"), "○ 225/60 R18");
 
   hooks.initializeRows([
     Object.assign(row("汽车之家", 2026, "选装轮胎样本"), {
@@ -5298,9 +5390,9 @@ test("multi-value tire specs wrap standard vs optional wheel sizes onto separate
     assert.ok(!cell.children[0].className.includes("equipment-optional"));
   }
   assert.equal(hooks.formatTableCellDisplayText("后轮胎规格", "225/60 R18|255/45 R20"),
-    "225/60 R18\n255/45 R20", "differing source reports alone do not prove optionality");
+    "？ 225/60 R18\n？ 255/45 R20", "differing source reports alone do not prove optionality");
   assert.equal(hooks.formatTableCellDisplayText("后轮胎规格", "245/45 R20 / 245/40 R21 / 255/45 R20"),
-    "245/45 R20\n245/40 R21\n255/45 R20");
+    "？ 245/45 R20\n？ 245/40 R21\n？ 255/45 R20");
   assert.equal(hooks.formatTableCellDisplayText("前轮胎规格", "● 225/60 R18 / ○ 255/45 R20"),
     "● 225/60 R18\n○ 255/45 R20");
   assert.ok(String(rowCells[1].className).split(/\s+/).includes("col-multiline-cell"));
@@ -6531,8 +6623,8 @@ test("manufacturer model tables require exact domain, series, price, powertrain,
   }
   assert.equal(show(),"● 235/55 R19\n○ 255/40 R21");
   for(const diff of [{品牌:"长安"},{能源类型:"增程式"},{车型名称:"2026款 纯电版 600km Max激光版"},
-    {官方指导价:"16.19万"},{"轴距(mm)":"2800"}]) assert.doesNotMatch(show(diff),/[●○？]/);
-  assert.doesNotMatch(show({},{...proof,url:"https://example.invalid/"}),/[●○？]/);
+    {官方指导价:"16.19万"},{"轴距(mm)":"2800"}]) assert.equal(show(diff),"？ 235/55 R19\n？ 255/40 R21");
+  assert.equal(show({},{...proof,url:"https://example.invalid/"}),"？ 235/55 R19\n？ 255/40 R21");
 });
 
 test("battery charging is an expandable heading, never a placeholder column or a lost filter", () => {
@@ -7173,7 +7265,7 @@ test("a provider trim sheet distinguishes standard and optional sizes and counts
   assert.equal(read("摄像头数量"),"● 5\n○ 11");
   assert.equal(read("毫米波雷达数量(个)"),"● 3");
   assert.ok(h.fieldNotes(h.state.rows[0]).get("毫米波雷达数量(个)").facts.length>=2);
-  assert.equal(project({年款:"2025"})("前轮胎规格"),"245/45 R19\n225/50 R18");
+  assert.equal(project({年款:"2025"})("前轮胎规格"),"？ 245/45 R19\n？ 225/50 R18");
   assert.match(project({摄像头数量:"4|6"})("摄像头数量"),/4.*6/);
 });
 
@@ -8853,19 +8945,23 @@ test("official FAQ evidence stays qualified, bound to its series and out of nume
     return {h,r,n:h.fieldNotes(r).get(key)};
   }
   const {h,r,n}=check([fact]);
-  assert.equal(n.status,"官网车系参考");
+  assert.equal(n.status,"车企核实");
   assert.equal(n.official.url,url);
   assert.equal(r[key],undefined);
-  assert.match(h.formatTableCellDisplayText(key,r[key],r),/约0\.23.*车系参考/);
+  assert.equal(h.formatTableCellDisplayText(key,r[key],r),"0.23");
+  const cell=new FakeElement("td");
+  h.renderFactCell(cell,"0.23",n,r,key,80);
+  assert.equal(cell.dataset.fieldSource,"车企核实");
+  assert.match(cell.title,/车系参考值为约0\.23/);
   const details=h.skuDetails(r,"旗舰版");
   details.open=true;details.dispatch("toggle");
   assert.ok(descendants(details).some(e=>e.tagName==="A" && e.href===url));
   assert.equal(check([fact],{[key]:"0.26"}).r[key],"0.26");
   for (const facts of [[{...fact,url:url.replace("mg88","mg8")}],[{...fact,url:url.replace(".com/",".com.example/")}],
     [{...fact,value:"0.03"}],[fact,{...fact,value:"0.24"}]]) {
-    assert.notEqual(check(facts).n?.status,"官网车系参考");
+    assert.notEqual(check(facts).n?.status,"车企核实");
   }
-  assert.notEqual(check([fact],{"官方指导价":"14万"}).n?.status,"官网车系参考");
+  assert.notEqual(check([fact],{"官方指导价":"14万"}).n?.status,"车企核实");
 });
 
 test("verified cockpit chip and single motor readings settle only the matching scopes", () => {
@@ -9070,7 +9166,7 @@ test("laser edition labels keep powertrain and chip variants distinct", () => {
     assert.equal(note.official.trimVerified,true);
     const td=new FakeElement("td");
     h.renderFactCell(td,"5.8",note,actual,radius,70);
-    assert.equal(td.dataset.fieldSource,"官网核实");
+    assert.equal(td.dataset.fieldSource,reading==="易车:5.8m" ? "多源一致" : "车企核实");
   }
   for (const name of ["680Ultra激光版","680Ultra+版"]) {
     h.initializeRows([{...car,车型名称:name,[field]:"汽车之家:高通骁龙8295P|易车:高通骁龙8295*2"}]);

@@ -90,6 +90,12 @@ def test_metric_feedback_carries_only_local_catalog_names_across_release_cutover
     assert len(summary) == 1 and summary[0][-2:] == [0, 1] and "9999" not in str(summary)
     cat = dict(source="dongchedi", targets=[dict(target=dict(brand="测试汽车", name="e:One", id="123"), trim_cost=4)])
     assert priority.sku_gap_order(cat, summary) == {"123": (0, 1)}
+    named = priority.metric_gap_summary(dict(doc,fieldPriorities=[["dongchedi","测试汽车","e:One",3]]))
+    assert priority.sku_gap_order(cat, named) == {"123": (0, 4)}
+    for extra in [[["unknown","测试汽车","e:One",3]], [["yiche","甲","https://example.invalid",1]],
+                  [["dongchedi","甲","车系",True]], [["autohome","甲","车系",1]]*193]:
+        with pytest.raises(ValueError):
+            priority.metric_gap_summary(dict(doc,fieldPriorities=extra))
     with pytest.raises(ValueError):
         priority.metric_gap_summary(dict(doc, gaps=[dict(example, series="https://example.invalid")]))
     cursor = dict(run_id=12, tag="aws-raw-20261227T041837Z", raw_manifest_sha256="e" * 64)

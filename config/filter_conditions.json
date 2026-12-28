@@ -998,6 +998,12 @@
       "defaultEnabled": true
     },
     {
+      "id": "exclude_non_plug",
+      "type": "pagesExclusion",
+      "label": "排除不能插电的车型",
+      "defaultEnabled": true
+    },
+    {
       "id": "energy_type",
       "type": "pagesChoice",
       "label": "能源类型",
@@ -1022,10 +1028,6 @@
         {
           "value": "ice",
           "label": "燃油"
-        },
-        {
-          "value": "other",
-          "label": "其他"
         }
       ],
       "defaultValues": []
@@ -1464,7 +1466,8 @@
           "label": "车型身份",
           "desktopGroupId": "smart",
           "conditionIds": [
-            "exclude_hima"
+            "exclude_hima",
+            "exclude_non_plug"
           ],
           "columns": [
             "品牌",

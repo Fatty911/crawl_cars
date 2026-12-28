@@ -96,6 +96,11 @@ function loadAppHooks() {
       mergeYicheSkuSlugs,
       skuDetails, modelYear, skuEnergy, rowIsOnSale, currentYearMonthKey,
       fieldNotes: row=>row[AUDIT].notes, flagged, numericObservations, uniqueIndex: CarsCore.uniqueIndex,
+      fieldStatus(row, column) {
+        const note=row[AUDIT].notes.get(column), td={dataset:{},title:""};
+        showFieldSource(td,note,row,column);
+        return td.dataset.fieldSource;
+      },
       renderValue: formatTableCellDisplayText,
       evidenceFor: (row,key)=>row[EQUIPMENT_FACTS]?.get(key),
       sources: row=>row[SKU_SOURCE_LINKS] || skuSourceLinks(row),
@@ -140,6 +145,7 @@ hooks.state.equipmentSnapshot=readConfig("equipment-snapshot.json",require("../d
 hooks.state.trimFeeds=[readConfig("oem-trims.json",null),readConfig("oem-trims-live.json",null)];
 hooks.state.energyLabels=readConfig("energy-labels.json",null);
 hooks.state.trimObservations=readConfig("trim-observations.json",null);
+hooks.state.catalogueFeed=readConfig("catalogue-observations.json",null);
 const feed=readConfig("data/metric-observations.json",null);
 if (feed !== null) {
   assert.ok(Array.isArray(feed) && feed.length===1 && feed[0] && typeof feed[0]==="object" && !Array.isArray(feed[0]),

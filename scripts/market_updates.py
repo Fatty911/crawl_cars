@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 from .aws_raw_bundle import SOURCES, verify
+from .metric_evidence import ALIASES, _scalar, edition
 
 ASSET = "data/market-observations.json"
 PRICE = "经销商参考价"
@@ -250,6 +251,35 @@ def update(history, bundle, tag):
     for key, row in inputs.items():
         if not row:
             continue
+        # Capture the field owner before the wide merge can collapse equal
+        # readings. Keep a dated observation per field so a partial batch
+        # cannot silently refresh an older value or change its source.
+        title = row.get("车型名称")
+        identity = edition(row.get("车系"), key.rsplit("|", 1)[1], title, row.get("官方指导价") or row.get("价格"))
+        if identity:
+            for field, aliases in ALIASES.items():
+                samples = {_scalar(field, row[k]) for k in aliases if k in row and row[k] not in (None, "", "-")}
+                if len(samples) == 1 and None not in samples:
+                    report = [tag, title, identity[3], samples.pop()]
+                    readings = history.setdefault(key, {}).setdefault("measurements", {})
+                    saved = readings.get(field)
+                    if saved and saved[0] == tag and saved != report:
+                        raise ValueError("inconsistent measurement for source trim in same batch")
+                    if not saved or tag > saved[0]:
+                        readings[field] = report
+            for axle in ("前", "后"):
+                field = axle + "轮胎规格"
+                sizes = {str(row[k]).strip() for k in (field, field+"尺寸", axle+"轮胎")
+                         if k in row and re.fullmatch(r"\d{3}/\d{2}\s*Z?R\d{2}", str(row[k]).strip(), re.I)}
+                if len(sizes) != 1:
+                    continue
+                value = [tag, title, identity[3], sizes.pop()]
+                stored = history.setdefault(key, {}).setdefault("tyreReadings", {})
+                prior = stored.get(field)
+                if prior and prior[0] == tag and prior != value:
+                    raise ValueError("inconsistent tyre reading in same AWS batch")
+                if not prior or tag > prior[0]:
+                    stored[field] = value
         # This is independent of changes in dealer offers or software. Never
         # interpret a mere count column label as a grade for the selected trim.
         if key.startswith("懂车帝|"):
