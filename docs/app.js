@@ -1530,25 +1530,39 @@ const CarsCore = (() => {
 
   function applyFeatureCheckbox(input, id) {
     if (lockedInCenter(id)) { input.checked = true; }
-    if (id==="exclude_non_plug" && Boolean(input.checked)!==Boolean(state.featureFilters[id])) {
-      var selected=state.featureFilters.energy_type || [];
-      if (input.checked) {
-        state.pausedEnergy=selected.filter(v=>!PLUG_ENERGIES.has(v));
-        selectEnergy(selected.filter(v=>PLUG_ENERGIES.has(v)));
-      } else {
-        selectEnergy(selected.concat(state.pausedEnergy || []));
-        state.pausedEnergy=[];
-      }
+    if (id==="exclude_non_plug") {
+      saveChoices("energy_type",energyChoices.restrict(input.checked));
     }
     if (input.checked) { state.featureFilters[id] = true; }
     else { delete state.featureFilters[id]; }
   }
 
   var PLUG_ENERGIES=new Set(["bev","erev","phev"]);
-  function selectEnergy(values) {
-    var chosen=Array.from(new Set(values)).filter(v=>PLUG_ENERGIES.has(v) || v==="ice" || v==="hev");
-    if (chosen.length) { state.featureFilters.energy_type=chosen; }
-    else { delete state.featureFilters.energy_type; }
+  var energyChoices=CarsCore.choiceControls([...PLUG_ENERGIES,"ice","hev"], {
+    allowed:value=>PLUG_ENERGIES.has(value),
+    title:(_,disabled)=>disabled ? "取消“排除不能插电的车型”后可选" : ""
+  });
+
+  function saveChoices(id, values) {
+    if (values.length) { state.featureFilters[id]=values; }
+    else { delete state.featureFilters[id]; }
+  }
+
+  function replaceFeatureFilters(filters) {
+    state.featureFilters=filters;
+    saveChoices("energy_type",energyChoices.reset(filters.energy_type,filters.exclude_non_plug,
+      value=>value==="other" ? "hev" : value));
+  }
+
+  var choiceGroups=new WeakMap();
+  function choicesFor(condition) {
+    if (condition.id==="energy_type") { return energyChoices; }
+    if (!choiceGroups.has(condition)) {
+      choiceGroups.set(condition,CarsCore.choiceControls((condition.choices || []).map(item=>item.value)));
+    }
+    var controls=choiceGroups.get(condition);
+    controls.reset(state.featureFilters[condition.id]);
+    return controls;
   }
 
   function hasActiveFeatureFilter(id) {
@@ -3826,6 +3840,18 @@ const CarsCore = (() => {
     return matches;
   }
 
+  function confirmMetric(note, column, records, held) {
+    var reading=CarsCore.agreedReading(records, r=>{
+      var value=r.values[column];
+      return /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : null;
+    }, held);
+    if (!reading) { return; }
+    for (var match of reading.facts) {
+      note.facts.push({source:match.source,text:match.values[column],raw:column+" · "+match.values[column]});
+      evidenceReference(note,match.source+" · "+match.observedOn+" · 车款 "+match.id,[match.url]);
+    }
+  }
+
   function fillMissingMetrics(row, records) {
     var notes=row[AUDIT].notes;
     if (!records || flagged(notes.get("官方指导价"))) { return; }
@@ -3836,13 +3862,7 @@ const CarsCore = (() => {
         // The catalogue was processed first. Equal, independently bound
         // platform observations can confirm it without replacing the value.
         var peers=records.filter(r=>Object.prototype.hasOwnProperty.call(r.values,column));
-        if (peers.length && peers.every(r=>/^\d+(?:\.\d+)?$/.test(r.values[column]) &&
-            Number(r.values[column])===Number(prior.official.value))) {
-          for (var peer of peers) {
-            prior.facts.push({source:peer.source,text:peer.values[column],raw:column+" · "+peer.values[column]});
-            evidenceReference(prior,peer.source+" · "+peer.observedOn+" · 车款 "+peer.id,[peer.url]);
-          }
-        }
+        confirmMetric(prior,column,peers,[Number(prior.official.value)]);
       }
       if (flagged(prior) || prior?.official || prior?.resolution || prior?.alternatives) { continue; }
       var anonymous=prior?.facts?.length && prior.facts.every(f=>f.source==="来源未细分");
@@ -3855,24 +3875,18 @@ const CarsCore = (() => {
       // The regular parameter feed can also identify an older collapsed
       // reading. Require exact agreement and never replace that original.
       if (anonymous) {
-        var held=numericObservations(column,row[column]);
-        if (!held?.length || new Set(held).size!==1 ||
-            !accepted.every(r=>Number(r.values[column])===held[0])) { continue; }
-        for (var match of accepted) {
-          prior.facts.push({source:match.source,text:match.values[column],raw:column+" · "+match.values[column]});
-          evidenceReference(prior,match.source+" · "+match.observedOn+" · 车款 "+match.id,[match.url]);
-        }
+        confirmMetric(prior,column,accepted,numericObservations(column,row[column]) ?? null);
         continue;
       }
       var supplements=accepted.map(r=>({source:r.source,id:r.id,url:r.url,date:r.observedOn,
         value:r.values[column],digest:r.sha256}));
-      var values=Array.from(new Set(supplements.map(s=>Number(s.value))));
+      var reading=CarsCore.agreedReading(supplements,s=>Number(s.value));
       var facts=supplements.map(s=>({source:s.source,text:s.value,raw:column+" · "+s.value}));
-      var note={column,facts,supplements,status:values.length===1?"原始记录":"冲突",supplementFilled:values.length===1};
+      var note={column,facts,supplements,status:reading?"原始记录":"冲突",supplementFilled:Boolean(reading)};
       for (var reference of supplements) {
         evidenceReference(note,reference.source+" · "+reference.date+" · 车款 "+reference.id,[reference.url]);
       }
-      row[column]=values.length===1 ? values[0] : values;
+      row[column]=reading ? reading.value : Array.from(new Set(supplements.map(s=>Number(s.value))));
       notes.set(column,note);
     }
   }
@@ -4018,29 +4032,28 @@ const CarsCore = (() => {
     for (var [field,refs] of captures) {
       var old=notes.get(field), raw=row[field], metric=METRIC_FIELDS.has(field);
       if (flagged(old) || old?.resolution || old?.official || old?.alternatives) { continue; }
+      var missing=unreported(raw);
+      if (!metric && (!missing || !EDITION_FIELDS.has(field))) { continue; }
+      var held=metric && !missing ? numericObservations(field,raw) : undefined;
       if (metric) {
         var bounds=METRIC_FIELDS.get(field);
         refs=refs.filter(r=>/^\d+(?:\.\d+)?$/.test(r.value) && Number(r.value)>=bounds[0] && Number(r.value)<=bounds[1]);
-        if (!unreported(raw)) {
-          var existing=numericObservations(field,raw);
-          if (!existing?.length || new Set(existing).size!==1) { continue; }
-          refs=refs.filter(r=>Number(r.value)===existing[0]);
-        }
-      } else if (!unreported(raw)) { continue; }
-      if (!refs.length || !metric && !EDITION_FIELDS.has(field)) { continue; }
-      var values=new Set(refs.map(r=>metric ? String(Number(r.value)) : r.value));
-      if (values.size!==1) { continue; }
-      if (unreported(raw)) {
+        // Only matching captures may document a reading already present on this row.
+        if (!missing) { refs=refs.filter(r=>Number(r.value)===held?.[0]); }
+      }
+      var reading=CarsCore.agreedReading(refs,r=>metric ? Number(r.value) : r.value,held);
+      if (!reading) { continue; }
+      if (missing) {
         if (old?.facts?.length) { continue; }
-        row[field]=normalizeGeneralCellDisplay(field,refs[0].value);
+        row[field]=normalizeGeneralCellDisplay(field,reading.facts[0].value);
       }
       var note=old || {column:field,facts:[],status:"原始记录"};
-      for (var source of refs) {
+      for (var source of reading.facts) {
         if (!note.facts.some(f=>f.source===source.source)) {
           note.facts.push({source:source.source,text:source.value,raw:field+" · "+source.value});
         }
       }
-      note.rechecked=refs.map(x=>x.source+" "+x.id+" · "+x.day);
+      note.rechecked=reading.facts.map(x=>x.source+" "+x.id+" · "+x.day);
       notes.set(field,note);
     }
   }
@@ -10549,6 +10562,11 @@ const CarsCore = (() => {
     }
   }
 
+  function seatFunctionOrder(name) {
+    var rank=["加热","通风","按摩","记忆","头枕扬声器"].findIndex(n=>name.startsWith(n));
+    return rank<0 ? 5 : rank;
+  }
+
   function projectNamedLists(row) {
     var notes=row[AUDIT].notes;
     for (var field of Object.keys(row)) {
@@ -10565,49 +10583,44 @@ const CarsCore = (() => {
       if (!/[|/、／+]/.test(marked)) { continue; }
       if (!/(?:汽车之家|易车|懂车帝)[:：]/.test(marked) && !/排座椅功能$/.test(field) &&
           !/(?:汽车之家|易车|懂车帝)[:：]/.test(raw)) { continue; }
-      var terms=new Map(), evidence=[], reject=false;
-      for (var part of splitDisplaySegments(marked)) {
-        var body=stripSourceSegmentPrefix(part).replace(/^([●○◯])\s*(汽车之家|易车|懂车帝)[:：]\s*/,"$1 ");
-        if (flagSymbol(body)==="-" && !unreported(body)) { reject=true; break; }
-        if (!isObservedColumnSegment(body) || flagSymbol(body)) { continue; }
-        for (var token of splitEnumList(field,body)) {
-          var grade=/^(●|○|◯|标配|选装|选配)\s*/.exec(token);
-          var marker=grade ? (/^(●|标配)$/.test(grade[1]) ? "●" : "○") : "";
-          var name=stripSourceSegmentPrefix(grade ? token.slice(grade[0].length) : token).trim();
-          if (!name || flagSymbol(name) || unreported(name)) { continue; }
+      var evidence=[], positions=new Map(), seats=/排座椅功能$/.test(field);
+      var projection=CarsCore.gradedMembers(splitDisplaySegments(marked), {
+        split(part) {
+          var body=stripSourceSegmentPrefix(part).replace(/^([●○◯])\s*(汽车之家|易车|懂车帝)[:：]\s*/,"$1 ");
+          if (flagSymbol(body)==="-" && !unreported(body)) { return [null]; }
+          if (!isObservedColumnSegment(body) || flagSymbol(body)) { return []; }
+          evidence.push(part);
+          return splitEnumList(field,body);
+        },
+        classify(token,part) {
+          if (token===null) { return {name:part,grade:"absent"}; }
+          var marker=/^(●|○|◯|标配|选装|选配)\s*/.exec(token);
+          var name=stripSourceSegmentPrefix(marker ? token.slice(marker[0].length) : token).trim();
+          if (!name || flagSymbol(name) || unreported(name)) { return null; }
           if (field==="手机互联映射") { name=phoneLinkLabel(name); }
-          if (/排座椅功能$/.test(field)) {
+          if (seats) {
             name=name.normalize("NFKC").replace(/\(主驾(?:驶位?)?\)$/,"(仅驾驶位)")
               .replace(/\(副驾(?:驶位?)?\)$/,"(仅副驾驶位)");
           }
-          if (/^(?:不支持|未配备|×|？)/.test(name)) { reject=true; break; }
+          if (/^(?:不支持|未配备|×|？)/.test(name)) { return {name,grade:"absent"}; }
           var key=cleanText(name.normalize("NFKC"));
-          if (!terms.has(key)) { terms.set(key,{name,grades:new Set()}); }
-          if (marker) { terms.get(key).grades.add(marker); }
+          if (!positions.has(key)) { positions.set(key,positions.size); }
+          return {name,key,grade:marker && (/^(●|标配)$/.test(marker[1]) ? "standard" : "optional")};
+        },
+        compare(a,b) {
+          // Unmarked and standard items share the original display order.
+          return Number(a.grade==="optional")-Number(b.grade==="optional") ||
+            (seats && seatFunctionOrder(a.name)-seatFunctionOrder(b.name)) ||
+            positions.get(a.key)-positions.get(b.key);
         }
-        evidence.push(part);
-      }
-      if (reject || !terms.size) { continue; }
-      var regular=[], optional=[], conflict=false;
-      terms.forEach(function (entry) {
-        if (entry.grades.size>1) { conflict=true; }
-        if (!entry.grades.size || entry.grades.has("●")) {
-          regular.push((entry.grades.has("●") ? "● " : "")+entry.name);
-        }
-        if (entry.grades.has("○")) { optional.push("○ "+entry.name); }
       });
-      if (/排座椅功能$/.test(field)) {
-        var order=function(v) {
-          var rank=["加热","通风","按摩","记忆","头枕扬声器"].findIndex(n=>v.replace(/^[●○]\s*/,"").startsWith(n));
-          return rank<0 ? 5 : rank;
-        };
-        for (var group of [regular,optional]) { group.sort((a,b)=>order(a)-order(b)); }
-      }
-      var lines=regular.concat(optional);
+      if (!projection) { continue; }
+      var lines=projection.members.map(({grade,name})=>
+        (grade==="standard" ? "● " : grade==="optional" ? "○ " : "")+name);
       var facts=note?.facts || evidence.map(part=>({source:/^(汽车之家|易车|懂车帝)[:：]/.exec(part)?.[1] || "归档",
         text:stripSourceSegmentPrefix(part),raw:part}));
       notes.set(field,{...note,column:field,facts,atomicList:true,presentation:lines,
-        status:conflict ? "冲突" : note?.status || "原始记录",
+        status:projection.conflict ? "冲突" : note?.status || "原始记录",
         evidence:Array.from(new Set([...(note?.evidence || []),...evidence]))});
       row[field]=lines.join("|");
     }
@@ -13987,19 +14000,9 @@ const CarsCore = (() => {
     return typeof window.matchMedia === "function" && window.matchMedia("(max-width: 720px)").matches;
   }
 
-  // Keep the shared role list unchanged. This exclusion belongs to the CN energy taxonomy.
-  var commonLayout = CarsCore.filterLayout("exclude_hima");
-  var centerLayout = {
-    order:commonLayout.order.concat("exclude_non_plug"),
-    isCore:id=>id==="exclude_non_plug" || commonLayout.isCore(id),
-    commonGroups:(groups,ids)=>commonLayout.commonGroups(groups,ids.filter(id=>id!=="exclude_non_plug")),
-    resetCommon:function(current,defaults) {
-      var next=commonLayout.resetCommon(current,defaults);
-      if (current.exclude_non_plug) { next.exclude_non_plug=true; }
-      else { delete next.exclude_non_plug; }
-      return next;
-    }
-  };
+  var centerLayout = CarsCore.filterLayout("exclude_hima", undefined, {
+    extraPinned: ["exclude_non_plug"]
+  });
 
   function getCommonFilterTaxonomy(conditions) {
     var list = Array.isArray(conditions) ? conditions : (state.config.conditions || []);
@@ -14100,19 +14103,13 @@ const CarsCore = (() => {
       wrapper.appendChild(title);
       var options = document.createElement("div");
       options.className = "center-choice-options";
-      var selected = state.featureFilters[condition.id] || [];
+      var controls = choicesFor(condition);
       (condition.choices || []).forEach(function (choice) {
         var label = document.createElement("label");
         var input = document.createElement("input");
-        input.type = "checkbox";
+        controls.sync(input, label, choice.value);
         input.dataset.conditionId = condition.id;
         input.dataset.conditionChoice = choice.value;
-        input.checked = selected.indexOf(choice.value) !== -1;
-        if (condition.id==="energy_type" && state.featureFilters.exclude_non_plug && !PLUG_ENERGIES.has(choice.value)) {
-          input.disabled=true;
-          input.checked=false;
-          label.title="取消“排除不能插电的车型”后可选";
-        }
         label.appendChild(input);
         label.appendChild(document.createTextNode(choice.label));
         options.appendChild(label);
@@ -14962,12 +14959,7 @@ const CarsCore = (() => {
     });
     state.rangeFilters = nextRanges;
     state.savedRangeFilters = {};
-    state.featureFilters = Object.assign({}, snapshot.featureFilters || {});
-    state.pausedEnergy=[];
-    if (Array.isArray(state.featureFilters.energy_type)) {
-      var restored=state.featureFilters.energy_type.map(v=>v==="other" ? "hev" : v);
-      selectEnergy(restored.filter(v=>!state.featureFilters.exclude_non_plug || PLUG_ENERGIES.has(v)));
-    }
+    replaceFeatureFilters(Object.assign({}, snapshot.featureFilters || {}));
     if (Object.prototype.hasOwnProperty.call(state.featureFilters, "app_remote_control")) {
       state.featureFilters.remote_control = Boolean(state.featureFilters.remote_control || state.featureFilters.app_remote_control);
       delete state.featureFilters.app_remote_control;
@@ -15239,11 +15231,10 @@ const CarsCore = (() => {
   }
 
   function restoreDefaultFilters() {
-    state.pausedEnergy=[];
     state.columnFilters = {};
     state.rangeFilters = cloneDefaultRangeFilters();
     state.savedRangeFilters = {};
-    state.featureFilters = cloneDefaultFeatureFilters();
+    replaceFeatureFilters(cloneDefaultFeatureFilters());
     state.search = "";
     state.brand = "";
     state.series = "";
@@ -15259,11 +15250,10 @@ const CarsCore = (() => {
   }
 
   function clearAllFilters() {
-    state.pausedEnergy=[];
     state.columnFilters = {};
     state.rangeFilters = {};
     state.savedRangeFilters = {};
-    state.featureFilters = {};
+    replaceFeatureFilters({});
     state.search = "";
     state.brand = "";
     state.series = "";
@@ -15278,11 +15268,10 @@ const CarsCore = (() => {
   }
 
   function clearCommonFilters() {
-    state.pausedEnergy=[];
     state.columnFilters = {};
     state.rangeFilters = centerLayout.resetCommon(state.rangeFilters);
     state.savedRangeFilters = {};
-    state.featureFilters = centerLayout.resetCommon(state.featureFilters);
+    replaceFeatureFilters(centerLayout.resetCommon(state.featureFilters));
     state.search = "";
     state.brand = "";
     state.series = "";
@@ -15297,11 +15286,10 @@ const CarsCore = (() => {
   }
 
   function restoreCommonDefaults() {
-    state.pausedEnergy=[];
     state.columnFilters = {};
     state.rangeFilters = centerLayout.resetCommon(state.rangeFilters, cloneDefaultRangeFilters());
     state.savedRangeFilters = {};
-    state.featureFilters = centerLayout.resetCommon(state.featureFilters, cloneDefaultFeatureFilters());
+    replaceFeatureFilters(centerLayout.resetCommon(state.featureFilters, cloneDefaultFeatureFilters()));
     state.search = "";
     state.brand = "";
     state.series = "";
@@ -15414,11 +15402,11 @@ const CarsCore = (() => {
           if (condition.type === "range" && dom.checkbox) {
             toggleRangeConditionState(condition, Boolean(dom.checkbox.checked), dom);
           } else if (condition.type === "pagesChoice" && dom.choiceCheckboxes.length) {
-            var picked = dom.choiceCheckboxes.filter(function (cb) {
-              return Boolean(cb.checked) && (condition.id!=="energy_type" || !state.featureFilters.exclude_non_plug ||
-                PLUG_ENERGIES.has(cb.dataset.conditionChoice));
-            }).map(function (cb) { return cb.dataset.conditionChoice; });
-            if (picked.length) { state.featureFilters[condition.id] = picked; } else { delete state.featureFilters[condition.id]; }
+            var controls = choicesFor(condition);
+            dom.choiceCheckboxes.forEach(function (cb) {
+              if (!cb.disabled) { controls.change(cb.dataset.conditionChoice, cb.checked); }
+            });
+            saveChoices(condition.id, controls.selected());
           } else if (dom.checkbox) {
             applyFeatureCheckbox(dom.checkbox, condition.id);
           }
@@ -15442,17 +15430,10 @@ const CarsCore = (() => {
       if (condition.type === "range") {
         toggleRangeConditionState(condition, event.target.checked, findConditionControls(condition.id));
       } else if (condition.type === "pagesChoice") {
-        var selected = new Set(state.featureFilters[condition.id] || []);
+        var controls = choicesFor(condition);
         var choice = event.target.dataset.conditionChoice;
-        if (!(condition.choices || []).some(function (item) { return item.value === choice; })) { return; }
-        if (condition.id==="energy_type") {
-          if (state.featureFilters.exclude_non_plug && !PLUG_ENERGIES.has(choice)) { event.target.checked=false; return; }
-          state.pausedEnergy=[];
-        }
-        if (event.target.checked) { selected.add(choice); }
-        else { selected.delete(choice); }
-        if (selected.size) { state.featureFilters[condition.id] = Array.from(selected); }
-        else { delete state.featureFilters[condition.id]; }
+        if (!controls.enabled(choice)) { event.target.checked=false; return; }
+        saveChoices(condition.id, controls.change(choice, event.target.checked));
       } else {
         applyFeatureCheckbox(event.target, condition.id);
         if (condition.id==="exclude_non_plug") { renderCenterFilters(); }
@@ -16094,8 +16075,7 @@ const CarsCore = (() => {
     state.cardLimit = 24;
     state.rangeFilters = cloneDefaultRangeFilters();
     state.savedRangeFilters = {};
-    state.featureFilters = cloneDefaultFeatureFilters();
-    state.pausedEnergy=[];
+    replaceFeatureFilters(cloneDefaultFeatureFilters());
     columnPaths.clear();
     state.columns = orderedColumns(buildColumns(state.rows));
     state.visibleColumns = new Set();

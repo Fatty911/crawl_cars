@@ -5179,6 +5179,46 @@ test("core plug filter and energy choices stay in sync across refresh, reset and
   assert.ok(option("hev").disabled && !option("hev").checked);
 });
 
+test("hidden energy choices survive unrelated edits but never cross a history restore",()=>{
+  const {hooks:h,elements}=catalogueApp();
+  h.initializeRows([row("懂车帝",2026,"选择样本")]);
+  const core=elements.get("coreConditionList"), common=elements.get("centerConditionList");
+  const toggle=checked=>{
+    const input=descendants(core).find(x=>x.type==="checkbox" && x.dataset.conditionId==="exclude_non_plug");
+    input.checked=checked;
+    core.dispatch("change",{target:input});
+  };
+  const option=value=>descendants(common).find(x=>x.dataset?.conditionChoice===value);
+  const saved={energy_type:["other","bev","ice","other"],drive_mode:["awd"]};
+  h.applySnapshot({featureFilters:saved});
+  toggle(true);
+  assert.deepEqual(Array.from(h.snapshotFilters().featureFilters.energy_type),["bev"]);
+  option("fwd").checked=true;
+  elements.get("applyFilterRefresh").dispatch("click");
+  toggle(false);
+  assert.ok(option("hev").checked && option("ice").checked && option("bev").checked);
+  assert.ok(option("awd").checked && option("fwd").checked);
+  toggle(true);
+  h.applySnapshot({featureFilters:{exclude_non_plug:true,energy_type:["other","phev"]}});
+  toggle(false);
+  assert.deepEqual(Array.from(h.state.featureFilters.energy_type),["phev"]);
+  assert.deepEqual(saved.energy_type,["other","bev","ice","other"]);
+});
+
+test("named seat functions retain conflicting grades, local order and explicit denials",()=>{
+  const {hooks:h}=catalogueApp(), field="前排座椅功能";
+  const terms=["记忆","○ 按摩(副驾)","● 通风","加热","● 按摩(仅副驾驶位)","按摩(副驾)"];
+  for (const parts of [terms,[...terms].reverse()]) {
+    h.initializeRows([{...row("仅易车",2026,"座椅样本"),[field]:parts.join("|")}]);
+    const note=h.fieldNotes(h.state.rows[0]).get(field);
+    assert.equal(note.status,"冲突");
+    assert.deepEqual(Array.from(note.presentation),
+      ["加热","● 通风","● 按摩(仅副驾驶位)","记忆","○ 按摩(仅副驾驶位)"]);
+  }
+  h.initializeRows([{...row("仅易车",2026,"否定样本"),[field]:"● 加热|不支持"}]);
+  assert.ok(!h.fieldNotes(h.state.rows[0]).get(field)?.atomicList);
+});
+
 test("recover the named parts under generic markers and keep provider-independent grade lists",()=>{
   const {hooks:h}=catalogueApp(), wheel="前轮胎规格", seats="前排座椅功能",phone="手机互联映射";
   const variants=[
@@ -5208,6 +5248,29 @@ test("recover the named parts under generic markers and keep provider-independen
   const cell=new FakeElement("td");
   h.renderFactCell(cell,"-",null,{},wheel,100);
   assert.equal(cell.children[0].textContent,"规格待补证");
+});
+
+test("captured readings require agreement for gaps and only matching evidence can confirm a held value",()=>{
+  const {hooks:h}=catalogueApp(), field="前备厢容积(L)";
+  const car={...row("汽车之家+懂车帝",2026,"测试车系 2026款 旗舰"),车款ID_汽车之家:"123",懂车帝车型ID:"456"};
+  const ref={series:"测试车系",seriesId:"789",year:"2026",name:"旗舰",price:"20",sha256:"c".repeat(64)};
+  function capture(second,fields={}) {
+    h.state.catalogueFeed={version:1,observedOn:"2026-01-01",records:[
+      {...ref,source:"汽车之家",id:"123",values:{[field]:"0"}},
+      {...ref,source:"懂车帝",id:"456",values:{[field]:second}}
+    ]};
+    h.initializeRows([{...car,...fields}]);
+    return h.state.rows[0];
+  }
+  const filled=capture("0.00");
+  const note=h.fieldNotes(filled).get(field);
+  assert.deepEqual(Array.from(h.numericObservations(field,filled[field])),[0]);
+  assert.equal(filled[field],note.facts[0].text);
+  assert.equal(note.rechecked.length,2);
+  assert.equal(capture("50")[field],undefined);
+  const held=capture("50",{[field]:"0"});
+  assert.equal(String(held[field]),"0");
+  assert.deepEqual(Array.from(h.fieldNotes(held).get(field).rechecked),["汽车之家 123 · 2026-01-01"]);
 });
 
 test("known agreeing evidence labels a metric even with an unattributed historical copy",()=>{
@@ -9192,6 +9255,13 @@ test("field supplements match exact primary identities, retain conflicts and lea
   const conflict=init([dcd,{...ref,values:{[radius]:"5.7"}}]);
   assert.ok(h.flagged(h.fieldNotes(conflict).get(radius)));
   assert.deepEqual(Array.from(conflict[radius]).sort(),[5.17,5.7]);
+  const held={...base,[radius]:"5.17"};
+  const sources=car=>Array.from(h.fieldNotes(car).get(radius).facts,f=>f.source).sort();
+  const confirmed=init([dcd,{...ref,values:{[radius]:"5.170"}}],[held]);
+  assert.deepEqual(sources(confirmed),["来源未细分","懂车帝","太平洋汽车"].sort());
+  const disputed=init([dcd,{...ref,values:{[radius]:"5.7"}}],[held]);
+  assert.equal(Number(disputed[radius]),5.17);
+  assert.deepEqual(sources(disputed),["来源未细分"]);
   const verified=init([dcd,ref]);
   const both=new FakeElement("td");
   h.renderFactCell(both,"5.17",h.fieldNotes(verified).get(radius),verified,radius,65);
