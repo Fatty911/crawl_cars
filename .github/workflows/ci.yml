@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@main
         with:
           repository: Fatty911/cars-data-core
-          ref: refs/tags/v1.1.0
+          ref: refs/tags/v1.14.0
           path: scanner
           persist-credentials: false
           sparse-checkout-cone-mode: false
@@ -58,8 +58,8 @@ jobs:
         run: |
           set -euo pipefail
           sha256sum -c <<'DIGESTS'
-          5f6edad1ba9390ee372b7510cb8ddf4fbc4dcaea3caee044afe74e2f364daf1a  scanner/review_changes.py
-          0180eeb0f41d1ac600ef4f050fb29bf3ef34c68b87fc9b94248d9a284f0c98e6  scanner/sync_core.py
+          9370ee8afb602a592764fb19e8db9bcf23c0a266a2faf1c96c3a65df6546af8d  scanner/review_changes.py
+          b8997511097e614e079bdbfb556e9aae46e9a1d187172cc129ef4ca6574869db  scanner/sync_core.py
           DIGESTS
           base=HEAD^1
           if [[ -n "$BEFORE" && ! "$BEFORE" =~ ^0+$ ]]; then
@@ -110,7 +110,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/sync_cars_core.py update
-          git add -- cars-core.lock.json scripts/cars_data_core.py docs/app.js
+          git add -- cars-core.lock.json scripts/cars_data_core.py docs/app.js docs/styles.css
           if ! git diff --cached --quiet; then
             echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
           fi
@@ -319,7 +319,7 @@ jobs:
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
           version=$(python3 tools/sync_cars_core.py update)
-          git add -- cars-core.lock.json scripts/cars_data_core.py docs/app.js
+          git add -- cars-core.lock.json scripts/cars_data_core.py docs/app.js docs/styles.css
           test "$(git write-tree)" = "$TESTED_TREE"
           author=$(gh api "repos/Fatty911/cars-data-core/commits/v$version" --jq '.commit.author | .name + " <" + .email + ">"')
           git config user.name 'github-actions[bot]'
@@ -328,7 +328,7 @@ jobs:
           git push origin HEAD:refs/heads/main
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$(git rev-parse HEAD)"
           # The token-authored core commit needs an explicit frontend run.
-          if ! git diff --quiet HEAD^ HEAD -- docs/app.js; then
+          if ! git diff --quiet HEAD^ HEAD -- docs/app.js docs/styles.css; then
             gh workflow run deploy-frontend.yml --ref main
             gh workflow run cnb-pages.yml --ref main
           fi
