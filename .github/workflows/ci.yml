@@ -330,5 +330,6 @@ jobs:
           # The token-authored core commit needs an explicit frontend run.
           if ! git diff --quiet HEAD^ HEAD -- docs/app.js docs/styles.css; then
             gh workflow run deploy-frontend.yml --ref main
-            gh workflow run cnb-pages.yml --ref main
+            # The frontend workflow owns GitHub Pages. Keep the mirror out of its deployment queue.
+            gh workflow run cnb-pages.yml --ref main -f target=cloudflare
           fi

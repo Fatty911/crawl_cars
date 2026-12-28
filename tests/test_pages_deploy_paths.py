@@ -263,6 +263,21 @@ def test_disabled_single_source_workflow_keeps_its_unique_run_binding_guard(tmp_
     assert errors, "a disabled suffix must not exempt the legacy consumer from its guard"
 
 
+def test_core_refresh_publishes_each_site_once():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    script = workflow["jobs"]["apply-core"]["steps"][-1]["run"]
+    commands = [s.strip() for s in script.splitlines() if s.strip().startswith("gh workflow run ")]
+    assert commands == [
+        "gh workflow run deploy-frontend.yml --ref main",
+        "gh workflow run cnb-pages.yml --ref main -f target=cloudflare",
+    ]
+    assert script.index("git push origin") < script.index(commands[0])
+    assert "HEAD^ HEAD -- docs/app.js docs/styles.css" in script
+    mirror = yaml.safe_load((ROOT / ".github/workflows/cnb-pages.yml").read_text(encoding="utf-8"))
+    assert "inputs.target != 'cloudflare'" in mirror["jobs"]["deploy"]["if"]
+    assert "inputs.target != 'github'" in mirror["jobs"]["deploy_cloudflare"]["if"]
+
+
 def _ci_smoke():
     ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     return next(s["run"] for s in ci["jobs"]["test"]["steps"]
