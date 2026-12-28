@@ -226,7 +226,7 @@ function publish(hooks, rawRows, site, priorSite) {
     const prior=JSON.parse(previous);
     if(Number.isSafeInteger(prior.cycle) && prior.cycle>=0) cycle=(prior.cycle+1)%1000000;
   }
-  const audit={...auditFields(hooks,cycle),cycle};
+  const audit={...auditFields(hooks,cycle),cycle,trimFeedSha256:hooks.state.trimFeedSha256 ?? null};
   fs.writeFileSync(path.join(site,"data/field-coverage.json"), JSON.stringify(audit));
   report.fieldPriorities=audit.priorities;
   const payload = Buffer.from(JSON.stringify(report));

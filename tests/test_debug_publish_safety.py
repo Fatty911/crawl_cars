@@ -1712,9 +1712,13 @@ class PagesPaginationTests(unittest.TestCase):
 
         self.assertIn('id="pageJump" type="number"', html)
         self.assertIn('id="goPage"', html)
-        self.assertIn('els.goPage.addEventListener("click", jumpToPage)', script)
-        self.assertIn('els.pageJump.addEventListener("keydown"', script)
-        self.assertIn("Math.min(pageCount, Math.max(1, requested))", script)
+        # The shared pager binds click and Enter through the same submit helper.
+        self.assertIn("CarsCore.bindPager(els,", script)
+        self.assertIn("submit(els.pageJump, els.goPage,", script)
+        self.assertIn("button?.addEventListener('click', commit)", script)
+        self.assertIn("input.addEventListener('keydown'", script)
+        self.assertIn("if (event.key !== 'Enter') return", script)
+        self.assertIn("go(Math.max(1, Math.min(Number(els.pageJump.max) || 1, page)))", script)
 
 
 if __name__ == "__main__":

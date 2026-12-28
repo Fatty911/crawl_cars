@@ -55,6 +55,32 @@ test("per-column empty rates are ordered and status-only phone evidence stays in
   assert.ok(priorities.some(([source,brand,series])=>source==="dongchedi" && brand==="示例" && series==="示例系列"));
 });
 
+test("a remerge measures the exact OEM overlay before sealing, an archived site reads only its own feed",t=>{
+  const root=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),"cars-oem-report-"));
+  t.after(()=>fs.rmSync(root,{recursive:true}));
+  const site=path.join(root,"site"), data=path.join(site,"data"), cache=path.join(root,".oem-state");
+  fs.mkdirSync(data,{recursive:true}); fs.mkdirSync(cache);
+  const latest=path.join(data,"latest.json");
+  fs.writeFileSync(latest,JSON.stringify([car("901")]));
+  const run=()=>{
+    const result=spawnSync(process.execPath,[path.resolve(__dirname,"../scripts/verify_pages_rendered_data.js"),
+      latest,"1","--sku-links"],{cwd:root,encoding:"utf8",env:{...process.env,GITHUB_STEP_SUMMARY:""}});
+    assert.equal(result.status,0,result.stderr);
+    return JSON.parse(fs.readFileSync(path.join(data,"field-coverage.json"))).trimFeedSha256;
+  };
+  const save=(file,checked)=>{
+    const bytes=Buffer.from(JSON.stringify({version:1,checked,documents:[]}));
+    fs.writeFileSync(file,bytes);
+    return createHash("sha256").update(bytes).digest("hex");
+  };
+  const digest=save(path.join(cache,"trims.json"),123);
+  assert.equal(run(),digest);
+  fs.writeFileSync(path.join(data,"manifest.json"),"{}");
+  assert.equal(run(),null);
+  const pinned=save(path.join(site,"oem-trims-live.json"),234);
+  assert.equal(run(),pinned);
+});
+
 test("round-robin feedback advances only from a verified prior field report",t=>{
   const {run,read,save}=fixture(t);
   const cars=Array.from({length:100},(_,n)=>car(String(100+n),{车系:"车型"+n,手机互联映射:"●"}));

@@ -142,7 +142,24 @@ hooks.state.computeFeed=readConfig("assist-options.json",require("../docs/assist
 hooks.state.makerFeed=readConfig("oem-snapshot.json",require("../docs/oem-snapshot.json"));
 hooks.state.marketFeed=readConfig("data/market-observations.json",[])[0];
 hooks.state.equipmentSnapshot=readConfig("equipment-snapshot.json",require("../docs/equipment-snapshot.json"));
-hooks.state.trimFeeds=[readConfig("oem-trims.json",null),readConfig("oem-trims-live.json",null)];
+// During remerge the daily OEM table is restored before this measurement,
+// but overlay_pages_frontend.py installs it only after the data is sealed.
+// Use the same bounded input for that build. Never import the working
+// directory's cache when validating an extracted or already published site.
+function auditTrimFeed() {
+  const staged=path.join(site,"oem-trims-live.json");
+  const inBuild=process.argv[4]==="--sku-links" && site===path.resolve("site") &&
+    !fs.existsSync(path.join(site,"data/manifest.json"));
+  const file=fs.existsSync(staged) ? staged : inBuild ? path.resolve(".oem-state/trims.json") : null;
+  if (!file || !fs.existsSync(file)) return null;
+  const stat=fs.lstatSync(file);
+  if (!stat.isFile() || stat.size>2000000 || fs.lstatSync(path.dirname(file)).isSymbolicLink()) return null;
+  const bytes=fs.readFileSync(file), feed=JSON.parse(bytes);
+  if (feed?.version!==1 || !Array.isArray(feed.documents)) return null;
+  hooks.state.trimFeedSha256=require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+  return feed;
+}
+hooks.state.trimFeeds=[readConfig("oem-trims.json",null),auditTrimFeed()];
 hooks.state.energyLabels=readConfig("energy-labels.json",null);
 hooks.state.trimObservations=readConfig("trim-observations.json",null);
 hooks.state.catalogueFeed=readConfig("catalogue-observations.json",null);
