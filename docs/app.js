@@ -732,7 +732,6 @@ const CarsCore = (() => {
     visibleColumns: new Set(),
     columnFilters: {},
     numericColumns: new Map(),
-    numericSteps: new Map(),
     rangeFilters: Object.assign({}, DEFAULT_RANGE_FILTERS),
     savedRangeFilters: {},
     featureFilters: Object.assign({}, DEFAULT_FEATURE_FILTERS),
@@ -1688,24 +1687,13 @@ const CarsCore = (() => {
   }
 
   function beijingMonth(now) {
-    var local = new Date((now || new Date()).getTime() + 8 * 3600000);
-    return local.getUTCFullYear() * 12 + local.getUTCMonth();
+    return CarsCore.monthIndex(now || new Date(), 480);
   }
 
-  var LISTING_WINDOW_YEARS = 3;
-
   function keepListingMonth(row, current) {
-    // Earliest valid launch of this SKU, independent of provider ordering.
-    var first = Infinity;
-    var dates = /(?:^|[^\d])((?:19|20)\d{2})\s*[.\/年-]\s*(0?[1-9]|1[0-2])(?!\d)/g;
-    var text = String(row["上市时间"] || ""), match;
-    while ((match = dates.exec(text))) {
-      first = Math.min(first, Number(match[1]) * 12 + Number(match[2]) - 1);
-    }
-    if (first !== Infinity) { return first > current - LISTING_WINDOW_YEARS * 12 && first <= current; }
-    // Older archives without a month retain their previous year-only fallback.
-    var year = modelYear(row);
-    return year ? Number(year) >= Math.floor(current / 12) - (LISTING_WINDOW_YEARS - 1) : rowAllowsMissingYear(row);
+    return CarsCore.inListingWindow(current, CarsCore.listingMonths(row["上市时间"]), modelYear(row), {
+      allowMissingYear: rowAllowsMissingYear(row), modelYearLead: 1
+    });
   }
 
   function shortRangeBev(row) {
@@ -6272,42 +6260,23 @@ const CarsCore = (() => {
     return state.numericColumns.get(column);
   }
 
-  function decimalPrecisionStep(decimals) {
-    if (decimals <= 0) { return "10"; }
-    if (decimals === 1) { return "1"; }
-    if (decimals === 2) { return "0.1"; }
-    return "0." + "0".repeat(decimals - 2) + "1";
-  }
-
-  function numericStepForColumn(column) {
-    if (!column) { return "any"; }
-    if (state.numericSteps.has(column)) { return state.numericSteps.get(column); }
-    var counts = new Map();
-    var total = 0;
-    state.rows.forEach(function (row) {
-      var values = numericObservations(column, row[column]);
-      if (!values || !values.length) { return; }
-      values.forEach(function (value) {
-        if (!Number.isFinite(value)) { return; }
-        var text = canonicalDecimal(String(value));
-        var dot = text.indexOf(".");
-        var decimals = dot === -1 ? 0 : text.length - dot - 1;
-        counts.set(decimals, (counts.get(decimals) || 0) + 1);
-        total += 1;
-      });
-    });
-    if (!total) { return "any"; }
-    var chosen = -1;
-    var maxObserved = 0;
-    counts.forEach(function (count, decimals) {
-      if (decimals > maxObserved) { maxObserved = decimals; }
-      if (count / total >= 0.02 && decimals > chosen) { chosen = decimals; }
-    });
-    if (chosen === -1) { chosen = maxObserved; }
-    var step = decimalPrecisionStep(chosen);
-    state.numericSteps.set(column, step);
-    return step;
-  }
+  var ranges = CarsCore.rangeControls({
+    rows: function () { return state.rows; },
+    read: function (row, column) { return numericObservations(column, row[column]); },
+    messages: function (column, side) {
+      return {
+        placeholder: side === "min" ? "最小" : "最大",
+        label: column + (side === "min" ? "下限" : "上限"),
+        invalid: "请输入有效数值",
+        inverted: function (min) { return "上限不能小于下限 " + min; }
+      };
+    }
+  });
+  var numericStepForColumn = ranges.step;
+  var rangeBoundText = CarsCore.rangeBoundText;
+  var normalizeRangeBounds = CarsCore.normalizeRangeBounds;
+  var applyNormalizedRangeInputs = ranges.apply;
+  var syncRangeInputAttrs = ranges.sync;
 
   function hasRangeBounds(filter) {
     return rangeBoundText(filter.min) !== "" || rangeBoundText(filter.max) !== "";
@@ -6328,7 +6297,6 @@ const CarsCore = (() => {
   function cityNavigationMarker(row, condition) {
     var values = condition.cityNavigationValues || [];
     var city = typedEquipmentFieldEvidence(row, condition.fields || [], values, true);
-    if (city.negative) { return ""; }
     var genericFields = condition.genericFields || [];
     var roadField = "辅助驾驶路段";
     var roadRow = Object.prototype.hasOwnProperty.call(row, roadField) ? row
@@ -6336,7 +6304,6 @@ const CarsCore = (() => {
     var road = typedEquipmentFieldEvidence(roadRow, genericFields.filter(function (field) {
       return field === roadField;
     }), values, false, true);
-    if (road.negative) { return ""; }
     var navValues = values.filter(function (item) {
       return item !== "城市路段" && item !== "城区路段";
     });
@@ -6344,9 +6311,13 @@ const CarsCore = (() => {
       return field !== roadField;
     }), navValues, false);
     var verified = row[ROAD_FACTS] && row[ROAD_FACTS].city;
-    if (navigation.negative || verified==="×" ||
-        !(city.positive || navigation.positive || road.positive || verified)) { return ""; }
-    return verified==="○" || city.optional || road.optional || navigation.optional ? "○" : "●";
+    var status = CarsCore.resolveAvailability([city, road, navigation, {
+      positive: Boolean(verified), negative: verified === "×", optional: verified === "○"
+    }], "city", function (fact) {
+      if (fact.negative) { return ["city", "absent"]; }
+      return fact.positive ? ["city", fact.optional ? "optional" : "standard"] : null;
+    });
+    return status === "optional" ? "○" : status === "standard" ? "●" : "";
   }
 
   var ALL_REPORT_RANGES = new Set([
@@ -7799,9 +7770,9 @@ const CarsCore = (() => {
     els.fieldSelect.dataset.fieldType=columnType(column) || (numeric ? "number" : "text");
     els.fieldOperator.hidden = els.fieldValue.hidden = numeric;
     els.fieldMin.hidden = els.fieldMax.hidden = !numeric;
-    var step = numeric ? numericStepForColumn(column) : "any";
+    ranges.configure(els.fieldMin, numeric ? column : "", "min");
+    ranges.configure(els.fieldMax, numeric ? column : "", "max");
     var hardMax = numeric ? conditionHardMax(column) : null;
-    els.fieldMin.step = els.fieldMax.step = step;
     els.fieldMin.max = els.fieldMax.max = hardMax != null ? String(hardMax) : "";
     var range = columnRange(filter);
     els.fieldMin.value = numeric ? rangeBoundText(range.min) : "";
@@ -7851,11 +7822,7 @@ const CarsCore = (() => {
         var minIn = null, maxIn = null;
         ["min", "max"].forEach(function (side) {
           var input = document.createElement("input");
-          input.type = "number";
-          input.step = numericStepForColumn(condition.field);
-          if (hardMax != null) { input.max = String(hardMax); }
-          input.inputMode = "decimal";
-          input.placeholder = side === "min" ? "最小" : "最大";
+          ranges.configure(input, condition.field, side);
           input.dataset.conditionId = condition.id;
           input.dataset.side = side;
           input.value = active[side] != null ? active[side] : (condition[side] != null ? condition[side] : "");
@@ -10067,10 +10034,7 @@ const CarsCore = (() => {
         input.className = "filter-input";
         input.dataset.column = column;
         if (side) {
-          input.type = "number";
-          input.step = numericStepForColumn(column);
-          if (hardMax != null) { input.max = String(hardMax); }
-          input.inputMode = "decimal";
+          ranges.configure(input, column, side);
           input.dataset.columnBound = side;
         }
         if (editing && editing.dataset.column === column && (editing.dataset.columnBound || "") === side) {
@@ -12605,10 +12569,7 @@ const CarsCore = (() => {
   }
 
   var clearCellSelection=null;
-  function gridBounds(a,b) {
-    return {top:Math.min(a.row,b.row),bottom:Math.max(a.row,b.row),
-      left:Math.min(a.col,b.col),right:Math.max(a.col,b.col)};
-  }
+  var gridBounds = CarsCore.gridBounds;
 
   function gridText(cell) {
     // Exclude audit badges and expanded source links. Keep one TSV field
@@ -13179,121 +13140,15 @@ const CarsCore = (() => {
   }
 
   function renderMobileCategoryBadges() {
-    if (!els.centerConditionList.querySelectorAll) { return; }
-    var categories = getCommonFilterTaxonomy();
-    els.centerConditionList.querySelectorAll(".major-category-button").forEach(function (button) {
-      var category = categories.find(function (item) { return item.id === button.dataset.categoryId; });
-      var badge = button.querySelectorAll ? button.querySelectorAll(".major-category-badge")[0] : null;
-      if (badge && category) {
-        var count = selectedCountForCategory(category);
-        badge.textContent = String(count);
-        badge.hidden = count === 0;
-      }
+    CarsCore.updateFilterBadges(els.centerConditionList, function (id) {
+      return state.rangeFilters[id] || hasActiveFeatureFilter(id);
     });
   }
 
   function activateMobileCategory(categoryId, focusPane) {
-    var categories = getFilterTaxonomy();
-    if (!categories.some(function (category) { return category.id === categoryId; })) { return; }
+    if (!getFilterTaxonomy().some(function (category) { return category.id === categoryId; })) { return; }
     state.mobileCategoryId = categoryId;
-    if (!els.centerConditionList.querySelectorAll) { return; }
-    els.centerConditionList.querySelectorAll(".major-category-button").forEach(function (button) {
-      var active = button.dataset.categoryId === categoryId;
-      button.setAttribute("aria-selected", active ? "true" : "false");
-      button.className = active ? "major-category-button active" : "major-category-button";
-    });
-    els.centerConditionList.querySelectorAll(".mobile-category-panel").forEach(function (panel) {
-      var active = panel.dataset.categoryId === categoryId;
-      panel.hidden = !active;
-      if (active && focusPane && typeof panel.focus === "function") {
-        panel.focus({ preventScroll: true });
-      }
-    });
-    var pane = els.centerConditionList.querySelectorAll(".minor-content-pane")[0];
-    if (pane) { pane.scrollTop = 0; }
-  }
-
-  function renderMobileFilterCenter(conditions, categories) {
-    if (!categories.length) {
-      conditions.forEach(function (condition) { els.centerConditionList.appendChild(buildCenterConditionItem(condition)); });
-      return;
-    }
-    if (!state.mobileCategoryId || !categories.some(function (category) { return category.id === state.mobileCategoryId; })) {
-      state.mobileCategoryId = categories[0].id;
-    }
-    var layout = document.createElement("div");
-    layout.className = "mobile-filter-layout";
-    var rail = document.createElement("nav");
-    rail.className = "major-category-rail";
-    rail.setAttribute("aria-label", "筛选大类");
-    rail.setAttribute("role", "tablist");
-    var pane = document.createElement("div");
-    pane.className = "minor-content-pane";
-    pane.setAttribute("aria-label", "筛选具体条件");
-
-    categories.forEach(function (category) {
-      var active = category.id === state.mobileCategoryId;
-      var button = document.createElement("button");
-      button.type = "button";
-      button.className = active ? "major-category-button active" : "major-category-button";
-      button.dataset.categoryId = category.id;
-      button.setAttribute("role", "tab");
-      button.setAttribute("aria-selected", active ? "true" : "false");
-      button.setAttribute("aria-controls", "mobile-category-pane-" + category.id);
-      button.id = "mobile-category-tab-" + category.id;
-      var label = document.createElement("span");
-      label.className = "major-category-label";
-      label.textContent = category.label;
-      var badge = document.createElement("span");
-      badge.className = "major-category-badge";
-      var count = selectedCountForCategory(category);
-      badge.textContent = String(count);
-      badge.hidden = count === 0;
-      button.appendChild(label);
-      button.appendChild(badge);
-      rail.appendChild(button);
-
-      var categoryPanel = document.createElement("section");
-      categoryPanel.className = "mobile-category-panel";
-      categoryPanel.id = "mobile-category-pane-" + category.id;
-      categoryPanel.dataset.categoryId = category.id;
-      categoryPanel.setAttribute("role", "tabpanel");
-      categoryPanel.setAttribute("aria-labelledby", "mobile-category-tab-" + category.id);
-      categoryPanel.setAttribute("tabindex", "-1");
-      categoryPanel.hidden = !active;
-      var categoryTitle = document.createElement("h3");
-      categoryTitle.className = "mobile-category-title";
-      categoryTitle.textContent = category.label;
-      categoryPanel.appendChild(categoryTitle);
-      (category.sections || []).forEach(function (section) {
-        var sectionEl = document.createElement("section");
-        sectionEl.className = "mobile-minor-section";
-        sectionEl.setAttribute("aria-labelledby", "mobile-minor-title-" + section.id);
-        var sectionTitle = document.createElement("h4");
-        sectionTitle.className = "mobile-minor-title";
-        sectionTitle.id = "mobile-minor-title-" + section.id;
-        sectionTitle.textContent = section.label;
-        sectionEl.appendChild(sectionTitle);
-        var grid = document.createElement("div");
-        grid.className = "mobile-option-grid";
-        (section.conditionIds || []).forEach(function (conditionId) {
-          var condition = conditions.find(function (item) { return item.id === conditionId; });
-          if (condition) { grid.appendChild(buildCenterConditionItem(condition)); }
-        });
-        sectionEl.appendChild(grid);
-        categoryPanel.appendChild(sectionEl);
-      });
-      pane.appendChild(categoryPanel);
-    });
-    layout.appendChild(rail);
-    layout.appendChild(pane);
-    els.centerConditionList.appendChild(layout);
-  }
-
-  function sectionHasResolvableCondition(section, conditions) {
-    return (section.conditionIds || []).some(function (id) {
-      return conditions.some(function (condition) { return condition.id === id; });
-    });
+    CarsCore.activateFilterTab(els.centerConditionList, categoryId, focusPane);
   }
 
   function renderCenterFilters() {
@@ -13321,14 +13176,13 @@ const CarsCore = (() => {
       conditions.forEach(function (condition) { els.centerConditionList.appendChild(buildCenterConditionItem(condition)); });
       return;
     }
-    // The local mobile pane keeps its delegated keyboard and badge events.
-    if (mobileFilterLayoutMatches()) {
-      renderMobileFilterCenter(conditions, taxonomy);
-      return;
-    }
-    CarsCore.renderFilterGroups(document, els.centerConditionList, taxonomy, {
-      makeItem: function (id) { return buildCenterConditionItem(byId.get(id)); }
+    var mobile = mobileFilterLayoutMatches();
+    var active = CarsCore.renderFilterGroups(document, els.centerConditionList, taxonomy, {
+      makeItem: function (id) { return buildCenterConditionItem(byId.get(id)); },
+      mobile: mobile, active: state.mobileCategoryId, count: selectedCountForCategory,
+      railLabel: "筛选大类", paneLabel: "筛选具体条件"
     });
+    if (mobile) { state.mobileCategoryId = active; }
   }
 
   function buildCenterConditionItem(condition) {
@@ -13354,11 +13208,7 @@ const CarsCore = (() => {
       var minIn = null, maxIn = null;
       ["min", "max"].forEach(function (side) {
         var input = document.createElement("input");
-        input.type = "number";
-        input.step = numericStepForColumn(condition.field);
-        if (hardMax != null) { input.max = String(hardMax); }
-        input.inputMode = "decimal";
-        input.placeholder = side === "min" ? "最小" : "最大";
+        ranges.configure(input, condition.field, side);
         input.dataset.conditionId = condition.id;
         input.dataset.side = side;
         input.value = active[side] != null && active[side] !== "" ? active[side] : "";
@@ -13402,36 +13252,6 @@ const CarsCore = (() => {
     return wrapper;
   }
 
-  function rangeBoundText(value) {
-    return String(value == null ? "" : value).trim();
-  }
-
-  function parseFiniteBound(value) {
-    var text = rangeBoundText(value);
-    if (!text) { return null; }
-    var num = Number(text);
-    return Number.isFinite(num) ? num : null;
-  }
-
-  function coerceBound(value, hardMax, commit) {
-    var text = rangeBoundText(value);
-    if (!text) { return { text: "", num: null, invalid: false }; }
-    var rawNum = Number(text);
-    if (Number.isFinite(rawNum)) {
-      if (hardMax != null && rawNum > hardMax) {
-        return { text: String(hardMax), num: hardMax, invalid: false };
-      }
-      return { text: text, num: rawNum, invalid: false };
-    }
-    if (rawNum === Infinity && hardMax != null) {
-      return { text: String(hardMax), num: hardMax, invalid: false };
-    }
-    if (commit) {
-      return { text: "", num: null, invalid: false };
-    }
-    return { text: text, num: null, invalid: true };
-  }
-
   function conditionHardMax(target) {
     var isAccel = target && typeof target === "object"
       ? (target.id === "zero_to_hundred" || target.field === "百公里加速(s)")
@@ -13452,54 +13272,6 @@ const CarsCore = (() => {
     }
     if (isAccel) { return cap != null ? Math.min(10, cap) : 10; }
     return cap;
-  }
-
-  function normalizeRangeBounds(minText, maxText, editedSide, hardMax, commit) {
-    var minPart = coerceBound(minText, hardMax, commit);
-    var maxPart = coerceBound(maxText, hardMax, commit);
-    var min = minPart.text, max = maxPart.text;
-    var minN = minPart.num, maxN = maxPart.num, inverted = false;
-    if (minN != null && maxN != null && minN > maxN) {
-      if (editedSide === "min" && (commit || (minN >= 0 && maxN >= 0))) { min = max; }
-      else if (commit) { max = min; }
-      else { inverted = true; }
-    }
-    return {
-      min: min, max: max, inverted: inverted,
-      minInvalid: minPart.invalid, maxInvalid: maxPart.invalid
-    };
-  }
-
-  function syncRangeInputAttrs(minEl, maxEl, hardMax, bounds) {
-    if (minEl) {
-      var minUpper = bounds.max && !bounds.maxInvalid && hardMax != null ? String(Math.min(Number(bounds.max), hardMax))
-        : (!bounds.maxInvalid && bounds.max ? bounds.max : (hardMax != null ? String(hardMax) : ""));
-      minEl.max = minUpper;
-      if (typeof minEl.setCustomValidity === "function") {
-        minEl.setCustomValidity(bounds.minInvalid ? "请输入有效数值" : "");
-      }
-    }
-    if (maxEl) {
-      maxEl.min = !bounds.minInvalid && bounds.min ? bounds.min : "";
-      maxEl.max = hardMax != null ? String(hardMax) : "";
-      if (typeof maxEl.setCustomValidity === "function") {
-        maxEl.setCustomValidity(bounds.maxInvalid ? "请输入有效数值" : (bounds.inverted ? ("上限不能小于下限 " + bounds.min) : ""));
-      }
-    }
-  }
-
-  function applyNormalizedRangeInputs(minEl, maxEl, minVal, maxVal, side, hardMax, commit) {
-    var minRaw = minEl ? rangeBoundText(minEl.value) : rangeBoundText(minVal);
-    var maxRaw = maxEl ? rangeBoundText(maxEl.value) : rangeBoundText(maxVal);
-    var res = normalizeRangeBounds(minRaw, maxRaw, side, hardMax, commit);
-    if (minEl && !res.minInvalid && res.min !== minRaw) { minEl.value = res.min; }
-    if (maxEl && !res.inverted && !res.maxInvalid && res.max !== maxRaw) { maxEl.value = res.max; }
-    syncRangeInputAttrs(minEl, maxEl, hardMax, res);
-    return {
-      min: res.minInvalid ? "" : res.min,
-      max: (res.inverted || res.maxInvalid) ? "" : res.max,
-      inverted: res.inverted
-    };
   }
 
   function isZeroBound(value) {
@@ -14706,16 +14478,7 @@ const CarsCore = (() => {
       els.centerBrandFilter.addEventListener("change", function (event) { state.brand = event.target.value; state.series = ""; state.page = 1; state.cardLimit = 24; renderEverything(); });
       els.centerSeriesFilter.addEventListener("change", function (event) { state.series = event.target.value; state.page = 1; state.cardLimit = 24; renderResultsOnly(); renderCenterFilters(); });
     }
-    els.centerConditionList.addEventListener("click", function (event) {
-      var button = event.target.closest(".major-category-button");
-      if (button) { activateMobileCategory(button.dataset.categoryId, false); }
-    });
-    els.centerConditionList.addEventListener("keydown", function (event) {
-      var button = event.target.closest(".major-category-button");
-      if (!button || !(event.key === "Enter" || event.key === " ")) { return; }
-      event.preventDefault();
-      activateMobileCategory(button.dataset.categoryId, true);
-    });
+    CarsCore.bindFilterTabs(els.centerConditionList, activateMobileCategory);
     function findConditionControls(conditionId) {
       var target = String(conditionId || "");
       var out = { checkbox: null, minInput: null, maxInput: null, choiceCheckboxes: [] };
@@ -15519,7 +15282,7 @@ const CarsCore = (() => {
       " 项  ·  差异待核 " + totals.pending + " 项";
     enumCache.clear();
     state.numericColumns.clear();
-    state.numericSteps.clear();
+    ranges.clear();
     state.expandedSeries.clear();
     state.seriesViewSignature = "";
     state.cardLimit = 24;

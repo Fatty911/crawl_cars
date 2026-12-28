@@ -308,6 +308,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@main
       - name: Reproduce the tested tree in a clean checkout
@@ -326,3 +327,8 @@ jobs:
           git commit --author="$author" -m "Update cars-data-core to v$version"
           git push origin HEAD:refs/heads/main
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$(git rev-parse HEAD)"
+          # The token-authored core commit needs an explicit frontend run.
+          if ! git diff --quiet HEAD^ HEAD -- docs/app.js; then
+            gh workflow run deploy-frontend.yml --ref main
+            gh workflow run cnb-pages.yml --ref main
+          fi

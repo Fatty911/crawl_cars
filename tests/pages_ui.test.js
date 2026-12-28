@@ -2097,13 +2097,13 @@ test("Pages mobile filter center has semantic rail, minor pane, live result acti
   assert.match(html, /id="mobileRestoreDefaults"[^>]*>恢复默认</);
   assert.match(html, /id="mobileViewResults"[^>]*aria-controls="cardList"/);
   assert.match(html, /id="mobileResultCount"/);
-  assert.match(app, /createElement\("nav"\)/);
+  assert.match(app, /CarsCore\.renderFilterGroups\(document, els\.centerConditionList/);
   assert.match(app, /major-category-rail/);
   assert.match(app, /createElement\("section"\)/);
   assert.match(app, /minor-content-pane/);
   assert.match(app, /aria-selected/);
   assert.match(app, /aria-controls/);
-  assert.match(app, /event\.key === "Enter" \|\| event\.key === " "/);
+  assert.match(app, /CarsCore\.bindFilterTabs\(els\.centerConditionList, activateMobileCategory\)/);
   assert.match(app, /scrollIntoView/);
   assert.match(css, /@media \(max-width: 720px\)/);
   assert.match(css, /\.mobile-filter-layout\s*\{[^}]*grid-template-columns:\s*(?:9[0-9]|10[0-4])px\s+minmax\(0,\s*1fr\)/s);
@@ -4810,6 +4810,9 @@ test("range inputs adapt step to 10x representative decimal precision with outli
   const radiusCenter = centerInputs.find((n) => n.dataset && n.dataset.conditionId === "turning_radius");
   const weightCenter = centerInputs.find((n) => n.dataset && n.dataset.conditionId === "curb_weight");
   assert.equal(cdCenter.step, "0.01");
+  assert.equal(cdCenter.dataset.rangeSide, "min");
+  assert.equal(cdCenter.inputMode, "decimal");
+  assert.equal(centerInputs.find(n=>n.dataset.conditionId==="drag_coefficient" && n.dataset.side==="max").step, "0.01");
   assert.equal(radiusCenter.step, "0.1");
   assert.equal(weightCenter.step, "10");
 
