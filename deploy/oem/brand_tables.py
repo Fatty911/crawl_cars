@@ -443,7 +443,7 @@ def scan(entries, previous, fetch, fields, price, compact, deadline, now, *, wor
     """Submit in descending gap order, serializing requests to the same host."""
     from threading import Lock
     pauses = set(previous.get("brandHolds", []))
-    throttled = set()
+    throttled, slow = set(), set()
     gates = {urlsplit(url).netloc: Lock() for e in entries for _, url, _ in e["sources"]}
     def scan_brand(item):
         docs, logs = [], {}
@@ -456,7 +456,7 @@ def scan(entries, previous, fetch, fields, price, compact, deadline, now, *, wor
                 if host in throttled:
                     logs[key] = "http_429"
                     continue
-                if time.monotonic() >= deadline:
+                if host in slow or time.monotonic() >= deadline:
                     logs[key] = "budget"
                     continue
                 try:
@@ -484,6 +484,10 @@ def scan(entries, previous, fetch, fields, price, compact, deadline, now, *, wor
                         pauses.add(host)
                     elif status == "http_429":
                         throttled.add(host)
+                    elif renderer and status in {"TimeoutError", "ReadTimeout", "ConnectTimeout"}:
+                        # One slow interactive selector must not consume every
+                        # other manufacturer's browser budget.
+                        slow.add(host)
                     logs[key] = status
         return docs, logs
     docs, results = [], {}

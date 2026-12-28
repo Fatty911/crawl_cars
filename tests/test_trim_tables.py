@@ -84,6 +84,25 @@ def test_html_brand_columns_reject_drift_and_do_not_copy_a_sibling_option():
     assert status == "table" and docs[0]["trims"][0]["price"] == "20"
 
 
+def test_a_slow_car_selector_yields_the_browser_to_the_next_brand():
+    attempted = []
+    def render(key, url):
+        attempted.append(key)
+        if key.startswith("vw"):
+            raise TimeoutError()
+        return b""
+    def fetch(_):
+        raise ValueError("http_404")
+    brands = [dict(brand="A", adapter="", sources=[[key, brand_tables.SVW, "Demo"]
+                                                   for key in ("vwPassat", "vwTharu")]),
+              dict(brand="B", adapter="", sources=[["aion", "https://www.aion.com.cn/", "Demo"]])]
+    first = tables.refresh({}, fetch=fetch, brands=brands, brand_render=render)
+    assert attempted == ["vwPassat", "aion"] and first["brandChecks"]["A"]["vwTharu"] == "budget"
+    attempted.clear()
+    tables.refresh(first, fetch=fetch, brands=brands, brand_render=render)
+    assert attempted == ["vwTharu", "aion"]
+
+
 def test_vw_retains_only_highlights_and_does_not_use_the_nested_offer():
     data = """<div class="landscape-popup">示例 Pro 2027款</div>
     <div class="modelline-item"><div class="modelline-modelname">示例 Pro 舒适版</div>

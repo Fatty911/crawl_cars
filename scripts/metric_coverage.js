@@ -184,9 +184,8 @@ function auditFields(hooks, cycle=0) {
     } else if (panel) {
       manufacturerFields.trims++;
       manufacturerFields.entries+=panel.entries.length;
-      for (const {status} of panel.checks.values()) {
-        manufacturerFields[status==="一致" ? "matched" : status==="补齐" ? "filled" : "differences"]++;
-      }
+      const stats=hooks.countOutcomes(panel.checks.values(),item=>item.outcome);
+      for(const key of Object.keys(stats)) manufacturerFields[key]+=stats[key];
     }
     let priority=0;
     for(const key of Object.keys(row)) {
@@ -251,9 +250,7 @@ function auditFields(hooks, cycle=0) {
   // Bound the feedback independently of the number of empty cells.
   const priorities=[...providers.values()].flatMap(source=>{
     const candidates=byRank.filter(x=>x[0]===source);
-    if(candidates.length<=64) return candidates;
-    const tail=candidates.slice(32), start=(cycle*32)%tail.length;
-    return candidates.slice(0,32).concat(tail.slice(start).concat(tail.slice(0,start)).slice(0,32));
+    return hooks.rankedWindow(candidates,{limit:64,fixed:32,cycle});
   });
   const rank=counts=>Array.from(counts).sort((a,b)=>b[1]-a[1] || a[0].localeCompare(b[0],"zh-Hans"));
   return {schema:1,renderedRows:rows.length,fields,priorities,radiusReview,brandPriority:rank(brands),

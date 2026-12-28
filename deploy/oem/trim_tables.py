@@ -2667,12 +2667,21 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
                     m, t, b, catalogue_fields, price, plain, complete=True))
         if brand_render and brands:
             pages = list(partition(True))
-            last = {d["id"]: d["checked"] for d in prev_docs if type(d.get("checked")) is int}
+            # Deferred pages get a turn before selectors that timed out. A
+            # timestamp here records an attempt, never a new observation date.
+            last = previous.get("selectorAttempts", {})
+            def age(source):
+                value = last.get(source[0], 0) if isinstance(last, dict) else 0
+                return value if type(value) is int and 0 <= value <= now else 0
             for page in pages:
-                page["sources"].sort(key=lambda item: last.get("cn:" + item[0], 0))
-            pages.sort(key=lambda item: min(last.get("cn:" + s[0], 0) for s in item["sources"]))
+                page["sources"].sort(key=age)
+            brand_result["selectorAttempts"] = {s[0]: age(s) for e in pages for s in e["sources"]}
             found, status, held = brand_tables.scan(pages, previous, fetch, catalogue_fields, price, compact,
                                                     step_deadline(54), now, renderer=brand_render)
+            for states in status.values():
+                for key, result in states.items():
+                    if result not in {"budget", "access_on_hold"}:
+                        brand_result["selectorAttempts"][key] = now
             rendered_checks.update(brandChecks=status, brandHolds=held)
             docs.extend(found)
         return docs, pend, pzd, ann, False

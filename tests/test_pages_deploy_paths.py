@@ -269,9 +269,11 @@ def test_core_refresh_publishes_each_site_once():
     commands = [s.strip() for s in script.splitlines() if s.strip().startswith("gh workflow run ")]
     assert commands == [
         "gh workflow run deploy-frontend.yml --ref main",
-        "gh workflow run cnb-pages.yml --ref main -f target=cloudflare",
+        'gh workflow run cnb-pages.yml --ref main -f target=cloudflare -f "release_tag=$release_tag"',
     ]
     assert script.index("git push origin") < script.index(commands[0])
+    select = 'release_tag=$(python3 scripts/download_verified_release.py --repo "$GITHUB_REPOSITORY" --print-tag --no-legacy)'
+    assert script.index(select) < script.index('test -n "$release_tag"') < script.index(commands[1])
     assert "HEAD^ HEAD -- docs/app.js docs/styles.css" in script
     mirror = yaml.safe_load((ROOT / ".github/workflows/cnb-pages.yml").read_text(encoding="utf-8"))
     assert "inputs.target != 'cloudflare'" in mirror["jobs"]["deploy"]["if"]

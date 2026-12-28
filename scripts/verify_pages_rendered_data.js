@@ -91,6 +91,7 @@ function loadAppHooks() {
     `window.CARS_TEST_HOOKS = {
       initializeRows: initializeRows,
       manufacturerPanel: row=>row[OEM_PANEL],
+      rankedWindow: CarsCore.rankedWindow, countOutcomes: CarsCore.countOutcomes,
       fieldOrigins: row=>row[AUDIT].origins,
       groupRowsBySeries: groupRowsBySeries,
       getFilteredRows: getFilteredRows,

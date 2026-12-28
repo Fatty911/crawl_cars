@@ -13096,15 +13096,8 @@ const CarsCore = (() => {
         if (source ? doc.brand!==source.brand || doc.url!==source.url || doc.series!==source.series :
             !(leapTable(doc) || radiusSheet(doc,Date.now()/1000) || trustedTable(doc,Date.now()/1000))) { continue; }
         var record=feed.sheets[doc.id];
-        if (!Array.isArray(record) || record.length!==3 || record[0]!==doc.sha256 ||
-            !Array.isArray(record[1]) || !Array.isArray(record[2]) || record[2].length>1600 ||
-            record[1].length!==doc.trims.length || !doc.trims.every((t,i)=>t && typeof t.name==="string" &&
-              Array.isArray(record[1][i]) && record[1][i][0]===t.name && record[1][i][1]===(t.price||"") &&
-              record[1][i][2]===(t.year||""))) { continue; }
-        var valid=(v,limit)=>typeof v==="string" && v.length<=limit && !/[<>\x00-\x1f]|:\/\//.test(v);
-        if (!record[2].every(pair=>Array.isArray(pair) && pair.length===2 && valid(pair[0],160) &&
-             (Array.isArray(pair[1]) ? pair[1].length===doc.trims.length && pair[1].every(s=>valid(s,600)) :
-               valid(pair[1],600)))) { continue; }
+        if (!doc.trims.every(t=>t && typeof t.name==="string") || !CarsCore.validSheet(record,doc.sha256,
+            doc.trims.map(t=>[t.name,t.price||"",t.year||""]))) { continue; }
         var prior=sheets.get(doc.id);
         if (prior && prior.doc.checked===doc.checked && prior.doc.sha256!==doc.sha256) { ambiguous.add(doc.id); }
         if (!prior || prior.doc.checked<doc.checked) { sheets.set(doc.id,{doc,lines:record[2]}); }
@@ -13117,7 +13110,7 @@ const CarsCore = (() => {
   function attachManufacturerPanels(rows,feeds) {
     var sheets=panelBooks(feeds);
     if (!sheets.size) { return; }
-    var native=new Map(), prices=new Map(), bySeries=new Map(), owners=new Map();
+    var native=new Map(), prices=new Map(), bySeries=new Map();
     for (var {doc,lines} of sheets.values()) {
       doc.trims.forEach((trim,index)=>{
         var record={doc,trim,index,lines};
@@ -13129,28 +13122,20 @@ const CarsCore = (() => {
         map.get(key).push(record);
       });
     }
-    var pairs=[];
-    for (var row of rows) {
-      var verified=native.get(row[TRIM_PROOF]?.trim);
-      if (verified) { pairs.push([row,verified]); continue; }
-      var choices=(bySeries.get(row["车系"]) || []).filter(x=>modelPanel(row,x.doc,x.trim));
-      if (!choices.length && !flagged(row[AUDIT].notes.get("官方指导价"))) {
-        choices=(prices.get(priceSegment(row["官方指导价"])) || []).filter(x=>
+    var pairs=CarsCore.bindColumns(rows,{
+      direct:row=>native.get(row[TRIM_PROOF]?.trim),scope:modelYear,
+      preferred:choice=>choice.doc.year || choice.trim.year,
+      candidates(row) {
+        var choices=(bySeries.get(row["车系"]) || []).filter(x=>modelPanel(row,x.doc,x.trim));
+        if (choices.length || flagged(row[AUDIT].notes.get("官方指导价"))) { return choices; }
+        return (prices.get(priceSegment(row["官方指导价"])) || []).filter(x=>
           /^(?:lexus|gac|byd|mg|xp|im|galaxy):/.test(x.doc.id) && radiusVersion(row,x.doc,x.trim));
       }
-      var dated=choices.filter(x=>x.doc.year || x.trim.year);
-      if (dated.length) { choices=dated; }
-      for (var choice of choices) {
-        if (!owners.has(choice)) { owners.set(choice,new Set()); }
-        owners.get(choice).add(modelYear(row));
-      }
-      if (choices.length===1) { pairs.push([row,choices[0]]); }
-    }
+    });
     var aliases=columnAliasMap(), columns=new Set([...buildColumns(rows),...SPEC_LIMITS.keys(),...TIRE_SPEC_COLUMNS]);
     for (var [row,record] of pairs) {
-      if (owners.get(record)?.size>1) { continue; }
       var {doc,trim,index,lines}=record;
-      var entries=lines.map(([name,cells])=>[name,Array.isArray(cells)?cells[index]:cells]).filter(x=>x[1]);
+      var entries=CarsCore.sheetColumn(lines,index);
       if (!entries.length) { continue; }
       var url=doc.id.startsWith("kia:") ? doc.url.replace(/\d+\/$/,trim.modelId+"/") : doc.url;
       if (doc.id.startsWith("cn:ford")) { url=trim.sourceUrl; }
@@ -13250,12 +13235,14 @@ const CarsCore = (() => {
         allow=OFFICIAL_TEXT.has(key) && Object.hasOwn(trim.values,key) &&
           !/[|,，/、○●]|选配|选装|不支持/.test(v);
       }
-      var agrees=match && !unreported(raw), restore=fill && allow;
-      if (!agrees && !restore && !comparable) { continue; }
+      var outcome=CarsCore.readingOutcome({missing:unreported(raw),equal:match,
+        comparable,allowFill:fill && allow});
+      if (!outcome) { continue; }
+      var agrees=outcome==="matched", restore=outcome==="filled";
       var detail=trim.diameter && key===RADIUS ? "官网最小转弯直径 "+trim.diameter+" m，折算半径 "+v+" m" :
         "官网 "+key+" "+v;
       var status=agrees ? "一致" : restore ? "补齐" : "差异待核";
-      panel.checks.set(key,{status,value:v});
+      panel.checks.set(key,{status,value:v,outcome});
       if (restore) { row[key]=v; }
       var facts=prior?.facts || [];
       if (!facts.length && !restore) {
@@ -13279,46 +13266,21 @@ const CarsCore = (() => {
   function manufacturerTable(details,row) {
     var panel=row[OEM_PANEL];
     if (!panel) { return; }
-    var container=document.createElement("details");
-    container.className="maker-table";
-    var summary=document.createElement("summary");
-    summary.textContent=(panel.trim.highlights ? "车企配置亮点" : "车企配置表")+" · "+panel.entries.length+" 项";
-    container.appendChild(summary);
     var link=document.createElement("a");
     link.href=panel.url;
     link.target="_blank";
     link.rel="noopener noreferrer";
     link.textContent=(panel.doc.id.startsWith("lp:") ? "官网选择"+panel.doc.title : panel.doc.series)+
       " "+panel.trim.name+" · 查看车企原文";
-    container.appendChild(link);
     var count=document.createElement("div");
-    var checked=Array.from(panel.checks.values());
+    var stats=CarsCore.countOutcomes(panel.checks.values(),check=>check.outcome);
     count.textContent=(panel.doc.year || panel.trim.year ? "" : "官网未标年款 · ")+"一致 "+
-      checked.filter(x=>x.status==="一致").length+" 项 · 补齐 "+
-      checked.filter(x=>x.status==="补齐").length+" 项 · 差异待核 "+checked.filter(x=>x.status==="差异待核").length+" 项";
+      stats.matched+" 项 · 补齐 "+stats.filled+" 项 · 差异待核 "+stats.differences+" 项";
     if (panel.trim.highlights) { count.textContent="官网仅列亮点，请在配置器中选择对应年款和版本。"; }
-    container.appendChild(count);
-    var built=false;
-    container.addEventListener("toggle",function(){
-      if (!container.open || built) { return; }
-      built=true;
-      var search=document.createElement("input");
-      search.type="search";search.setAttribute("aria-label","查找车企原表项目");
-      search.placeholder="搜索车企项目或参数值";
-      var listing=document.createElement("dl");
-      var lines=panel.entries.map(([label,value])=>{
-        var term=document.createElement("dt"), result=document.createElement("dd");
-        term.textContent=label;result.textContent=value;
-        listing.appendChild(term);listing.appendChild(result);
-        return [term,result,cleanText(label+" "+value)];
-      });
-      search.addEventListener("input",function(){
-        var target=cleanText(search.value);
-        lines.forEach(([term,result,txt])=>{term.hidden=result.hidden=!txt.includes(target);});
-      });
-      container.appendChild(search);container.appendChild(listing);
-    });
-    details.appendChild(container);
+    details.appendChild(CarsCore.specificationDetails(document,panel.entries,{
+      caption:(panel.trim.highlights ? "车企配置亮点" : "车企配置表")+" · "+panel.entries.length+" 项",
+      header:[link,count],label:"查找车企原表项目",placeholder:"搜索车企项目或参数值",normalize:cleanText
+    }));
   }
 
   function applyManufacturerEvidence(rows, feed) {
@@ -16709,21 +16671,10 @@ const CarsCore = (() => {
     var packed=feed.fieldBook;
     if (!packed || !window.crypto?.subtle || typeof DecompressionStream==="undefined") { return feed; }
     try {
-      if (typeof packed.gzip!=="string" || packed.gzip.length>2000000 ||
-          !/^[a-f0-9]{64}$/.test(packed.sha256)) { throw Error("车企配置表格式无效"); }
-      var bytes=Uint8Array.from(atob(packed.gzip), c=>c.charCodeAt(0));
-      var reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")).getReader();
-      var chunks=[],size=0;
-      for (;;) {
-        var piece=await reader.read();
-        if (piece.done) { break; }
-        size+=piece.value.length;
-        if (size>16*1024*1024) { await reader.cancel(); throw Error("车企配置明细过大"); }
-        chunks.push(piece.value);
-      }
-      var raw=await new Blob(chunks).arrayBuffer();
-      await verifyPublishedBytes(raw,size,packed.sha256,"车企配置表");
-      feed.sheets=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(raw));
+      feed.sheets=await CarsCore.decodeSheets(packed,async(raw,size,digest)=>{
+        await verifyPublishedBytes(raw,size,digest,"车企配置表");
+        return true;
+      });
     } catch (error) {
       feed.sheetProblem=true;
     }

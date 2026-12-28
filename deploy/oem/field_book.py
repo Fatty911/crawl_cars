@@ -1,13 +1,18 @@
 """Preserve aligned public configuration cells alongside typed China evidence."""
-import base64
-import gzip
-import hashlib
-import io
-import json
 import re
 import unicodedata
-import zlib
-from collections import Counter
+
+if __package__:
+    from scripts import cars_data_core as core
+else:
+    # The scheduled script is invoked by path from deploy/oem.
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+    try:
+        import cars_data_core as core
+    finally:
+        sys.path.pop(0)
 
 
 MAX_PLAIN = 16 * 1024 * 1024
@@ -40,40 +45,17 @@ class Values(dict):
             self.cells.append((label, value))
 
 
+def identity(trim):
+    return [trim["name"], trim.get("price", ""), trim.get("year", "")]
+
+
 def matrix(doc):
-    """Keep repeated headings distinct and never shift sparse columns left."""
-    shape, lines = [], {}
-    for i, trim in enumerate(doc["trims"]):
-        shape.append([trim["name"], trim.get("price", ""), trim.get("year", "")])
-        seen = Counter()
-        for label, value in getattr(trim.get("values"), "cells", ()):
-            seen[label] += 1
-            row = lines.setdefault((label, seen[label]), [""] * len(doc["trims"]))
-            row[i] = value
-    if not lines:
-        return None
-    if len(lines) > 1600:
-        raise ValueError("unexpected number of manufacturer headings")
-    return [doc["sha256"], shape, [[label, row[0] if len(set(row)) == 1 else row]
-                                   for (label, _), row in lines.items()]]
+    return core.specification_matrix(doc["trims"], doc["sha256"], identity=identity,
+                                     cells=lambda t: getattr(t.get("values"), "cells", ()))
 
 
 def unpack(previous):
-    packed = previous.get("fieldBook")
-    if not packed:
-        return {}
-    try:
-        compressed = base64.b64decode(packed["gzip"], validate=True)
-        if len(compressed) > 1500000:
-            return {}
-        with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as f:
-            body = f.read(MAX_PLAIN + 1)
-        if len(body) > MAX_PLAIN or hashlib.sha256(body).hexdigest() != packed["sha256"]:
-            return {}
-        records = json.loads(body)
-        return records if isinstance(records, dict) else {}
-    except (KeyError, OSError, EOFError, ValueError, TypeError, RecursionError, zlib.error):
-        return {}
+    return core.unpack_sheets(previous.get("fieldBook"), max_bytes=MAX_PLAIN, max_compressed=1500000)
 
 
 def attach(feed, previous):
@@ -88,13 +70,9 @@ def attach(feed, previous):
         if fresh:
             entries[key] = fresh
         elif key in old and isinstance(old[key], list) and len(old[key]) == 3:
-            shape = [[t["name"], t.get("price", ""), t.get("year", "")] for t in doc["trims"]]
+            shape = [identity(t) for t in doc["trims"]]
             if old[key][:2] == [doc["sha256"], shape]:
                 entries[key] = old[key]
     if entries:
-        body = json.dumps(entries, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode()
-        if len(body) > MAX_PLAIN:
-            raise ValueError("manufacturer field book exceeds decompression budget")
-        feed["fieldBook"] = dict(sha256=hashlib.sha256(body).hexdigest(),
-                                 gzip=base64.b64encode(gzip.compress(body, compresslevel=6, mtime=0)).decode())
+        feed["fieldBook"] = core.pack_sheets(entries, max_bytes=MAX_PLAIN, max_compressed=1500000)
     return feed

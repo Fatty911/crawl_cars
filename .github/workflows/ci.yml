@@ -331,5 +331,7 @@ jobs:
           if ! git diff --quiet HEAD^ HEAD -- docs/app.js docs/styles.css; then
             gh workflow run deploy-frontend.yml --ref main
             # The frontend workflow owns GitHub Pages. Keep the mirror out of its deployment queue.
-            gh workflow run cnb-pages.yml --ref main -f target=cloudflare
+            release_tag=$(python3 scripts/download_verified_release.py --repo "$GITHUB_REPOSITORY" --print-tag --no-legacy)
+            test -n "$release_tag"
+            gh workflow run cnb-pages.yml --ref main -f target=cloudflare -f "release_tag=$release_tag"
           fi
