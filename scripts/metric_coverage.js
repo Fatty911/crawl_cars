@@ -141,6 +141,7 @@ function measure(hooks, rawRows, prior = null) {
 // and a positive flag without a named item are different observations.
 function auditFields(hooks, cycle=0) {
   const rows=hooks.state.rows, pending=new Map();
+  const brands=new Map(), radiusBrands=new Map(), manufacturerFields={trims:0,highlights:0,entries:0,matched:0,filled:0,differences:0};
   const radiusReview={matches:0,disagreements:0,stillSingle:0,byPlatform:{}};
   const columns=new Map(hooks.state.columns.map(field=>[field,{field,observed:0,missing:0,
     flagOnly:0,unresolved:0,ungraded:0,conflict:0}]));
@@ -158,6 +159,35 @@ function auditFields(hooks, cycle=0) {
   };
   for(const row of rows) {
     const notes=hooks.fieldNotes(row);
+    // Count the trim once, regardless of how many of its attributes are
+    // supported by a single non-DCD platform. Keep the radius cohort separate.
+    const singles=new Map();
+    const sourceNames=Array.from(providers.keys());
+    (hooks.fieldOrigins(row) || []).forEach((keys,i)=>{
+      for(const key of keys) singles.set(key,singles.has(key) ? null : sourceNames[i]);
+    });
+    for(const [key,note] of notes) {
+      if (note.official || note.resolution || hooks.flagged(note)) { singles.delete(key); continue; }
+      const found=new Set((note.facts || []).map(f=>f.source).filter(s=>providers.has(s) || s==="太平洋汽车"));
+      if(found.size) singles.set(key,found.size===1 ? found.values().next().value : null);
+    }
+    for(const [key,source] of singles) {
+      if(!source || source==="懂车帝" || !columns.has(key) || !row["品牌"] ||
+         /^(?:品牌|厂商|车型名称|车系|年款|上市时间|上市状态|数据来源|官方指导价|经销商参考价|.*(?:ID|链接))$/.test(key) ||
+         row[key]==null || /^(?:[-－—]+|未知|待查|未提供|暂无)?$/.test(String(row[key]).trim())) continue;
+      brands.set(row["品牌"],(brands.get(row["品牌"])||0)+1);
+      break;
+    }
+    const panel=hooks.manufacturerPanel?.(row);
+    if (panel?.trim.highlights) {
+      manufacturerFields.highlights++;
+    } else if (panel) {
+      manufacturerFields.trims++;
+      manufacturerFields.entries+=panel.entries.length;
+      for (const {status} of panel.checks.values()) {
+        manufacturerFields[status==="一致" ? "matched" : status==="补齐" ? "filled" : "differences"]++;
+      }
+    }
     let priority=0;
     for(const key of Object.keys(row)) {
       const col=columns.get(key);
@@ -180,6 +210,9 @@ function auditFields(hooks, cycle=0) {
             note.official?.trimVerified && status==="多源一致" ? "matches" :
             note.official?.trimVerified && hooks.flagged(note) ? "disagreements" : null;
           if (outcome) { counts[outcome]++; radiusReview[outcome]++; }
+          if (outcome==="stillSingle" && platform!=="懂车帝" && typeof row["品牌"]==="string") {
+            radiusBrands.set(row["品牌"],(radiusBrands.get(row["品牌"])||0)+1);
+          }
         }
       }
       if (/^(?:前|后)轮胎规格$/.test(key) || key==="手机互联映射") {
@@ -222,7 +255,9 @@ function auditFields(hooks, cycle=0) {
     const tail=candidates.slice(32), start=(cycle*32)%tail.length;
     return candidates.slice(0,32).concat(tail.slice(start).concat(tail.slice(0,start)).slice(0,32));
   });
-  return {schema:1,renderedRows:rows.length,fields,priorities,radiusReview};
+  const rank=counts=>Array.from(counts).sort((a,b)=>b[1]-a[1] || a[0].localeCompare(b[0],"zh-Hans"));
+  return {schema:1,renderedRows:rows.length,fields,priorities,radiusReview,brandPriority:rank(brands),
+    radiusBrandPriority:rank(radiusBrands),manufacturerFields};
 }
 
 function publish(hooks, rawRows, site, priorSite) {
@@ -264,6 +299,9 @@ function publish(hooks, rawRows, site, priorSite) {
   lines.push("", "同一车款多家提供相同补充值时，每个来源各计一次，补入总量只计一次。", "");
   const missing=audit.fields.reduce((n,c)=>n+c.unresolved,0);
   const review=audit.radiusReview;
+  const book=audit.manufacturerFields;
+  lines.push("车企原表匹配 "+book.trims+" 款，原表 "+book.entries+" 项。新增比对一致 "+book.matched+
+    " 项，补齐 "+book.filled+" 项，差异待核 "+book.differences+" 项。","");
   lines.push("单平台转弯半径与车企同款参数一致 "+review.matches+" 款，存在分歧 "+review.disagreements+
              " 款，仍为单平台 "+review.stillSingle+" 款。","");
   const ungraded=audit.fields.reduce((n,c)=>n+c.ungraded,0);

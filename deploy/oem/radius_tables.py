@@ -1,4 +1,4 @@
-"""China manufacturer turning-radius sheets, scoped to public model pages."""
+"""China manufacturer model tables, scoped to public configuration pages."""
 import hashlib
 import json
 import re
@@ -33,7 +33,7 @@ def lexus_menu(raw):
                    if re.fullmatch(r"[a-z]{2}(?:\d{3}h?)?", str(row.get("aliasName", "")))})[:16]
 
 
-def lexus_sheet(slug, raw, fields, price, plain):
+def lexus_sheet(slug, raw, fields, price, plain, *, complete=False):
     check(re.fullmatch(r"[a-z]{2}(?:\d{3}h?)?", slug))
     page = lexus_data(raw)
     check(page["modelKeyName"] == slug and page["data"]["retCode"] == 0)
@@ -48,12 +48,20 @@ def lexus_sheet(slug, raw, fields, price, plain):
         for group in model["carModelSpec"]["items"]:
             for item in group.get("child", []):
                 key, value = plain(item["key"]), item.get("value")
-                if key in labels and isinstance(value, str):
-                    cells.append((labels[key], value))
+                if isinstance(value, (str, int, float)):
+                    cells.append((labels.get(key, key), str(value)))
+                elif isinstance(value, list):
+                    for option in value:
+                        if isinstance(option, dict) and option.get("c_key") and option.get("c_val") is not None:
+                            part = plain(option["c_key"])
+                            full = key + " · " + part
+                            if key == "轮胎尺寸" and part in {"前", "后"}:
+                                full = part + "轮胎规格"
+                            cells.append((full, str(option["c_val"])))
                 if key == "驱动系统" and isinstance(value, str):
                     drive.add(plain(value))
         values = fields(cells)
-        if RADIUS in values and len(drive) <= 1:
+        if (RADIUS in values or (complete and "轴距(mm)" in values)) and len(drive) <= 1:
             trims.append(dict(name=name, price=price(info["price"][1:]), values=values,
                               drive=next(iter(drive), "")))
     series = "雷克萨斯" + slug[:2].upper()
@@ -62,29 +70,43 @@ def lexus_sheet(slug, raw, fields, price, plain):
                 sha256=hashlib.sha256(raw).hexdigest(), year="", trims=trims)
 
 
-def gac_sheet(model, tab, raw, fields, price, plain):
+def gac_value(cell):
+    value = cell.get_text(" ", strip=True)
+    if cell.select_one(".mark-hollow, .option-text"):
+        return "○ " + value
+    if cell.select_one(".mark-solid, .solid-dot"):
+        return "● " + value
+    if cell.select_one(".dash-line"):
+        return "—"
+    return value
+
+
+def gac_sheet(model, tab, raw, fields, price, plain, *, complete=False):
     doc = BeautifulSoup(raw.decode("utf8"), "html.parser")
     check(model in GAC_MODELS and [x.get_text(strip=True) for x in doc.select("h1.selected-model-name")] == [model])
     active = [x.get_text(strip=True) for x in doc.select(".tab-btn.active .tab-label")]
     check(active == ([tab] if tab else []))
     cards = doc.select(".version-card-list .version-card-item")
     check(1 <= len(cards) <= 36)
-    rows = {}
+    rows, details = {}, []
     for row in doc.select(".spec-row-item"):
         label = row.select_one(".spec-label")
         name = plain(label.get_text()).replace("长*宽*高", "长×宽×高") if label else ""
+        cells = [gac_value(x) for x in row.select(".spec-val-list > .spec-val-cell")]
+        if name and len(cells) == len(cards):
+            details.append((name, cells))
         if name not in ("长×宽×高(mm)", "轴距(mm)", "最小转弯半径(m)"):
             continue
-        cells = [x.get_text(strip=True) for x in row.select(".spec-val-list > .spec-val-cell")]
         check(name not in rows and len(cells) == len(cards))
         rows[name] = cells
-    check(len(rows) == 3)
+    check(complete or len(rows) == 3)
     trims = []
     for i, card in enumerate(cards):
         name = plain(card.select_one(".ver-name").get_text())
         msrp = re.fullmatch(r"[¥￥](\d+(?:\.\d+)?万)起?", plain(card.select_one(".price-val").get_text()))
-        values = fields([(k, v[i]) for k, v in rows.items()])
-        check(msrp and name and all(k in values for k in ("长(mm)", "宽(mm)", "轴距(mm)", RADIUS)))
+        values = fields([(k, v[i]) for k, v in details])
+        check(msrp and name and all(k in values for k in ("长(mm)", "宽(mm)", "轴距(mm)")))
+        check(complete or RADIUS in values)
         trims.append(dict(name=name, price=price(msrp[1]), values=values))
     check(len({(t["name"], t["price"]) for t in trims}) == len(trims))
     return dict(series=model, title=model, url=TOYOTA, year="", trims=trims, tab=tab,
@@ -162,7 +184,7 @@ def gac_render(browser, deadline, blocked):
                   return n>0 && rows.length>=2 && rows.every(r=>r.querySelectorAll('.spec-val-cell').length===n) &&
                     document.querySelector('h1.selected-model-name')?.innerText.trim()===model;
                 }""", arg=model)
-                if ready() and page.get_by_text(re.compile("^最小转弯半径")).count():
+                if ready():
                     output.append((model, tab, index, page.content().encode('utf8')))
         return output, None if ready() else "budget"
     except PageTimeout:

@@ -18,9 +18,12 @@ import requests
 
 if __package__:
     from .manual_evidence import im_manual_evidence
-    from . import radius_tables
+    from . import brand_tables, field_book, leapmotor, radius_tables
 else:
     from manual_evidence import im_manual_evidence
+    import brand_tables
+    import field_book
+    import leapmotor
     import radius_tables
 
 MG = "https://www.saicmg.com/"
@@ -376,12 +379,13 @@ def wheel_options(trim, label, cell):
 def table(series, url, raw, title, names, prices, lines, year="", chips=None):
     require(0 < len(names) == len(prices) <= 40)
     require(len(set(map(compact, names))) == len(names))
-    trims = [dict(name=name.strip(), price=price(p), values={}) for name, p in zip(names, prices)]
+    trims = [dict(name=name.strip(), price=price(p), values=field_book.Values()) for name, p in zip(names, prices)]
     for label, values in lines:
         if len(values) != len(trims):
             continue
         road = navigation_road(label)
         for trim, value in zip(trims, values):
+            trim["values"].add(label, value)
             wheel_options(trim, plain(label), value)
             if road:
                 # A dash alone may mean not documented. Never infer presence
@@ -417,19 +421,25 @@ def mg_table(code, name, raw):
     require(compact(title).casefold() == compact(name).casefold())
     names = [re.sub(r"\s*官方指导价$", "", x["val"]).strip() for x in document["tr"]]
     prices = [x["price"] for x in document["tr"]]
-    lines = []
+    lines, packages = [], []
     for group in document["th"]:
-        if "选装" in group["name"]:
-            continue
         for block in group["val"]:
             for item in block["val"]:
                 if isinstance(item, dict) and item.get("name") and isinstance(item.get("val"), list):
-                    lines.append((item["name"], [cell.get("val") for cell in item["val"]]))
+                    if "选装" in group["name"]:
+                        packages.append((group["name"] + " · " + item["name"], [cell.get("val") for cell in item["val"]]))
+                    else:
+                        lines.append((item["name"], [cell.get("val") for cell in item["val"]]))
     year = re.search(r"(20\d\d)款", title)
     series = re.sub(r"20\d\d款|全新", "", title).strip()
     require(series.upper().startswith("MG"))
-    return table(series, MG + "configure.html?vehicle=" + code, raw, title, names, prices, lines,
-                 year[1] if year else "")
+    result = table(series, MG + "configure.html?vehicle=" + code, raw, title, names, prices, lines,
+                   year[1] if year else "")
+    for name, cells in packages:
+        if len(cells) == len(names):
+            for trim, value in zip(result["trims"], cells):
+                trim["values"].add(name, value)
+    return result
 
 
 def mg_faq_links(raw, series):
@@ -572,6 +582,8 @@ def deepal_table(code, raw):
             if len(marks) != 1:
                 continue
             mark = marks.pop()
+            if not cell.get_text(strip=True):
+                trim["values"].add(label, mark)
             record_road(trim, navigation_road(label), mark)
             speaker = re.fullmatch(r"(?:高品质)?(\d{1,2})个?扬声器(?:、.*)?", label)
             if speaker and mark == "●":
@@ -612,6 +624,7 @@ def xpeng_sheet(slug, raw, title, sheet, model, year):
     prices = sheet["priceConfig"]["data"]
     lines, chips = [], [[] for _ in names]
     equipment = [{} for _ in names]
+    panels = [[] for _ in names]
     for group in sheet["data"]:
         for item in group["data"]:
             values = item.get("data", [])
@@ -621,6 +634,9 @@ def xpeng_sheet(slug, raw, title, sheet, model, year):
             # These labels describe functions, not an explicit sensor count.
             # Only an independent, trim-specific count table may supply numbers.
             optional_group = re.search("选装|升级包|主题", group["name"])
+            if len(values) in {1, len(names)}:
+                for index, val in enumerate(values if len(values) > 1 else values * len(names)):
+                    panels[index].append((group["name"] + " · " + name if optional_group else name, val))
             feature = {"DSM摄像头": "DSM", "OMS舱内摄像头-舱内影像": "OMS",
                        "小鹏图灵AI智驾(NGP)": "NGP"}.get(name)
             if feature and len(values) in {1, len(names)}:
@@ -665,6 +681,8 @@ def xpeng_sheet(slug, raw, title, sheet, model, year):
         flags = {k: next(iter(v)) for k, v in choices.items() if len(v) == 1}
         if flags:
             trim["driverFeatures"] = flags
+    for trim, panel in zip(result["trims"], panels, strict=True):
+        trim["values"] = field_book.Values(trim["values"], panel)
     return result
 
 
@@ -723,6 +741,17 @@ def avatr_table(code, raw):
                   for name, value in extract(label, fields[label]).items()}
         require(len(values) == 4)
         values.update({"CLTC纯电续航(km)": distance, "辅助驾驶系统": fields["辅助驾驶系统"]})
+        values = field_book.Values(values)
+        for group in data["paramGroupVOList"]:
+            for item in group.get("paramVOList") or ():
+                pid = item["paramId"]
+                cell = car["paramValueVOMap"].get(pid)
+                if (not cell or item.get("configId") != cfg["configId"] or cell.get("paramId") != pid
+                        or cell.get("carSubTypeId") != key or cell.get("configId") != cfg["configId"]):
+                    continue
+                selected_labels = [str(e["label"]) for e in cell.get("paramValueEnum") or ()
+                                   if isinstance(e, dict) and e.get("value") == "1" and e.get("label")]
+                values.add(item["paramName"], cell.get("paramValueText") or " / ".join(selected_labels))
         trims.append(dict(name=compact(car["carSubTypeName"]), drive=drive, energy=energy, year=header[1] or "",
                           price=price(fields["全国建议零售价"].removeprefix("¥")), values=values))
     return catalogue_table(series, title, AVATR + "configuration?car=" + code, hashlib.sha256(raw).hexdigest(), trims)
@@ -791,13 +820,14 @@ def deepal_render(code, browser):
 
 
 def _download_with(requester, url):
+    limit = 9000000 if url.startswith("https://www.bmw.com.cn/content/dam/") and url.endswith(".pdf") else 3000000
     with requester.get(url, stream=True, allow_redirects=False, timeout=(4, 9)) as response:
         if response.status_code != 200:
             raise ValueError("http_" + str(response.status_code))
         data = bytearray()
         for chunk in response.iter_content(65536):
             data.extend(chunk)
-            require(len(data) <= 3000000)
+            require(len(data) <= limit)
         return bytes(data)
 
 
@@ -987,6 +1017,7 @@ def hima_table(brand, slug, raw, *, aito=False):
 
 def catalogue_fields(entries):
     """A scalar must be unique per trim. A disjunction or a package is not a scalar."""
+    entries = list(entries)
     facts = {}
     for name, raw in entries:
         if not isinstance(name, str) or not isinstance(raw, str):
@@ -997,7 +1028,7 @@ def catalogue_fields(entries):
             value, label = re.match(r"\d+", label)[0], "扬声器数量"
         for key, fact in extract(label, value).items():
             facts.setdefault(key, set()).add(fact)
-    return {k: next(iter(v)) for k, v in facts.items() if len(v) == 1}
+    return field_book.Values({k: next(iter(v)) for k, v in facts.items() if len(v) == 1}, entries)
 
 
 def vehicle_menu(raw, prefix):
@@ -1943,6 +1974,11 @@ def jetour_table(slug, raw):
         fields = catalogue_fields(entries)
         if len(fields) < 3:
             continue
+        for sec in row.get("config") or ():
+            if "选装" in str(sec.get("name")):
+                for ch in sec.get("children") or ():
+                    if isinstance(ch, dict) and ch.get("name"):
+                        fields.add(str(sec["name"]) + " · " + str(ch["name"]), ch.get("value"))
         ym = re.search(r"(20\d\d)款", mname)
         year = ym[1] if ym else series_year
         p_val = price(raw_price)
@@ -2225,7 +2261,8 @@ def arcfox_table(slug, page_raw, api_raw):
     return catalogue_table(series, series, ARCFOX + page_name, digest, trims)
 
 
-def refresh(previous=None, fetch=download, render=None, versions=None, byd_render=None, zeekr_render=None, total_budget=210, max_workers=None, gac_render=None):
+def refresh(previous=None, fetch=download, render=None, versions=None, byd_render=None, zeekr_render=None,
+            total_budget=210, max_workers=None, gac_render=None, brands=None, leap_render=None, brand_render=None):
     now = int(time.time())
     overall_deadline = time.monotonic() + total_budget
     def step_deadline(seconds):
@@ -2233,6 +2270,13 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
     previous = previous or {}
     pending = {}
     documents = []
+    brand_result = {}
+    rendered_checks = {}
+    def partition(rendering):
+        for row in brands or []:
+            sources = [s for s in row["sources"] if bool(brand_render and brand_tables.dynamic(s[0])) == rendering]
+            if sources or not rendering:
+                yield dict(row, sources=sources)
     announced = {}
     paused = {}
     blocked = {f"http_{status}" for status in HOLD} | {"access_on_hold"}
@@ -2337,7 +2381,7 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
             key = "lexus:" + slug
             if not defer_item("lexus", key, deadline):
                 add(key, lambda s=slug: radius_tables.lexus_sheet(
-                    s, fetch(radius_tables.LEXUS + s + "/spec"), catalogue_fields, price, plain))
+                    s, fetch(radius_tables.LEXUS + s + "/spec"), catalogue_fields, price, plain, complete=True))
         return docs, pend, pzd, ann, False
 
     def run_hima():
@@ -2589,6 +2633,19 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
                 if body:
                     add(key, lambda g=gid, gn=gname, b=body: byd_table(g, gn, b))
 
+        if leap_render:
+            deadline = step_deadline(38)
+            ages = {d["id"]: d["checked"] for d in prev_docs if type(d.get("checked")) is int}
+            menu, panels = collect("lp:menu", lambda: leap_render(deadline, ages)) or ([], [])
+            if menu:
+                ann["lp:menu"] = {"lp:" + n[2:] for n in menu}
+            found = set()
+            for name, raw in panels:
+                key = "lp:" + name[2:]
+                found.add(key)
+                add(key, lambda n=name, b=raw: leapmotor.parse(n, b, catalogue_fields, price, compact))
+            for key in ann.get("lp:menu", set()) - found:
+                pend.setdefault(key, "budget")
         if zeekr_render:
             deadline = step_deadline(25)
             z_items = collect("zeekr:menu", lambda: zeekr_render(deadline))
@@ -2606,8 +2663,25 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
                 pend.setdefault("gac:menu", "budget")
             for model, tab, index, raw in panels or ():
                 key = "gac:" + radius_tables.GAC_MODELS[model] + "-" + str(index)
-                add(key, lambda m=model, t=tab, b=raw: radius_tables.gac_sheet(m, t, b, catalogue_fields, price, plain))
+                add(key, lambda m=model, t=tab, b=raw: radius_tables.gac_sheet(
+                    m, t, b, catalogue_fields, price, plain, complete=True))
+        if brand_render and brands:
+            pages = list(partition(True))
+            last = {d["id"]: d["checked"] for d in prev_docs if type(d.get("checked")) is int}
+            for page in pages:
+                page["sources"].sort(key=lambda item: last.get("cn:" + item[0], 0))
+            pages.sort(key=lambda item: min(last.get("cn:" + s[0], 0) for s in item["sources"]))
+            found, status, held = brand_tables.scan(pages, previous, fetch, catalogue_fields, price, compact,
+                                                    step_deadline(54), now, renderer=brand_render)
+            rendered_checks.update(brandChecks=status, brandHolds=held)
+            docs.extend(found)
         return docs, pend, pzd, ann, False
+
+    def run_brands():
+        found, status, held = brand_tables.scan(list(partition(False)), previous, fetch, catalogue_fields, price, compact,
+                                                step_deadline(150), now)
+        brand_result.update(brandChecks=status, brandHolds=held)
+        return found, {}, {}, {}, False
 
     def run_isolated(fn):
         if fetch is not download:
@@ -2635,6 +2709,12 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
                   or item[0] in prev_retry_families) else 1
         ))
 
+    if brands:
+        priorities = {}
+        for i, item in enumerate(brands):
+            priorities.setdefault(item["adapter"], i)
+        http_tasks.sort(key=lambda item: priorities.get(item[0], len(brands)))
+        http_tasks.insert(0, ("brands", run_brands))
     workers = (6 if (fetch is download and total_budget > 0) else 1) if max_workers is None else max(1, int(max_workers))
     hima_exhausted = False
     results = []
@@ -2703,7 +2783,7 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
     # failure. Keep only the affected catalogue's prior entries. A successful
     # menu omission, incompatible schema or access refusal is not an outage.
     dependencies = {
-        "lexus": ("lexus:menu",), "gac": ("gac:menu",),
+        "lexus": ("lexus:menu",), "gac": ("gac:menu",), "lp": ("lp:menu",),
         "mg": ("mg:menu",), "xp": ("xp:menu",), "deep": ("deep:menu",),
         "aito": ("aito:menu", "aito:models"), "kia": ("kia:menu", "kia:specs"),
         "chery": ("chery:menu",), "mazda": ("mazda:compare", "mazda:models"),
@@ -2743,7 +2823,12 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
                 doc = {k: v for k, v in doc.items() if k != "seriesFacts"}
             documents.append(doc)
             current.add(key)
-    return {"version": 1, "checked": now, "documents": documents, "pending": pending}
+    if rendered_checks:
+        for brand, state in rendered_checks["brandChecks"].items():
+            brand_result["brandChecks"][brand].update(state)
+        brand_result["brandHolds"] = sorted(set(brand_result["brandHolds"] + rendered_checks["brandHolds"]))
+    return field_book.attach({"version": 1, "checked": now, "documents": documents, "pending": pending,
+                              **brand_result}, previous)
 
 
 def main():
@@ -2753,6 +2838,7 @@ def main():
     parser.add_argument("--previous", type=Path)
     args = parser.parse_args()
     prev = json.loads(args.previous.read_bytes()) if args.previous and args.previous.is_file() else {}
+    entries = brand_tables.ranked_sources(brand_tables.registry(), brand_tables.priority_counts(Path("site")))
     with sync_playwright() as driver:
         browser = driver.chromium.launch(channel="chrome", headless=True)
         try:
@@ -2763,12 +2849,15 @@ def main():
                 byd_render=lambda gid: byd_render(gid, browser),
                 zeekr_render=lambda dl: zeekr_discover_and_render(browser, dl),
                 gac_render=lambda dl: radius_tables.gac_render(browser, dl, HOLD | {429}),
+                brands=entries,
+                leap_render=lambda dl, prev: leapmotor.render(browser, dl, prev, HOLD | {429}),
+                brand_render=lambda key, url: brand_tables.render(browser, key, url, HOLD | {429}),
             )
         finally:
             browser.close()
     print("Manufacturer tables", [(d["id"], len(d["trims"])) for d in feed["documents"]], feed["pending"])
     data = json.dumps(feed, ensure_ascii=False, separators=(",", ":")).encode()
-    require(len(data) <= 2000000)
+    require(len(data) + 1 <= 2000000)
     if args.output.is_symlink() or args.output.exists():
         raise ValueError("refusing to overwrite a previous snapshot")
     args.output.write_bytes(data + b"\n")

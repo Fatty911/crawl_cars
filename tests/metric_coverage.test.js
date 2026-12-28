@@ -55,6 +55,17 @@ test("per-column empty rates are ordered and status-only phone evidence stays in
   assert.ok(priorities.some(([source,brand,series])=>source==="dongchedi" && brand==="示例" && series==="示例系列"));
 });
 
+test("brand priority counts each non-DCD single-source trim once across attributes", t=>{
+  const {run,read}=fixture(t);
+  const item=(id,brand)=>car(id,{品牌:brand,数据来源:"仅汽车之家",懂车帝车型ID:"",汽车之家车型ID:id,
+    "轴距(mm)":"2800","长(mm)":"4700","最高车速(km/h)":"150"});
+  run([item("711","甲"),item("712","甲"),item("713","乙"),car("714",{"轴距(mm)":"2800"})]);
+  const result=read("field-coverage");
+  assert.deepEqual(result.brandPriority,[["甲",2],["乙",1]]);
+  assert.deepEqual(result.radiusBrandPriority,[]);
+  assert.equal(result.manufacturerFields.trims,0);
+});
+
 test("radius monitoring separates current OEM agreement from platform-only evidence", t=>{
   const {run,read,file}=fixture(t);
   const car1=car("871",{品牌:"丰田",车系:"凯美瑞",车型名称:"2026款 2.0E 精英版",能源类型:"汽油",

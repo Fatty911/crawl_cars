@@ -90,6 +90,8 @@ function loadAppHooks() {
     /\}\(\)\);\s*$/,
     `window.CARS_TEST_HOOKS = {
       initializeRows: initializeRows,
+      manufacturerPanel: row=>row[OEM_PANEL],
+      fieldOrigins: row=>row[AUDIT].origins,
       groupRowsBySeries: groupRowsBySeries,
       getFilteredRows: getFilteredRows,
       normEnumValue: normEnumValue,
@@ -156,6 +158,14 @@ function auditTrimFeed() {
   if (!stat.isFile() || stat.size>2000000 || fs.lstatSync(path.dirname(file)).isSymbolicLink()) return null;
   const bytes=fs.readFileSync(file), feed=JSON.parse(bytes);
   if (feed?.version!==1 || !Array.isArray(feed.documents)) return null;
+  delete feed.sheets;
+  if (feed.fieldBook) {
+    const packed=feed.fieldBook;
+    assert.ok(typeof packed.gzip==="string" && packed.gzip.length<=2000000);
+    const bytes=require("node:zlib").gunzipSync(Buffer.from(packed.gzip,"base64"),{maxOutputLength:16*1024*1024});
+    assert.equal(require("node:crypto").createHash("sha256").update(bytes).digest("hex"),packed.sha256);
+    feed.sheets=JSON.parse(bytes);
+  }
   hooks.state.trimFeedSha256=require("node:crypto").createHash("sha256").update(bytes).digest("hex");
   return feed;
 }
@@ -164,6 +174,9 @@ hooks.state.energyLabels=readConfig("energy-labels.json",null);
 hooks.state.trimObservations=readConfig("trim-observations.json",null);
 hooks.state.catalogueFeed=readConfig("catalogue-observations.json",null);
 hooks.state.radiusFeed=readConfig("oem-radius.json",null);
+hooks.state.officialBrands=readConfig("oem-brands.json",
+  process.argv[4]==="--sku-links" && site===path.resolve("site") && !fs.existsSync(path.join(site,"data/manifest.json"))
+    ? require("../docs/oem-brands.json") : null);
 const feed=readConfig("data/metric-observations.json",null);
 if (feed !== null) {
   assert.ok(Array.isArray(feed) && feed.length===1 && feed[0] && typeof feed[0]==="object" && !Array.isArray(feed[0]),

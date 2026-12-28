@@ -6695,6 +6695,49 @@ test("compatible granularity and spelling keep distinct measurements disputed",(
   }
 });
 
+test("full manufacturer panels bind the whole grade without requiring a turning measurement",()=>{
+  const {hooks:h}=catalogueApp(), energy="电池能量(kWh)", speed="最高车速(km/h)";
+  const car={...row("仅汽车之家",2026,"2026款 500 悦享版"),品牌:"零跑汽车",车系:"零跑T88",
+    能源类型:"纯电动","长(mm)":"4560","宽(mm)":"1810","轴距(mm)":"2760","整备质量(kg)":"1610",
+    [energy]:"", [speed]:"150",前轮胎规格:"",后轮胎规格:"",手机互联映射:""};
+  const trim={name:"T88 500悦享版",price:"20",year:"",values:{"长(mm)":"4560","宽(mm)":"1810",
+    "轴距(mm)":"2760","整备质量(kg)":"1610","CLTC纯电续航(km)":"500",[energy]:"57.8",[speed]:"165"}};
+  const doc={id:"lp:T88",series:car.车系,brand:car.品牌,title:car.车系,year:"",sha256:"e".repeat(64),
+    url:"https://cn.leapmotor.com/parameter-pk-web.html?platform=web&carTypeId=18",
+    trims:[trim],checked:Math.floor(Date.now()/1000)};
+  function run(overrides={},document=doc,digest=doc.sha256) {
+    const lines=[[energy,"57.8"],[speed,"165"],["天幕模式","柔光"],["手机互联映射","●"],
+      ["轮胎规格","225/45 R19(前轮) 235/45 R19(后轮)"],["套装 · 扬声器","○"]];
+    h.state.trimFeeds=[{version:1,documents:[document],sheets:{[doc.id]:[digest,[[trim.name,trim.price,""]],lines]}}];
+    h.initializeRows([{...car,...overrides}]);
+    const r=h.state.rows[0],details=h.skuDetails(r,r.车型名称);
+    details.open=true;details.dispatch("toggle");
+    return {r,notes:h.fieldNotes(r),panel:descendants(details).find(el=>el.className==="maker-table")};
+  }
+  const {r,notes,panel}=run();
+  assert.equal(r[energy],"57.8");
+  assert.equal(notes.get(energy).panelStatus,"补齐");
+  assert.equal(notes.get("轴距(mm)").panelStatus,"一致");
+  assert.equal(r[speed],"150");
+  assert.equal(notes.get(speed).status,"差异待核");
+  assert.doesNotMatch(String(r.手机互联映射),/●/);
+  assert.equal(r.前轮胎规格,"225/45 R19");
+  assert.equal(r.后轮胎规格,"235/45 R19");
+  assert.ok(panel);
+  panel.open=true;panel.dispatch("toggle");panel.dispatch("toggle");
+  const nodes=descendants(panel), input=nodes.find(el=>el.tagName==="INPUT");
+  assert.equal(nodes.filter(el=>el.tagName==="DT").length,6);
+  input.value="柔光";input.dispatch("input");
+  assert.deepEqual(nodes.filter(x=>x.tagName==="DT" && !x.hidden).map(x=>x.textContent),["天幕模式"]);
+  for (const result of [run({车型名称:"2026款 500 旗舰版"}),run({能源类型:"增程式"}),
+    run({官方指导价:"19.99万"}),run({"整备质量(kg)":"1611"}),run({},doc,"a".repeat(64)),
+    run({},{...doc,url:doc.url+"&x=1"}),run({},{...doc,checked:doc.checked-8*86400}),
+    run({},{...doc,trims:[{...trim,name:"另一个版本"}]})]) {
+    assert.ok(!result.panel);
+    assert.notEqual(result.r[energy],"57.8");
+  }
+});
+
 test("single platform turning radii require independent trim evidence and preserve disagreements",()=>{
   const {hooks:h}=catalogueApp(), k="最小转弯半径(m)";
   const values={"长(mm)":"4915","宽(mm)":"1840","轴距(mm)":"2825",[k]:"5.70"};

@@ -8,6 +8,137 @@ import pytest
 
 from deploy.oem import trim_tables as tables
 from deploy.oem import radius_tables as radii
+from deploy.oem import brand_tables, field_book, leapmotor
+
+
+def test_whole_tables_keep_sparse_duplicate_labels_and_expire_with_the_trim():
+    first = tables.catalogue_fields([("轴距(mm)", "2750"), ("灯光", "●"), ("灯光", "○"),
+                                     ("坏链接", "https://example.invalid"), ("空格", " ")])
+    second = tables.catalogue_fields([("轴距(mm)", "2750"), ("独有", "仅 B")])
+    assert first == {"轴距(mm)": "2750"}
+    doc = dict(id="test", sha256="a" * 64, trims=[dict(name="A", price="9", values=first),
+                                                    dict(name="B", price="10", values=second)])
+    feed = field_book.attach({"documents": [doc]}, {})
+    prior = json.loads(json.dumps(feed))
+    lines = field_book.unpack(prior)["test"][2]
+    assert lines == [["轴距(mm)", "2750"], ["灯光", ["●", ""]], ["灯光", ["○", ""]], ["独有", ["", "仅 B"]]]
+    assert field_book.attach({"documents": prior["documents"]}, prior)["fieldBook"] == feed["fieldBook"]
+    prior["documents"][0]["trims"].reverse()
+    assert "fieldBook" not in field_book.attach({"documents": prior["documents"]}, prior)
+    prior["fieldBook"]["sha256"] = "0" * 64
+    assert field_book.unpack(prior) == {}
+
+
+def test_brand_queue_uses_sealed_counts_and_records_unavailable_sites(tmp_path):
+    assert brand_tables.registry()
+    items = [dict(brand="甲", single=40, sources=[["one", "https://example.org/a", "示例"]]),
+             dict(brand="乙", single=1, sources=[["two", "https://example.org/b", "示例"]])]
+    data = tmp_path / "data"
+    data.mkdir()
+    body = json.dumps({"brandPriority": [["乙", 19]]}).encode()
+    (data / "field-coverage.json").write_bytes(body)
+    asset = dict(path="data/field-coverage.json", size=len(body), sha256=hashlib.sha256(body).hexdigest())
+    (data / "manifest.json").write_text(json.dumps({"files": {"additionalDataAssets": [asset]}}))
+    ranked = brand_tables.ranked_sources(items, brand_tables.priority_counts(tmp_path))
+    assert [v["brand"] for v in ranked] == ["乙", "甲"]
+    (data / "field-coverage.json").write_bytes(body + b" ")
+    with pytest.raises(ValueError):
+        brand_tables.priority_counts(tmp_path)
+    requested = []
+    def fetch(url):
+        requested.append(url)
+        raise ValueError("http_403")
+    docs, states, holds = brand_tables.scan(ranked, {}, fetch, tables.catalogue_fields, tables.price,
+                                            tables.compact, float("inf"), 123, workers=1)
+    assert requested == ["https://example.org/b"] and holds == ["example.org"]
+    assert not docs and states == {"乙": {"two": "http_403"}, "甲": {"one": "access_on_hold"}}
+
+
+def test_html_brand_columns_reject_drift_and_do_not_copy_a_sibling_option():
+    body = """<table><tr><th>车型</th><td>A</td><td>B</td></tr>
+    <tr><td>长×宽×高(mm)</td><td colspan="2">4400×1840×1550</td></tr>
+    <tr><td>轴距(mm)</td><td colspan="2">2750</td></tr>
+    <tr><td>整备质量(kg)</td><td>1680</td><td>1740</td></tr>
+    <tr><td>最小转弯直径(m)</td><td>11.2</td><td>11.4</td></tr>
+    <tr><td>热泵</td><td>○</td><td>●</td></tr>
+    <tr><td>错列</td><td>●</td></tr></table>"""
+    def parse(page):
+        return brand_tables.parse("ghac", "https://example.org/spec", "测试", "示例", page.encode(),
+                                  tables.catalogue_fields, tables.price, tables.compact)
+    a, b = parse(body)["trims"]
+    assert a["diameter"] == "11.2" and radii.RADIUS not in a["values"]
+    assert ("热泵", "●") in b["values"].cells and ("热泵", "○") in a["values"].cells
+    assert "错列" not in dict(a["values"].cells)
+    assert parse(body.replace("<td>B</td>", "<td>A</td>")) is None
+    paths = []
+    def fetch(url):
+        paths.append(url)
+        return ("<title>示例</title>" + body.replace("<table>", "<table><tr><td>官方指导价</td>"
+                "<td>20万</td><td>21万</td></tr>")).encode()
+    menu = ('<a href="https://other.org/spec">配置参数</a><a href="/login">车型配置</a>'
+            '<a href="/show?user=1">参数配置</a><a href="/spec/example">配置参数</a>').encode()
+    docs, status = brand_tables.discover("menu", "https://example.org/", menu,
+        dict(brand="测试", models=["示例"]), fetch, tables.catalogue_fields, tables.price, tables.compact,
+        float("inf"), 123)
+    assert paths == ["https://example.org/spec/example"]
+    assert status == "table" and docs[0]["trims"][0]["price"] == "20"
+
+
+def test_vw_retains_only_highlights_and_does_not_use_the_nested_offer():
+    data = """<div class="landscape-popup">示例 Pro 2027款</div>
+    <div class="modelline-item"><div class="modelline-modelname">示例 Pro 舒适版</div>
+    <div class="modelline-modelprice">¥172,000<div>限时一口价 ¥139,900</div></div>
+    <div class="modelline-light">● 暖风</div></div>"""
+    doc = brand_tables.parse("vwPassat", brand_tables.SVW, "大众", "示例", data.encode(),
+                             tables.catalogue_fields, tables.price, tables.compact)
+    trim = doc["trims"][0]
+    assert trim["highlights"] and trim["year"] == "2027" and trim["price"] == "17.2"
+    assert not trim["values"] and trim["values"].cells == [("官网配置亮点", "暖风")]
+
+
+def test_ford_catalogue_ignores_other_domains_and_binds_the_exact_heading():
+    path = "/cross-model-compare-detail?keys=test%2BModel_2026"
+    menu = ('<title>示例</title><a href="https://example.org' + path + '">跳过</a><a href="' + path + '">配置</a>')
+    def fetch(url):
+        assert url == "https://www.ford.com.cn" + path
+        table = [{"vehicleName": 1, "features": 2, "key": 3, "nameplateKey": 4, "startingPrice": 5,
+                  "nameplateTitle": 6, "derivativeStatus": 7}, "舒适版", [8], "test", "Model_2026",
+                 "150,000", "福特示例", "Active", {"desc": 9, "value": 10, "categoryName": 11},
+                 "电动天窗", "O", "内饰"]
+        return ('<div class="vehicle-name">舒适版</div><div class="starting-price">官方指导价150,000元</div>'
+                '<script id="__NUXT_DATA__" type="application/json">' + json.dumps(table) + '</script>').encode()
+    columns = brand_tables.brand_specs.ford_columns(menu.encode(), "https://www.ford.com.cn/car/example",
+                                                   "示例", fetch, tables.price, float("inf"))
+    assert len(columns) == 1
+    assert columns[0][:4] == ("舒适版", "15", [("电动天窗", "○")], "2026")
+
+
+def test_leapmotor_selector_uses_powertrain_specific_distance_and_legend():
+    def row(*values, spec=False):
+        chunks = []
+        for i, v in enumerate((*values, "")):
+            extra = " row-item-sticky" if not i and spec else ""
+            chunks.append(f'<span class="row-item{extra}">{v}</span>')
+        return '<div class="row-wrap">' + "".join(chunks) + '</div>'
+    legend = "".join(f'<div class="dec"><span class="{marker}"></span>{label}</div>'
+                     for marker, (label, symbol) in leapmotor.ICONS.items())
+    raw = ('<div class="parameter-pk-nav-web"><div class="title">零跑T88增程参数配置</div></div>'
+           '<div class="container-top-left">全国指导价</div>' + legend +
+           '<div class="container-top-right">' + row("T88增程 280标准版") + row("15.99万起") +
+           '</div><div class="container-bottom-right-fix">' +
+           row("长x宽x高(mm)", "4600x1890x1550", spec=True) + row("轴距(mm)", "2900", spec=True) +
+           row("CLTC综合工况纯电续航里程(km)", "280", spec=True) +
+           row("CLTC综合工况续航里程(km)", "1200", spec=True) +
+           row("舒适套装") + row("方向盘加热", '<span class="empty-point-icon"></span>', spec=True) + '</div>')
+    def parse(html):
+        return leapmotor.parse("零跑T88增程", html.encode(), tables.catalogue_fields, tables.price, tables.compact)
+    trim = parse(raw)["trims"][0]
+    assert trim["values"]["CLTC纯电续航(km)"] == "280" and trim["price"] == "15.99"
+    assert ("舒适套装 · 方向盘加热", "○") in trim["values"].cells
+    with pytest.raises(ValueError):
+        parse(raw.replace("T88增程 280", "T88 280"))
+    with pytest.raises(ValueError):
+        parse(raw.replace("标配", "含义未知"))
 
 
 def test_lexus_radius_is_bound_to_model_and_wheel_measurement():
