@@ -1555,6 +1555,7 @@ th[data-parent] .col-header-text { border-inline-start: 2px solid #aad4d6; paddi
 .fact-evidence { text-align: left; font-size: 12px; padding: 5px 0; border-top: 1px solid var(--border); }
 .fact-evidence a { margin-inline-start: 6px; }
 .sku-details[open] { max-height: 340px; overflow: auto; }
+/* END cars-data-core */
 .sku-details .maker-table {
   white-space: normal;
   overflow-wrap: anywhere;
@@ -1580,7 +1581,6 @@ th[data-parent] .col-header-text { border-inline-start: 2px solid #aad4d6; paddi
 .maker-table dl { display: grid; grid-template-columns: 48% 52%; margin: 4px 0; }
 .maker-table dt, .maker-table dd { padding: 4px; margin: 0; border-top: 1px solid var(--border); }
 .maker-table dt { color: var(--muted); }
-/* END cars-data-core */
 #catalogueScope { grid-column: 1 / -1; display: block; margin: 0; }
 .center-choice-options label:has(input:disabled) { color: var(--muted); opacity: .65; cursor: not-allowed; }
 .sort-button[data-column="辅助驾驶芯片算力(TOPS)"] .col-header-text {
