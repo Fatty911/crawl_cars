@@ -2099,7 +2099,9 @@ test("Pages mobile filter center has semantic rail, minor pane, live result acti
   assert.match(html, /id="mobileResultCount"/);
   assert.match(app, /CarsCore\.renderFilterGroups\(document, els\.centerConditionList/);
   assert.match(app, /major-category-rail/);
-  assert.match(app, /createElement\("section"\)/);
+  assert.match(app, /CarsCore\.columnTree\(document, els\.columnList/);
+  assert.match(app, /CarsCore\.renderSortEditor\(document,els/);
+  assert.match(app, /CarsCore\.renderRows\(document, els\.tableBody/);
   assert.match(app, /minor-content-pane/);
   assert.match(app, /aria-selected/);
   assert.match(app, /aria-controls/);
@@ -2592,6 +2594,28 @@ test("pagination disappears for a single page and returns when results or page s
   assert.equal(pager.hidden,false);
   elements.get("tableDisplayMode").dispatch("change",{target:{value:"all"}});
   assert.equal(pager.hidden,true);
+});
+
+test("shared search defers composition and custom priorities follow levels when reordered", () => {
+  const {hooks:h,elements:e}=loadAppForTest();
+  h.initializeRows([row("易车",2026,"SKU A"),row("易车",2026,"SKU B")]);
+  const input=e.get("globalSearch");
+  input.dispatch("compositionstart");
+  input.value="s"; input.dispatch("input");
+  assert.equal(h.state.search,"");
+  input.value="SKU"; input.dispatch("compositionend");
+  assert.equal(h.state.search,"SKU");
+  e.get("tableMode").dispatch("click");
+  const add=e.get("addSortLevel");
+  e.get("clearSortLevels").onclick();
+  add.onclick(); add.onclick();
+  const controls=descendants(e.get("customSortLevels").children[1]);
+  const value=controls.find(n=>n.dataset.role==="customOrder");
+  value.value="B,A";value.dispatch("input");
+  controls.find(n=>n.dataset.role==="up").dispatch("click");
+  assert.equal(h.state.sortLevels[0].customOrder,"B,A");
+  e.get("clearSortLevels").onclick();
+  assert.equal(h.state.sortLevels.length,0);
 });
 
 test("SKU table supports arbitrary positive page size and untruncated all mode, cancels stale batches and keeps snapshots", () => {

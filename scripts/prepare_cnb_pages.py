@@ -11,9 +11,9 @@ import urllib.request
 import zipfile
 
 try:
-    from cars_data_core import stream_digest
+    from cars_data_core import file_digest as asset_digest, stream_digest
 except ModuleNotFoundError:
-    from scripts.cars_data_core import stream_digest
+    from scripts.cars_data_core import file_digest as asset_digest, stream_digest
 
 
 FRONTEND_FILTER_CONFIG = "frontend-filter-conditions.json"
@@ -93,23 +93,13 @@ def manifest_assets(files):
         raise ValueError("invalid manifest file descriptor")
 
 
-def asset_digest(path):
-    with path.open("rb") as source:
-        return stream_digest(source)
-
-
 def checked_assets(site, manifest):
     assets = {}
     for reference, metadata in manifest_assets(manifest.get("files", {})):
         target = Path(site).joinpath(*safe_path(reference).parts)
         if not target.is_file():
             raise ValueError(f"manifest references missing file: {reference}")
-        digest, size = asset_digest(target)
-        if "sha256" in metadata and metadata["sha256"] != digest:
-            raise ValueError(f"manifest checksum mismatch: {reference}")
-        if "size" in metadata and metadata["size"] != size:
-            raise ValueError(f"manifest size mismatch: {reference}")
-        assets[reference] = (digest, size)
+        assets[reference] = asset_digest(target, metadata=metadata, reference=reference)
     if not assets:
         raise ValueError("manifest has no data files")
     return assets

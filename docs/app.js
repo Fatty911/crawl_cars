@@ -7816,19 +7816,7 @@ const CarsCore = (() => {
 
   function positionEnumPopup() {
     if (!enumPopup) { return; }
-    var panel = enumPopup.panel, input = enumPopup.input;
-    if (!input.getBoundingClientRect) { return; }
-    var rect = input.getBoundingClientRect();
-    if (!input.isConnected || !rect.width || rect.bottom < 0 || rect.top > window.innerHeight) {
-      closeEnumPopup();
-      return;
-    }
-    var below = window.innerHeight - rect.bottom;
-    var above = below < 260 && rect.top > below;
-    panel.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - panel.offsetWidth - 8)) + "px";
-    panel.style.maxHeight = Math.max(100, Math.min(320, (above ? rect.top : below) - 12)) + "px";
-    panel.style.top = above ? "auto" : (rect.bottom + 4) + "px";
-    panel.style.bottom = above ? (window.innerHeight - rect.top + 4) + "px" : "auto";
+    CarsCore.placePopup(window,enumPopup.panel,enumPopup.input,closeEnumPopup);
   }
 
   function bindEnumInput(input, getColumn, commit) {
@@ -8464,18 +8452,7 @@ const CarsCore = (() => {
   }
 
   function syncTableHeaderOffsets() {
-    var rows = Array.from(els.tableHead.children);
-    var heights = rows.map(function (row) {
-      return typeof row.getBoundingClientRect === "function" ? row.getBoundingClientRect().height : 0;
-    });
-    // Hidden table rows have no layout. Keep the last valid offsets until shown.
-    if (!rows.length || heights.some(function (height) { return !(height > 0); })) { return; }
-    var top = 0;
-    rows.forEach(function (row, index) {
-      Array.from(row.children).forEach(function (cell) { cell.style.top = top + "px"; });
-      top += heights[index];
-    });
-    els.tableHead.setAttribute("data-measured", "true");
+    CarsCore.measureHeader(els.tableHead);
   }
 
   var IDENTITY_RESULT_COLUMNS = new Set(["车型名称"]);
@@ -8560,20 +8537,6 @@ const CarsCore = (() => {
     return CarsCore.populatedFields(selected, matches, function (row, column) {
       return resultCellHasData(row, column, engineOnly.has(column));
     }, { keepWhenEmpty: true });
-  }
-
-  function consecutiveColumnGroups(columns) {
-    var groups = [];
-    (columns || []).forEach(function (column) {
-      var path = columnPath(column);
-      var group = groups[groups.length - 1];
-      if (!group || group.id !== path.id) {
-        group = { id: path.id, path: path, columns: [] };
-        groups.push(group);
-      }
-      group.columns.push(column);
-    });
-    return groups;
   }
 
   function visualTextWidthPx(text) {
@@ -10659,29 +10622,9 @@ const CarsCore = (() => {
     els.tableHead.setAttribute("data-measured", "false");
     els.tableHead.textContent = "";
 
-    var groups = consecutiveColumnGroups(visibleColumns);
-    var majorRow = document.createElement("tr");
-    majorRow.className = "table-major-row";
-    var minorRow = document.createElement("tr");
-    minorRow.className = "table-minor-row";
-    var majorCell = null;
-    var previousMajor = "";
-    groups.forEach(function (group) {
-      if (previousMajor !== group.path.major) {
-        majorCell = document.createElement("th");
-        majorCell.scope = "colgroup";
-        majorCell.colSpan = group.columns.length;
-        majorCell.textContent = group.path.major;
-        majorRow.appendChild(majorCell);
-        previousMajor = group.path.major;
-      } else {
-        majorCell.colSpan += group.columns.length;
-      }
-      var minorCell = document.createElement("th");
-      minorCell.scope = "colgroup";
-      minorCell.colSpan = group.columns.length;
-      minorCell.textContent = group.path.minor;
-      minorRow.appendChild(minorCell);
+    var [majorRow, minorRow] = CarsCore.groupHeaders(document, visibleColumns, function (column) {
+      var path = columnPath(column);
+      return [{id:path.major, label:path.major}, {id:path.id, label:path.minor}];
     });
     els.tableHead.appendChild(majorRow);
     els.tableHead.appendChild(minorRow);
@@ -13311,75 +13254,9 @@ const CarsCore = (() => {
   }
 
   function bindCellSelection() {
-    var body=els.tableBody;
-    if (!body || !document.addEventListener || !window.getSelection) { return; }
-    var anchor=null, end=null, rectangle=null, status="";
-    function location(node) {
-      var cell=node?.closest?.("td");
-      if (!cell || cell.parentNode.parentNode!==body) { return null; }
-      return {row:cell.parentNode.sectionRowIndex,col:cell.cellIndex};
-    }
-    function highlight(box,on) {
-      if (!box) { return; }
-      for (var i=box.top;i<=box.bottom;i++) {
-        var cells=body.rows[i].cells;
-        for (var j=box.left;j<=box.right;j++) { cells[j].classList.toggle("cell-selected",on); }
-      }
-    }
-    function finish() {
-      anchor=null;
-      body.classList.remove("selecting-cells");
-    }
-    function clear() {
-      finish();
-      highlight(rectangle,false);
-      if (rectangle && els.tableRenderStatus) { els.tableRenderStatus.textContent=status; }
-      rectangle=end=null;
-    }
-    clearCellSelection=clear;
-    document.addEventListener("mousedown",function (e) {
-      if (e.button!==0) { return; }
-      clear();
-      if (e.target.closest?.("a,button,input,textarea,select,[contenteditable]")) { return; }
-      anchor=location(e.target);
-    });
-    document.addEventListener("mousemove",function (e) {
-      if (!anchor) { return; }
-      if (!(e.buttons&1)) { finish(); return; }
-      var hit=location(e.target);
-      if (!hit || (end && end.row===hit.row && end.col===hit.col)) { return; }
-      // Leave native character selection intact until crossing a cell boundary.
-      if (!rectangle && hit.row===anchor.row && hit.col===anchor.col) { return; }
-      e.preventDefault();
-      if (!rectangle) { status=els.tableRenderStatus?.textContent || ""; }
-      window.getSelection()?.removeAllRanges();
-      body.classList.add("selecting-cells");
-      highlight(rectangle,false);
-      end=hit;
-      rectangle=gridBounds(anchor,end);
-      highlight(rectangle,true);
-      if (els.tableRenderStatus) {
-        els.tableRenderStatus.textContent="已选 "+(rectangle.bottom-rectangle.top+1)+" 行 × "+
-          (rectangle.right-rectangle.left+1)+" 列 · Ctrl/Cmd+C 复制 · Esc 取消";
-      }
-    });
-    document.addEventListener("mouseup",finish);
-    window.addEventListener("blur",finish);
-    document.addEventListener("keydown",function (e) {
-      if (e.key==="Escape" || e.key==="Tab") { clear(); }
-    });
-    document.addEventListener("copy",function (e) {
-      if (!rectangle || !e.clipboardData || e.defaultPrevented ||
-          document.activeElement?.matches?.("textarea,input,[contenteditable]") ||
-          !window.getSelection()?.isCollapsed) { return; }
-      var rows=[];
-      for (var i=rectangle.top;i<=rectangle.bottom;i++) {
-        var cells=body.rows[i].cells, fields=[];
-        for (var j=rectangle.left;j<=rectangle.right;j++) { fields.push(gridText(cells[j])); }
-        rows.push(fields.join("\t"));
-      }
-      e.clipboardData.setData("text/plain",rows.join("\r\n"));
-      e.preventDefault();
+    clearCellSelection = CarsCore.bindGrid(document, window, els.tableBody, {
+      status: els.tableRenderStatus, read: gridText, ignore: "",
+      describe: (rows,columns) => "已选 "+rows+" 行 × "+columns+" 列 · Ctrl/Cmd+C 复制 · Esc 取消"
     });
   }
 
@@ -13388,8 +13265,8 @@ const CarsCore = (() => {
     var epoch = ++state.tableRenderEpoch;
     visibleColumns = visibleColumns || visibleResultColumns(rows);
     var all = state.tableDisplayMode === "all";
-    var start = all ? 0 : (state.page - 1) * state.pageSize;
-    var pageRows = all ? rows : rows.slice(start, start + state.pageSize);
+    var windowRows = CarsCore.pageWindow(rows.length,state.page,state.pageSize,all);
+    var pageRows = all ? rows : rows.slice(windowRows.start,windowRows.end);
     state.lastRenderedTableRows = pageRows;
     var widthMap = computeTableColumnWidthMap(visibleColumns, pageRows);
     var previous = state.renderedTableColumns;
@@ -13402,7 +13279,6 @@ const CarsCore = (() => {
     // Rebuilding the header can commit the focused range input on blur.
     // If that already rendered newer rows, this pass must not clear them.
     if (epoch !== state.tableRenderEpoch) { return; }
-    var offset = 0;
     els.tableBody.textContent = "";
     els.emptyState.hidden = rows.length !== 0;
     if (!visibleColumns.length && rows.length) {
@@ -13415,52 +13291,43 @@ const CarsCore = (() => {
       if (els.tableRenderStatus) { els.tableRenderStatus.textContent = "进入数据表后显示全部匹配 SKU"; }
       return;
     }
-    function appendBatch() {
-      if (epoch !== state.tableRenderEpoch) { return; }
-      var end = Math.min(pageRows.length, offset + Math.max(1, Math.min(100, Math.floor(1500 / Math.max(1, visibleColumns.length)))));
-      for (; offset < end; offset += 1) {
-        var row = pageRows[offset];
-        var tr = document.createElement("tr");
-        var detailsColumn = visibleColumns.indexOf("车型名称") !== -1 ? "车型名称" : visibleColumns[0];
-        visibleColumns.forEach(function (column) {
-          var td = document.createElement("td");
-          var classes = [];
-          var widthClass = tableColumnWidthClass(column);
-          if (widthClass) { classes.push(widthClass); }
-          var text = column === "车型名称"
-            ? formatTableModelDisplayName(row, visibleColumns)
-            : formatTableCellDisplayText(column, row[column], row);
-          if (String(text).indexOf("\n") !== -1) {
-            classes.push("col-multiline-cell");
+    var detailsColumn = visibleColumns.indexOf("车型名称") !== -1 ? "车型名称" : visibleColumns[0];
+    CarsCore.renderRows(document, els.tableBody, pageRows, visibleColumns, {
+      active: () => epoch === state.tableRenderEpoch,
+      progress: function (count,total) {
+        if (els.tableRenderStatus) els.tableRenderStatus.textContent = "已显示 " + count + " / " + total + " 条 SKU";
+      },
+      schedule: fn => typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame(fn) : setTimeout(fn,0),
+      cell: function (row,column) {
+        var td = document.createElement("td");
+        var classes = [];
+        var widthClass = tableColumnWidthClass(column);
+        if (widthClass) { classes.push(widthClass); }
+        var text = column === "车型名称"
+          ? formatTableModelDisplayName(row, visibleColumns)
+          : formatTableCellDisplayText(column, row[column], row);
+        if (String(text).indexOf("\n") !== -1) {
+          classes.push("col-multiline-cell");
+        }
+        if (classes.length) { td.className = classes.join(" "); }
+        applyColumnWidthStyle(td, widthMap[column]);
+        if (column === detailsColumn) {
+          td.appendChild(skuDetails(row, String(text)));
+        } else {
+          var note = row[AUDIT] && row[AUDIT].notes.get(column);
+          if (column === DEALER && flagged(note) && row[MARKET] && row[MARKET].some(function (e) {
+            return e.field === DEALER;
+          })) {
+            var dated = document.createElement("div");
+            dated.textContent = text;
+            td.appendChild(dated);
           }
-          if (classes.length) { td.className = classes.join(" "); }
-          applyColumnWidthStyle(td, widthMap[column]);
-          if (column === detailsColumn) {
-            td.appendChild(skuDetails(row, String(text)));
-          } else {
-            var note = row[AUDIT] && row[AUDIT].notes.get(column);
-            if (column === DEALER && flagged(note) && row[MARKET] && row[MARKET].some(function (e) {
-              return e.field === DEALER;
-            })) {
-              var dated = document.createElement("div");
-              dated.textContent = text;
-              td.appendChild(dated);
-            }
-            if (/(?:○|选装|选配)\s*暂无价格/.test(String(row[column]))) { td.title = "选配，来源未提供选装费用"; }
-            renderFactCell(td, text, note, row, column, widthMap[column]);
-          }
-          tr.appendChild(td);
-        });
-        els.tableBody.appendChild(tr);
+          if (/(?:○|选装|选配)\s*暂无价格/.test(String(row[column]))) { td.title = "选配，来源未提供选装费用"; }
+          renderFactCell(td, text, note, row, column, widthMap[column]);
+        }
+        return td;
       }
-      els.tableBody.setAttribute("aria-busy", offset < pageRows.length ? "true" : "false");
-      if (els.tableRenderStatus) { els.tableRenderStatus.textContent = "已显示 " + offset + " / " + pageRows.length + " 条 SKU"; }
-      if (offset < pageRows.length) {
-        if (typeof window.requestAnimationFrame === "function") { window.requestAnimationFrame(appendBatch); }
-        else { setTimeout(appendBatch, 0); }
-      }
-    }
-    appendBatch();
+    });
   }
 
   function classifySkuColumns(columns, rows) {
@@ -13550,7 +13417,6 @@ const CarsCore = (() => {
 
   function renderColumnList() {
     var query = normalizeText(state.columnSearch);
-    els.columnList.textContent = "";
     var index = columnHierarchyIndex(), hits = new Set();
     if (query) {
       state.columns.forEach(function (column) {
@@ -13562,43 +13428,30 @@ const CarsCore = (() => {
       });
     }
     var columns = state.columns.filter(column => !query || hits.has(column));
-    var previousMajor = "";
-    var major = null;
-    columnGroups(columns).forEach(function (group) {
-      if (previousMajor !== group.path.major) {
-        major = document.createElement("section");
-        major.className = "column-major-group";
-        var heading = document.createElement("h3");
-        heading.textContent = group.path.major;
-        major.appendChild(heading);
-        els.columnList.appendChild(major);
-        previousMajor = group.path.major;
+    var groups = columnGroups(columns).map(group => ({...group, major:group.path.major, minor:group.path.minor}));
+    CarsCore.columnTree(document, els.columnList, groups, {
+      title: (node,group) => { node.textContent=group.major; },
+      subtitle: (node,group,n) => { node.textContent=group.minor+"（"+n+"）"; },
+      populate: function (minor,group) {
+        var virtualGroups = new Map();
+        var section = new Set(group.columns);
+        hierarchyGroupEntries(group.columns).forEach(function (entry) {
+          var root = columnLineage(entry.name,index)[0];
+          var virtual = !section.has(root) && (root === CHARGE_LABEL ||
+            (index.childrenOf.get(root) || []).filter(child => section.has(child)).length > 1);
+          if (virtual && !virtualGroups.has(root)) {
+            var family = document.createElement("details");
+            family.className = root === CHARGE_LABEL ? "charging-group" : "column-family";
+            family.open = true;
+            var label = document.createElement("summary");
+            label.textContent = root + "（" + group.columns.filter(c => columnLineage(c,index)[0] === root).length + "）";
+            family.appendChild(label);
+            minor.appendChild(family);
+            virtualGroups.set(root,family);
+          }
+          (virtualGroups.get(root) || minor).appendChild(columnToggle(entry.name, entry.depth, index));
+        });
       }
-      var minor = document.createElement("details");
-      minor.className = "column-minor-group";
-      minor.open = true;
-      var summary = document.createElement("summary");
-      summary.textContent = group.path.minor + "（" + group.columns.length + "）";
-      minor.appendChild(summary);
-      var virtualGroups = new Map();
-      var section = new Set(group.columns);
-      hierarchyGroupEntries(group.columns).forEach(function (entry) {
-        var root = columnLineage(entry.name,index)[0];
-        var virtual = !section.has(root) && (root === CHARGE_LABEL ||
-          (index.childrenOf.get(root) || []).filter(child => section.has(child)).length > 1);
-        if (virtual && !virtualGroups.has(root)) {
-          var family = document.createElement("details");
-          family.className = root === CHARGE_LABEL ? "charging-group" : "column-family";
-          family.open = true;
-          var label = document.createElement("summary");
-          label.textContent = root + "（" + group.columns.filter(c => columnLineage(c,index)[0] === root).length + "）";
-          family.appendChild(label);
-          minor.appendChild(family);
-          virtualGroups.set(root,family);
-        }
-        (virtualGroups.get(root) || minor).appendChild(columnToggle(entry.name, entry.depth, index));
-      });
-      major.appendChild(minor);
     });
   }
 
@@ -13718,78 +13571,33 @@ const CarsCore = (() => {
 
   function renderHistory() {
     els.historySyncId.value = state.syncId;
-    els.historyList.textContent = "";
-    if (!state.histories.length) {
-      els.historyList.textContent = "暂无筛选历史。";
-      return;
-    }
-    state.histories.slice().reverse().forEach(function (item) {
-      var row = document.createElement("div");
-      row.className = "history-item";
-      var button = document.createElement("button");
-      button.type = "button";
-      button.dataset.historyId = item.id;
-      button.textContent = item.name || "未命名筛选";
-      var meta = document.createElement("span");
-      meta.textContent = (item.resultCount || 0) + " 辆 · " + new Date(item.createdAt || Date.now()).toLocaleString("zh-CN");
-      row.appendChild(button);
-      row.appendChild(meta);
-      els.historyList.appendChild(row);
+    CarsCore.renderHistory(document, els.historyList, state.histories.slice().reverse(), {
+      empty: list => { list.textContent = "暂无筛选历史。"; },
+      name: item => item.name || "未命名筛选",
+      decorate: function (row,button,item) {
+        button.dataset.historyId = item.id;
+        var meta = document.createElement("span");
+        meta.textContent = (item.resultCount || 0) + " 辆 · " + new Date(item.createdAt || Date.now()).toLocaleString("zh-CN");
+        row.appendChild(meta);
+      }
     });
   }
 
-
   function renderMode() {
-    // 负责人 10-16 口径：切到"数据表/高级模式"要**保留筛选条件也保留筛选栏**，
-    // 所以两个模式共用 #filterCenter，只把"车系卡片"专属的块让位给数据表。
-    var table = state.mode === "table";
-    els.filterCenter.hidden = false;
-    els.tableRegion.hidden = !table;
-    if (els.cardList) { els.cardList.hidden = table; }
-    if (els.cardToolbar) { els.cardToolbar.hidden = table; }
-    if (els.centerActions) { els.centerActions.hidden = table; }
-    if (els.mobileFilterActions) { els.mobileFilterActions.hidden = table; }
-    // 两个模式共用结果计数。表格模式只隐藏找车说明。
-    if (els.centerHero) { els.centerHero.hidden = false; }
-    if (els.workspace) {
-      var classes = String(els.workspace.className || "").split(/\s+/).filter(function (name) {
-        return name && name !== "mode-table" && name !== "side-panel-collapsed";
-      });
-      if (table) {
-        classes.push("mode-table");
-      }
-      els.workspace.className = classes.join(" ");
-    }
+    CarsCore.renderView(els,state.mode === "table");
     applySidePanelState();
-    els.centerMode.className = table ? "segment" : "segment active";
-    els.tableMode.className = table ? "segment active" : "segment";
   }
 
   function applySidePanelState() {
-    var panelMode = state.mode === "table" ? "table" : "center";
-    var collapsed = state.sidePanelCollapsed[panelMode];
-    if (els.sidePanel) { els.sidePanel.hidden = collapsed; }
-    if (els.workspace) {
-      var classes = String(els.workspace.className || "").split(/\s+/).filter(function (name) {
-        return name && name !== "side-panel-collapsed";
-      });
-      if (collapsed) { classes.push("side-panel-collapsed"); }
-      els.workspace.className = classes.join(" ");
-    }
-    if (els.toggleSidePanel) {
-      els.toggleSidePanel.setAttribute("aria-expanded", collapsed ? "false" : "true");
-      els.toggleSidePanel.textContent = collapsed ? "展开侧栏" : "隐藏侧栏";
-    }
+    var collapsed = state.sidePanelCollapsed[state.mode === "table" ? "table" : "center"];
+    CarsCore.renderSidebar(els,collapsed,(button,hidden) => {
+      button.textContent = hidden ? "展开侧栏" : "隐藏侧栏";
+    });
   }
 
   function bindPanelToggle(toggleEl, bodyEl) {
-    // 右侧竖栏折叠：只切 body 的 hidden 与按钮文案，不动筛选状态
-    if (!toggleEl || !bodyEl) { return; }
-    toggleEl.addEventListener("click", function () {
-      var open = bodyEl.hidden;
-      bodyEl.hidden = !open;
-      toggleEl.setAttribute("aria-expanded", open ? "true" : "false");
-      toggleEl.textContent = open ? "收起" : "展开";
+    CarsCore.bindPanel(toggleEl,bodyEl,(button,hidden) => {
+      button.textContent = hidden ? "展开" : "收起";
     });
   }
 
@@ -14548,23 +14356,19 @@ const CarsCore = (() => {
   }
 
   function renderCustomSortPanel() {
-    if (!els.customSortLevels) { return; }
-    els.customSortLevels.textContent = "";
-    (state.sortLevels || []).forEach(function (level, index) {
-      var row = document.createElement("div");
-      row.className = "sort-level";
-      row.dataset.index = String(index);
-      row.innerHTML = '<label>字段<select data-role="field"></select></label><label>方向<select data-role="dir"><option value="asc">升序</option><option value="desc">降序</option></select></label><label>自定义关键字顺序<textarea data-role="customOrder" placeholder="插混, 纯电, 增程"></textarea></label><button type="button" data-role="up">上移</button><button type="button" data-role="down">下移</button><button type="button" data-role="remove">删除</button>';
-      var select = row.querySelectorAll ? row.querySelectorAll('select[data-role="field"]')[0] : null;
-      if (select) {
-        appendColumnOptions(select, state.columns);
-        select.value = level.field || "";
+    CarsCore.renderSortEditor(document,els,state.sortLevels,{
+      labels:{field:"字段",dir:"方向",customOrder:"自定义关键字顺序",placeholder:"插混, 纯电, 增程",
+        asc:"升序",desc:"降序",up:"上移",down:"下移",remove:"删除"},
+      next: () => state.columns.length ? {field:state.columns[0],dir:"asc",customOrder:""} : null,
+      fields: select => appendColumnOptions(select,state.columns),
+      read: level => level.customOrder || "",
+      write: (level,value) => { level.customOrder = value; },
+      changed: (redraw,clear) => {
+        state.sortField = "";
+        if (clear) state.sortDir = "asc";
+        if (redraw) renderCustomSortPanel();
+        renderResultsOnly(true);
       }
-      var dir = row.querySelectorAll ? row.querySelectorAll('select[data-role="dir"]')[0] : null;
-      if (dir) { dir.value = level.dir || "asc"; }
-      var custom = row.querySelectorAll ? row.querySelectorAll('textarea[data-role="customOrder"]')[0] : null;
-      if (custom) { custom.value = level.customOrder || ""; }
-      els.customSortLevels.appendChild(row);
     });
   }
 
@@ -14575,10 +14379,8 @@ const CarsCore = (() => {
     var signature = currentSeriesViewSignature();
     if (state.lastResultSignature !== signature) { state.page = 1; state.lastResultSignature = signature; }
     var allRows = state.tableDisplayMode === "all";
-    var pageCount = allRows ? 1 : Math.max(1, Math.ceil(filtered.length / state.pageSize));
-    if (state.page > pageCount) {
-      state.page = pageCount;
-    }
+    var pager = CarsCore.pageWindow(filtered.length,state.page,state.pageSize,allRows);
+    state.page = pager.page;
     els.visibleCount.textContent = String(filtered.length);
     els.totalCount.textContent = String(state.rows.length);
     var stats = document.getElementById("factStats");
@@ -14594,18 +14396,9 @@ const CarsCore = (() => {
     els.dongchediCount.textContent = String(state.rows.filter(function (row) { return rowHasSource(row, "懂车帝"); }).length);
     els.autohomeCount.textContent = String(state.rows.filter(function (row) { return rowHasSource(row, "汽车之家"); }).length);
     els.yicheCount.textContent = String(state.rows.filter(function (row) { return rowHasSource(row, "易车"); }).length);
-    if (els.tablePager) { els.tablePager.hidden = pageCount <= 1; }
-    els.pageInfo.textContent = allRows ? "单页全部 · " + filtered.length + " 条 SKU" : "第 " + state.page + " / " + pageCount + " 页";
-    if (els.tableDisplayMode) { els.tableDisplayMode.value = state.tableDisplayMode; }
-    els.pageSize.disabled = allRows;
-    if (els.applyPageSize) { els.applyPageSize.disabled = allRows; }
+    CarsCore.renderPager(els,pager,allRows,allRows ? "单页全部 · " + filtered.length + " 条 SKU" :
+      "第 " + pager.page + " / " + pager.count + " 页");
     if (state.pageSizeDraft == null) { els.pageSize.value = String(state.pageSize); }
-    els.pageJump.disabled = allRows;
-    els.goPage.disabled = allRows;
-    els.pageJump.max = String(pageCount);
-    els.pageJump.value = String(state.page);
-    els.prevPage.disabled = allRows || state.page <= 1;
-    els.nextPage.disabled = allRows || state.page >= pageCount;
     els.centerVisibleCount.textContent = String(seriesGroups.length);
     if (els.mobileResultCount) { els.mobileResultCount.textContent = String(seriesGroups.length); }
     renderCards(seriesGroups);
@@ -14631,48 +14424,34 @@ const CarsCore = (() => {
   }
 
   function csvEscape(value) {
-    var text = String(value == null ? "" : value);
-    return /[",\n\r]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+    return CarsCore.delimitedCell(value,{protect:false});
   }
 
   function downloadBlob(name, type, content) {
-    var blob = new Blob([content], { type: type });
-    var url = URL.createObjectURL(blob);
-    var anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = name;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(url);
+    CarsCore.download(document,name,type,content);
   }
 
   function exportCurrentCsv() {
     var rows = getFilteredRows();
     var columns = visibleResultColumns(rows);
-    var lines = [columns.map(csvEscape).join(",")];
-    rows.forEach(function (row) {
-      lines.push(columns.map(function (column) {
-        if (column===AMPLIFIER || column===AUDIO_BRAND) {
-          var audio=row[AUDIT]?.notes.get(column)?.audio;
-          if (audio) {
-            if (column===AMPLIFIER && audio.values.length===1 && !flagged(row[AUDIT].notes.get(column))) {
-              return csvEscape(audio.values[0]);
-            }
-            return csvEscape(audio.lines.join("|"));
-          }
+    var csv = CarsCore.csvText(rows,columns,function (row,column) {
+      if (column===AMPLIFIER || column===AUDIO_BRAND) {
+        var note=row[AUDIT]?.notes.get(column), audio=note?.audio;
+        if (audio) {
+          if (column===AMPLIFIER && audio.values.length===1 && !flagged(note)) return audio.values[0];
+          return audio.lines.join("|");
         }
-        if (numericKinds.has(columnType(column)) && typeof row[column]==="string") {
-          return csvEscape(quantityParts(row[column]).join("|"));
-        }
-        if (TIRE_SPEC_COLUMNS.has(column) || row[AUDIT]?.notes.get(column)?.atomicList ||
-            (column==="风阻系数(Cd)" && row[AUDIT]?.notes.get(column)?.resolution?.kind==="series-reference")) {
-          return csvEscape(formatTableCellDisplayText(column,row[column],row).split("\n").join("|"));
-        }
-        return csvEscape(column === "车型名称" ? formatTableModelDisplayName(row, columns) : row[column]);
-      }).join(","));
-    });
-    downloadBlob("car-config-current.csv", "text/csv;charset=utf-8", "\ufeff" + lines.join("\n"));
+      }
+      if (numericKinds.has(columnType(column)) && typeof row[column]==="string") {
+        return quantityParts(row[column]).join("|");
+      }
+      if (TIRE_SPEC_COLUMNS.has(column) || row[AUDIT]?.notes.get(column)?.atomicList ||
+          (column==="风阻系数(Cd)" && row[AUDIT]?.notes.get(column)?.resolution?.kind==="series-reference")) {
+        return formatTableCellDisplayText(column,row[column],row).split("\n").join("|");
+      }
+      return column === "车型名称" ? formatTableModelDisplayName(row, columns) : row[column];
+    },{newline:"\n",protect:false});
+    downloadBlob("car-config-current.csv", "text/csv;charset=utf-8", csv);
   }
 
   function exportCurrentJson() {
@@ -15392,39 +15171,8 @@ const CarsCore = (() => {
         renderResultsOnly();
       });
     }
-    els.addSortLevel.addEventListener("click", function () { state.sortLevels.push({ field: state.columns[0] || "", dir: "asc", customOrder: "" }); state.sortField = ""; renderCustomSortPanel(); renderResultsOnly(); });
-    els.clearSortLevels.addEventListener("click", function () { state.sortLevels = []; state.sortField = ""; state.sortDir = "asc"; renderCustomSortPanel(); renderResultsOnly(true); });
-    els.customSortLevels.addEventListener("change", function (event) {
-      var row = event.target.closest(".sort-level"); if (!row) { return; }
-      var level = state.sortLevels[Number(row.dataset.index)]; if (!level) { return; }
-      level[event.target.dataset.role] = event.target.value; state.sortField = ""; renderResultsOnly();
-    });
-    els.customSortLevels.addEventListener("input", function (event) {
-      if (event.target.dataset.role !== "customOrder") { return; }
-      var row = event.target.closest(".sort-level"); var level = state.sortLevels[Number(row.dataset.index)]; if (!level) { return; }
-      level.customOrder = event.target.value; state.sortField = ""; renderResultsOnly();
-    });
-    els.customSortLevels.addEventListener("click", function (event) {
-      var role = event.target.dataset.role; if (["remove", "up", "down"].indexOf(role) === -1) { return; }
-      var row = event.target.closest(".sort-level"); var index = Number(row.dataset.index);
-      if (role === "remove") { state.sortLevels.splice(index, 1); }
-      if (role === "up" && index > 0) { var prev = state.sortLevels[index - 1]; state.sortLevels[index - 1] = state.sortLevels[index]; state.sortLevels[index] = prev; }
-      if (role === "down" && index < state.sortLevels.length - 1) { var next = state.sortLevels[index + 1]; state.sortLevels[index + 1] = state.sortLevels[index]; state.sortLevels[index] = next; }
-      renderCustomSortPanel(); renderResultsOnly();
-    });
-
-    els.globalSearch.addEventListener("compositionstart", function () { state.composing = true; });
-    els.globalSearch.addEventListener("compositionend", function (event) {
-      state.composing = false;
-      state.search = event.target.value;
-      state.page = 1;
-      renderResultsOnly();
-    });
-    els.globalSearch.addEventListener("input", function (event) {
-      if (state.composing) {
-        return;
-      }
-      state.search = event.target.value;
+    CarsCore.bindSearch(els.globalSearch, function (value) {
+      state.search = value;
       state.page = 1;
       renderResultsOnly();
     });
@@ -15444,31 +15192,13 @@ const CarsCore = (() => {
       });
     }
 
-    function applyPageSize() {
-      var requested = Number(els.pageSize.value);
-      state.pageSizeDraft = null;
-      if (!Number.isSafeInteger(requested) || requested < 1) { els.pageSize.value = String(state.pageSize); return; }
-      state.pageSize = requested;
-      state.page = 1;
-      renderResultsOnly();
-    }
-    els.pageSize.addEventListener("input", function (event) {
-      var draft = String(event.target.value == null ? "" : event.target.value);
-      state.pageSizeDraft = draft === String(state.pageSize) ? null : draft;
+    CarsCore.bindPager(els, {
+      current: () => ({page:state.page,size:state.pageSize}),
+      draft: value => { state.pageSizeDraft = value; },
+      go: value => { state.page = value; renderResultsOnly(); },
+      resize: size => { state.pageSize=size; state.page=1; renderResultsOnly(); },
+      display: all => { state.tableDisplayMode=all ? "all" : "paged"; state.page=1; renderResultsOnly(); }
     });
-    els.pageSize.addEventListener("change", applyPageSize);
-    els.pageSize.addEventListener("keydown", function (event) {
-      if (event.key === "Enter") { event.preventDefault(); applyPageSize(); }
-    });
-    if (els.applyPageSize) { els.applyPageSize.addEventListener("click", applyPageSize); }
-
-    if (els.tableDisplayMode) {
-      els.tableDisplayMode.addEventListener("change", function (event) {
-        state.tableDisplayMode = event.target.value === "all" ? "all" : "paged";
-        state.page = 1;
-        renderResultsOnly();
-      });
-    }
 
     bindCellSelection();
     els.tableHead.addEventListener("click", function (event) {
@@ -15700,36 +15430,6 @@ const CarsCore = (() => {
         }
       });
     }
-
-    els.prevPage.addEventListener("click", function () {
-      state.page = Math.max(1, state.page - 1);
-      renderResultsOnly();
-    });
-
-    els.nextPage.addEventListener("click", function () {
-      state.page += 1;
-      renderResultsOnly();
-    });
-
-    function jumpToPage() {
-      var pageCount = state.tableDisplayMode === "all" ? 1 : Math.max(1, Math.ceil(getFilteredRows().length / state.pageSize));
-      var rawValue = els.pageJump.value.trim();
-      var requested = Number(rawValue);
-      if (!rawValue || !Number.isInteger(requested)) {
-        els.pageJump.value = String(state.page);
-        return;
-      }
-      state.page = Math.min(pageCount, Math.max(1, requested));
-      renderResultsOnly();
-    }
-
-    els.goPage.addEventListener("click", jumpToPage);
-    els.pageJump.addEventListener("keydown", function (event) {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        jumpToPage();
-      }
-    });
 
     els.saveHistory.addEventListener("click", saveRemoteHistory);
     els.copySyncId.addEventListener("click", function () {
