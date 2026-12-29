@@ -188,7 +188,10 @@ function conditionAudit(hooks) {
           } else {
             for (const [i,fields] of rawOrigins.entries()) if (fields.has(c.field)) sources.add(hooks.originNames[i]);
           }
-          if (note?.official?.trimVerified && note.status==="车企核实") sources.add("车企");
+          if (note?.official?.trimVerified && (note.status==="车企核实" ||
+              (note.resolution?.kind==="official-backfill" && hooks.fieldStatus(row,c.field)==="多源一致"))) {
+            sources.add("车企");
+          }
           for (const source of hooks.profileMatches?.(row,c.field)?.keys() || []) {
             if (providers.has(source) || source==="太平洋汽车") sources.add(source);
           }

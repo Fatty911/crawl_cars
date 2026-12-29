@@ -4236,8 +4236,20 @@ const CarsCore = (() => {
       var value=r.values[column];
       return /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : null;
     }, held);
-    if (!reading) { return; }
+    if (!reading) {
+      // A conflicting supplement must neither replace nor corroborate the
+      // original. Keep its dated value available for inspection.
+      if (Array.isArray(held) && held.length) for (var ref of records) {
+        if (held.every(value=>value===Number(ref.values[column]))) continue;
+        evidenceReference(note,ref.source+" · "+ref.observedOn+" · 车款 "+ref.id+
+          " · "+column+" "+ref.values[column]+"（与当前值不同，待核）",[ref.url]);
+      }
+      return;
+    }
+    var known=new Set(note.facts.map(f=>f.source));
     for (var match of reading.facts) {
+      if (known.has(match.source)) continue;
+      known.add(match.source);
       note.facts.push({source:match.source,text:match.values[column],raw:column+" · "+match.values[column]});
       evidenceReference(note,match.source+" · "+match.observedOn+" · 车款 "+match.id,[match.url]);
     }
@@ -4248,27 +4260,23 @@ const CarsCore = (() => {
     if (!records || flagged(notes.get("官方指导价"))) { return; }
     for (var [column,[low,high]] of METRIC_FIELDS) {
       var prior=notes.get(column);
-      if (column===RADIUS && prior?.resolution?.kind==="official-backfill" && prior.official?.trimVerified &&
-          !flagged(prior) && !prior.facts.length) {
-        // The catalogue was processed first. Equal, independently bound
-        // platform observations can confirm it without replacing the value.
-        var peers=records.filter(r=>Object.prototype.hasOwnProperty.call(r.values,column));
-        confirmMetric(prior,column,peers,[Number(prior.official.value)]);
-      }
-      if (flagged(prior) || prior?.official || prior?.resolution || prior?.alternatives) { continue; }
-      var anonymous=prior?.facts?.length && prior.facts.every(f=>f.source==="来源未细分");
-      if (!anonymous && (prior?.facts?.length || !unreported(row[column]))) { continue; }
+      if (flagged(prior) || prior?.alternatives) continue;
       var accepted=records.filter(r=>{
         var v=r.values[column];
         return typeof v==="string" && /^\d{1,7}(\.\d{1,6})?$/.test(v) && Number(v)>=low && Number(v)<=high;
       });
       if (!accepted.length) { continue; }
-      // The regular parameter feed can also identify an older collapsed
-      // reading. Require exact agreement and never replace that original.
-      if (anonymous) {
+      if (prior?.resolution?.kind==="official-backfill" && prior.official?.trimVerified && !prior.facts.length) {
+        confirmMetric(prior,column,accepted,[Number(prior.official.value)]);
+      }
+      if (prior?.official || prior?.resolution) continue;
+      // A named observation is still eligible for corroboration. Check
+      // all held and supplemental values before adding new providers.
+      if (prior?.facts?.length) {
         confirmMetric(prior,column,accepted,numericObservations(column,row[column]) ?? null);
         continue;
       }
+      if (!unreported(row[column])) continue;
       var supplements=accepted.map(r=>({source:r.source,id:r.id,url:r.url,date:r.observedOn,
         value:r.values[column],digest:r.sha256}));
       var reading=CarsCore.agreedReading(supplements,s=>Number(s.value));
@@ -4332,7 +4340,7 @@ const CarsCore = (() => {
     "车门数(个)","座位数(个)","整备质量(kg)","满载质量(kg)","长(mm)","高(mm)","宽(mm)","轴距(mm)",
     "前轮距(mm)","后轮距(mm)","最高车速(km/h)"]);
 
-  function catalogueProofs(rows,feed) {
+  function catalogueProofs(rows,feed,excluded) {
     var entries=feed?.version===1 && Array.isArray(feed.records) && feed.records.length<=30000 &&
       /^20\d\d-\d\d-\d\d$/.test(feed.observedOn) && Date.parse(feed.observedOn)<=Date.now() ? feed.records : [];
     var eligible=entries.filter(r=>r && METRIC_PROVIDERS.includes(r.source) &&
@@ -4352,6 +4360,7 @@ const CarsCore = (() => {
       function bind(r,link) {
         if (!r || found.has(r) || r.year!==year || priceSegment(r.price)!==price ||
             !sameProviderSeries(row,r,link)) { return; }
+        if (r.source==="太平洋汽车" && excluded?.get(row)?.has(r.id)) return;
         var values=r.values;
         if (["长(mm)","高(mm)","宽(mm)","轴距(mm)"].some(k=>values[k] && Number(row[k])>0 &&
             Number(row[k])!==Number(values[k]))) { return; }
@@ -4530,6 +4539,33 @@ const CarsCore = (() => {
     return text;
   }
 
+  function profileEnergy(info) {
+    var fuel=info["能源类型"];
+    return (fuel==="汽油" || fuel==="柴油") && info["发动机特有技术"]==="48V+启发电机" ?
+      fuel+"+48V轻混系统" : fuel;
+  }
+
+  function contraryProfile(row,info) {
+    if (!info) return false;
+    for (var [key,classify] of [["能源类型",energyClassOf],["驱动方式",driveClassOf]]) {
+      if (!info[key] || unreported(row[key])) continue;
+      var target=key==="能源类型" ? profileEnergy(info) : info[key];
+      var expected=classify(target), present=classify(row[key]);
+      if (key==="能源类型" && /48V/i.test(target) &&
+          (!/48V/i.test(row[key]) || (/柴油/.test(row[key]) && target.startsWith("汽油")) ||
+           (/汽油/.test(row[key]) && target.startsWith("柴油")))) return true;
+      if (/[|/]/.test(row[key]) || (expected && present && expected!==present)) return true;
+    }
+    if (info["座位数(个)"] && !unreported(row["座位数(个)"]) &&
+        Number(info["座位数(个)"])!==Number(row["座位数(个)"])) return true;
+    for (var field of ["发动机最大功率(kW)","电动机总功率(kW)"]) {
+      if (!info[field] || unreported(row[field])) continue;
+      var power=/^(\d+(?:\.\d+)?)(?:\(\d+Ps\))?$/i.exec(cleanText(row[field]));
+      if (!power || Number(power[1])!==Number(info[field])) return true;
+    }
+    return false;
+  }
+
   function matchesProfile(row,ref) {
     var info=ref.profile;
     if (!info || modelYear(row)!==ref.year || priceSegment(row["官方指导价"])!==priceSegment(ref.price) ||
@@ -4541,13 +4577,9 @@ const CarsCore = (() => {
       if (!(Number(expected)>0) || Number(row[field])!==Number(expected)) return false;
     }
     var energy=energyClassOf(row["能源类型"]), drive=driveClassOf(row["驱动方式"]);
-    if (!energy || energy!==energyClassOf(info["能源类型"]) || !drive || drive!==driveClassOf(info["驱动方式"]) ||
+    if (!energy || energy!==energyClassOf(profileEnergy(info)) || !drive || drive!==driveClassOf(info["驱动方式"]) ||
         /[|/]/.test(row["能源类型"]+row["驱动方式"])) return false;
-    for (var field of ["发动机最大功率(kW)","电动机总功率(kW)"]) {
-      if (!info[field] || unreported(row[field])) continue;
-      var power=/^(\d+(?:\.\d+)?)(?:\(\d+Ps\))?$/i.exec(cleanText(row[field]));
-      if (!power || Number(power[1])!==Number(info[field])) return false;
-    }
+    if (contraryProfile(row,info)) return false;
     var range=info["CLTC纯电续航(km)"];
     if (range && /\d{2,4}km/i.test(row["车型名称"]) &&
         !String(row["纯电续航(km)"]).split(/\s*[·|/]\s*/).includes("CLTC:"+range)) return false;
@@ -4589,7 +4621,7 @@ const CarsCore = (() => {
 
   // Match complete editions before consuming an individual feature. The
   // extra source never changes the SKU, its price, or its primary links.
-  function conditionProofs(rows,feed) {
+  function conditionProofs(rows,feed,excluded=new Map()) {
     var matched=new Map(), pc=new Map(), axes=["长(mm)","宽(mm)","高(mm)","轴距(mm)"];
     var native=key=>typeof key==="string" && /^[1-9]\d{0,11}$/.test(key);
     var dated=day=>typeof day==="string" && /^20\d\d-\d\d-\d\d$/.test(day) &&
@@ -4673,9 +4705,16 @@ const CarsCore = (() => {
         if (!hits.has(row)) hits.set(row,[ref]);
       }
       for (var [row,refs] of hits) for (var ref of refs) {
-        if (!aligned(row,ref.dimensions,3)) continue;
         var month=ref.profile?.["上市时间"];
-        if (month && /^\d{4}-\d{2}$/.test(row["上市时间"]) && month!==row["上市时间"]) continue;
+        if (contraryProfile(row,ref.profile) ||
+            (month && /^\d{4}-\d{2}$/.test(row["上市时间"]) && month!==row["上市时间"])) {
+          // The same edition can also enter through archived measurements.
+          // A contradiction belongs to the row and this PCauto ID only.
+          if (!excluded.has(row)) excluded.set(row,new Set());
+          excluded.get(row).add(ref.id);
+          continue;
+        }
+        if (!aligned(row,ref.dimensions,3)) continue;
         if (precise.has(row) && precise.get(row)!==ref) continue;
         keep(row,{...ref,measurements:ref.values,values:ref.features});
       }
@@ -4778,18 +4817,21 @@ const CarsCore = (() => {
     }
   }
 
-  function profileMeasurements(row,proofs) {
+  function profileMeasurements(metrics,row,proofs) {
     if (!proofs) return;
     for (var ref of proofs) {
       if (ref.source!=="太平洋汽车" || !ref.profile || !ref.measurements) continue;
+      // Join the profile to the same evidence pool before resolving any
+      // empty field. A profile is not a second vote from the same site.
+      var entries=metrics.get(row) || [];
+      var previous=entries.filter(r=>r.source===ref.source);
+      if (previous.some(r=>r.id!==ref.id)) continue;
+      var values={};
       for (var [field,value] of Object.entries(ref.measurements)) {
         if (!METRIC_FIELDS.has(field) || typeof value!=="string" || !/^\d{1,7}(?:\.\d{1,6})?$/.test(value)) continue;
-        var readings=row[CATALOGUE_READINGS] ||= new Map();
-        var group=readings.get(field) || [];
-        if (group.some(g=>g.source===ref.source)) continue;
-        group.push({source:ref.source,id:ref.id,value,url:ref.url,day:ref.day});
-        readings.set(field,group);
+        if (!previous.some(r=>Object.hasOwn(r.values,field) && Number(r.values[field])===Number(value))) values[field]=value;
       }
+      if (Object.keys(values).length) metrics.set(row,[...entries,{...ref,values}]);
     }
   }
 
@@ -4804,7 +4846,10 @@ const CarsCore = (() => {
       // A CLTC observation cannot corroborate the other cycles in a mixed cell.
       return /^\d{2,4}$/.test(sample) && cleanText(value)==="cltc:"+sample;
     }
-    if (field==="能源类型") return canonicalEnergyValue(String(value))===canonicalEnergyValue(sample);
+    if (field==="能源类型") {
+      if (value==="48V轻混系统" && /^(?:汽油|柴油)\+48V轻混系统$/.test(sample)) return true;
+      return canonicalEnergyValue(String(value))===canonicalEnergyValue(sample);
+    }
     if (field==="后悬挂形式") return marketFact(field,String(value))===marketFact(field,sample);
     if (field==="驱动方式") return cleanText(value)===cleanText(sample);
     return /^\d+(?:\.\d+)?$/.test(sample) && Number(sample)>0 && Number(value)===Number(sample);
@@ -4817,7 +4862,7 @@ const CarsCore = (() => {
     for (var ref of proofs) {
       var info=ref.source==="太平洋汽车" ? {...ref.dimensions,...ref.profile} : ref.values;
       for (var field of PROFILE_FIELDS) {
-        var sample=field==="官方指导价" ? ref.price :
+        var sample=field==="官方指导价" ? ref.price : field==="能源类型" ? profileEnergy(info) :
           info[field==="百公里加速(s)" ? "官方0-100km/h加速(s)" : field==="纯电续航(km)" ? "CLTC纯电续航(km)" : field];
         if (!sample) continue;
         var note=audit.notes.get(field);
@@ -4827,7 +4872,9 @@ const CarsCore = (() => {
         // curb mass. Never use it to fill, or to choose between conflicting values.
         var index=audit.profileMatches ||= new Map();
         if (!index.has(field)) index.set(field,new Map());
-        index.get(field).set(ref.source,{id:ref.id,day:ref.day,url:ref.url,value:sample});
+        var original=field==="能源类型" && info["发动机特有技术"] && sample!==info["能源类型"] ?
+          info["能源类型"]+" · 发动机特有技术 "+info["发动机特有技术"] : sample;
+        index.get(field).set(ref.source,{id:ref.id,day:ref.day,url:ref.url,value:original});
       }
     }
   }
@@ -13900,7 +13947,7 @@ const CarsCore = (() => {
     return anchors>=2 && Number(row["轴距(mm)"])>0 && Number(trim.values["轴距(mm)"])===Number(row["轴距(mm)"]);
   }
 
-  function verifySingleRadii(rows, feeds) {
+  function verifyPlatformRadii(rows, feeds) {
     var newest=new Map(), prices=new Map(), now=Date.now()/1000;
     for (var feed of feeds) {
       if (feed?.version!==1 || !Array.isArray(feed.documents) || feed.documents.length>500) { continue; }
@@ -13940,7 +13987,7 @@ const CarsCore = (() => {
         }
       }
       if (matched.length!==1 || !note?.facts?.length || flagged(note) || note.resolution ||
-          note.official || measurementSource(note)!=="单源提供") { continue; }
+          note.official || measurementSource(note)==="待补证") { continue; }
       var value=measurementValue(RADIUS,row[RADIUS]);
       if (!Number.isFinite(value) || !note.facts.every(f=>measurementValue(RADIUS,f.text)===value)) { continue; }
       checks.push({hit:matched[0],note,value,dated:!!dated.length});
@@ -15112,7 +15159,8 @@ const CarsCore = (() => {
     else if (note?.status==="车企核实" || (note?.official?.trimVerified &&
         ["official","official-backfill"].includes(note.resolution?.kind))) {
       var corroborated=note.official?.trimVerified && note.facts.some(f=>METRIC_PROVIDERS.includes(f.source) &&
-        (note.panelStatus==="一致" || (column===RADIUS && measurementValue(column,f.text)===Number(note.official.value))));
+        (note.panelStatus==="一致" || (measure && measurementPatterns.has(column) &&
+          measurementValue(column,f.text)===Number(note.official.value))));
       status=corroborated ? "多源一致" : "车企核实";
       if (corroborated) {
         names=Array.from(new Set(note.facts.filter(f=>METRIC_PROVIDERS.includes(f.source) &&
@@ -17869,10 +17917,14 @@ const CarsCore = (() => {
     Object.keys(aliases).forEach(function (name) { reversed[aliases[name]] = true; });
     var pages=comparisonPagesFor(state.rows,state.trimObservations?.comparisonPages);
     var metrics=metricOwners(state.rows,state.metricFeed);
-    catalogueProofs(state.rows,state.catalogueFeed);
-    var conditions=conditionProofs(state.rows,state.conditionFeed);
+    var excluded=new Map();
+    var conditions=conditionProofs(state.rows,state.conditionFeed,excluded);
+    for (var [row,ids] of excluded) {
+      if (metrics.has(row)) metrics.set(row,metrics.get(row).filter(r=>r.source!=="太平洋汽车" || !ids.has(r.id)));
+    }
+    catalogueProofs(state.rows,state.catalogueFeed,excluded);
     state.rows.forEach(function (row) {
-      profileMeasurements(row,conditions.get(row));
+      profileMeasurements(metrics,row,conditions.get(row));
       fieldAudit(row, aliases, reversed, pages.get(row));
       attachConditionProofs(row,conditions.get(row));
       finalizeQuotes(row);
@@ -17910,7 +17962,7 @@ const CarsCore = (() => {
     reconcileVerifiedDisputes(state.rows);
     state.rows.forEach(projectNamedLists);
     state.rows.forEach(row=>fillMissingMetrics(row,metrics.get(row)));
-    verifySingleRadii(state.rows,[...(state.trimFeeds || []),state.radiusFeed]);
+    verifyPlatformRadii(state.rows,[...(state.trimFeeds || []),state.radiusFeed]);
     attachManufacturerPanels(state.rows,state.trimFeeds || []);
     state.rows.forEach(confirmProfileFields);
     state.rows.forEach(projectConditionSupport);

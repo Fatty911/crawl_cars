@@ -162,8 +162,23 @@ def test_profile_reads_only_the_named_scope_and_preserves_feature_grades():
         "能源类型": "插电混动", "发动机最大功率(kW)": "114", "电动机总功率(kW)": "124",
         "最高车速(km/h)": "189", "官方0-100km/h加速(s)": "7.9", "CLTC纯电续航(km)": "122",
         "后悬挂形式": "多连杆式独立悬挂"}}
-    assert set(record["profile"]) == features.PROFILE_FIELDS
+    assert set(record["profile"]) == features.PROFILE_FIELDS - {"发动机特有技术"}
     features.validate_profile(json.loads(json.dumps(record["profile"])))
+
+
+def test_mild_hybrid_technology_requires_exact_field_and_independent_fuel():
+    label = "发动机特有技术"
+    row = {}
+    features.read_profile(row, "能源类型", technical("能源类型", "nylx", "汽油", energy=True))
+    assert row["profile"] == {"能源类型": "汽油"}
+    features.read_profile(row, label, technical(label, "yqTsjs", "48V+启发电机"))
+    assert row["profile"] == {"能源类型": "汽油", label: "48V+启发电机"}
+    features.validate_profile(row["profile"])
+    for name, key, text in [(label, "yqGl#1", "48V+启发电机"), (label, "yqTsjs", "48V电源"),
+                            ("车载充电", "yqTsjs", "48V+启发电机"), (label, "yqTsjs", "可选48V+启发电机")]:
+        record = {}
+        features.read_profile(record, name, technical(name, key, text))
+        assert not record.get("profile")
 
 
 @pytest.mark.parametrize("bad", [

@@ -3731,6 +3731,19 @@ test("dated profiles use the correct grade, channel and edition without folding 
   assert.equal(h.profileMatches(row,"官方指导价").size,1);
   assert.equal(h.capabilityVerdict(load({features:{远程启动:"×",手机App远程控制:"×"}}),"remote_start").status,"冲突");
   assert.equal(h.capabilityVerdict(load({},{远程启动:"●"}),"remote_start").status,"冲突");
+  for(const extra of [{能源类型:"汽油"},{驱动方式:"后置后驱"},{"座位数(个)":"7"}]) {
+    assert.equal(h.capabilityVerdict(load({profile:{...profile,...extra}}),"auto_headlight"),null);
+  }
+  assert.equal(h.capabilityVerdict(load({profile:{...profile,"电动机总功率(kW)":"122"}},{"电动机总功率(kW)":"160"}),"auto_headlight"),null);
+  const gasoline={...profile,能源类型:"汽油"};
+  const starter={profile:{...gasoline,发动机特有技术:"48V+启发电机"}};
+  const mild=load(starter,{能源类型:"48V轻混系统"});
+  assert.equal(h.capabilityVerdict(mild,"auto_headlight").positive,true);
+  assert.equal(h.profileMatches(mild,"能源类型").get("太平洋汽车").value,"汽油 · 发动机特有技术 48V+启发电机");
+  for(const other of ["纯电动","汽油","油电混动","柴油+48V轻混系统"]) {
+    assert.equal(h.capabilityVerdict(load(starter,{能源类型:other}),"auto_headlight"),null);
+  }
+  assert.equal(h.capabilityVerdict(load({profile:gasoline},{能源类型:"48V轻混系统"}),"auto_headlight"),null);
   for(const patch of [{profile:{...profile,上市时间:"2026-04"}},{dimensions:{...body,"宽(mm)":"1810"}},
       {name:"甲运动"},{seriesId:"031"},{day:"2039-12-01"},{editionId:"other/4"},{price:"20.01"}]) {
     assert.equal(h.capabilityVerdict(load(patch),"auto_headlight"),null,JSON.stringify(patch));
@@ -7104,6 +7117,12 @@ test("single platform turning radii require independent trim evidence and preser
   assert.equal(changed.note.status,"冲突");
   assert.equal(Number(changed.r[k]),5.8);
   assert.equal(changed.note.official.value,"5.70");
+  const multi=check([car,{...car,数据来源:"仅懂车帝"}],[doc]);
+  assert.equal(multi.cell.dataset.fieldSource,"多源一致");
+  assert.equal(multi.note.official.url,doc.url);
+  const off=check([car,{...car,数据来源:"仅懂车帝"}],[{...doc,trims:[{...trim,values:{...values,[k]:"5.8"}}]}]);
+  assert.equal(off.note.status,"冲突");
+  assert.equal(Number(off.r[k]),5.7);
   assert.equal(check([car,{...car,年款:"2025",车型名称:"2025款 双擎 2.0HE 精英版"}],[doc]).note.official,undefined);
 });
 
@@ -9626,10 +9645,39 @@ test("field supplements match exact primary identities, retain conflicts and lea
   const disputed=init([dcd,{...ref,values:{[radius]:"5.7"}}],[held]);
   assert.equal(Number(disputed[radius]),5.17);
   assert.deepEqual(sources(disputed),["来源未细分"]);
+  assert.ok(h.fieldNotes(disputed).get(radius).checks.some(s=>s.includes("5.7") && s.includes("待核")));
+  assert.ok(h.fieldNotes(disputed).get(radius).checkLinks.includes(ref.url));
   const verified=init([dcd,ref]);
   const both=new FakeElement("td");
   h.renderFactCell(both,"5.17",h.fieldNotes(verified).get(radius),verified,radius,65);
   assert.equal(both.dataset.fieldSource,"多源一致");
+  const archived={...ref,day:ref.observedOn,features:{远程启动:"●"},profile:{"整备质量(kg)":"1695"}};
+  h.state.conditionProfiles={version:1,records:[archived]};
+  for (const supplements of [[dcd],[ref,dcd],[dcd,ref]]) {
+    const joined=init(supplements);
+    assert.deepEqual(sources(joined),["太平洋汽车","懂车帝"].sort());
+    assert.equal(joined[radius],5.17);
+    assert.equal(joined.交叉核验,"双源核验");
+    assert.equal(h.fieldNotes(joined).get(radius).supplements.length,2);
+  }
+  assert.deepEqual(sources(init([ref])),["太平洋汽车"]);
+  const relisted=init([{...ref,values:{[radius]:"5.6"}}]);
+  assert.ok(h.flagged(h.fieldNotes(relisted).get(radius)));
+  assert.deepEqual([...new Set(sources(relisted))],["太平洋汽车"]);
+  const different=init([{...dcd,values:{[radius]:"5.7"}}]);
+  assert.ok(h.flagged(h.fieldNotes(different).get(radius)));
+  assert.deepEqual(Array.from(different[radius]).sort(),[5.17,5.7]);
+  const primary={...held,数据来源:"仅汽车之家",懂车帝车型ID:""};
+  h.initializeRows([primary]);
+  assert.deepEqual(sources(h.state.rows[0]),["太平洋汽车","汽车之家"].sort());
+  h.initializeRows([{...primary,[radius]:"5.19"}]);
+  assert.deepEqual(sources(h.state.rows[0]),["汽车之家"]);
+  assert.equal(Number(h.state.rows[0][radius]),5.19);
+  const otherSeats={...base,"座位数(个)":"5"};
+  h.state.conditionProfiles={version:1,records:[{...archived,profile:{"座位数(个)":"7"}}]};
+  h.state.catalogueFeed={version:1,observedOn:ref.observedOn,records:[ref]};
+  assert.equal(init([ref],[otherSeats])[radius],undefined);
+  assert.deepEqual(sources(init([ref,dcd],[otherSeats])),["懂车帝"]);
 });
 
 test("comparison page measurements bind to exact DCD trims and participate in radius filtering", () => {

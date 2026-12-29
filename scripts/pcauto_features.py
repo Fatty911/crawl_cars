@@ -157,6 +157,7 @@ _PROFILE = {
     ("座位数(个)", "rjBzzw"): "座位数(个)",
     ("驱动方式", "zxQdfs"): "驱动方式",
     ("能源类型", "nylx"): "能源类型",
+    ("发动机特有技术", "yqTsjs"): "发动机特有技术",
     ("发动机最大功率(kW)", "yqGl#1"): "发动机最大功率(kW)",
     ("电动机总功率(kW)", "ddZdgl#1"): "电动机总功率(kW)",
     ("电动机总功率(kW)", "ddZdgl"): "电动机总功率(kW)",
@@ -225,6 +226,10 @@ def _profile_value(field, text):
         return None
     if field == "能源类型":
         return text if text in {"汽油", "柴油", "纯电动", "插电混动", "油电混合", "增程式"} else None
+    if field == "发动机特有技术":
+        # The fuel label alone cannot confirm a mild hybrid. Keep the
+        # separate, explicit starter-generator technology of this trim.
+        return text if text == "48V+启发电机" else None
     if field == "驱动方式":
         return text if re.fullmatch(r"(?:[前中后]置[前后四]驱|[双两三四]电机四驱)", text) else None
     if field == "后悬挂形式":
