@@ -457,12 +457,6 @@
       "value": "非全尺寸"
     },
     {
-      "column": "外后视镜功能",
-      "canonical": "外后视镜记忆",
-      "confidence": 1.0,
-      "evidence": "synced from filter_conditions.json columnAliases"
-    },
-    {
       "column": "多媒体/充电接口",
       "canonical": "多媒体充电接口",
       "confidence": 1.0,

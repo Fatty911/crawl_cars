@@ -7,6 +7,68 @@ from scripts.aws_raw_bundle import pack
 from scripts.market_updates import ASSET, PRICE, equipment_groups, previous, update
 
 
+def test_filter_readings_bind_each_native_provider_and_reject_ambiguous_editions(tmp_path):
+    tag = "aws-raw-20261219T120000Z"
+    base = {"品牌": "甲牌", "车系": "示例", "年款": "2026款", "车型名称": "示例 2026款 进阶版"}
+    autohome = {**base, "车款ID": "11", "厂商指导价_元_": "15.80万", "自动头灯": "标配",
+                "手机APP远程功能": "车门控制 / 车辆启动", "能源类型": "纯电动", "长(mm)": "4510"}
+    dongchedi = {**base, "懂车帝车型ID": "11", "官方指导价": "15.8万|15.80万",
+                 "遥控钥匙类型": "智能遥控钥匙|手机蓝牙钥匙", "热泵空调": "○"}
+    yiche = {**base, "车款ID": "11", "价格": "15.8万", "胎压监测 - 胎压显示": "●",
+             "感应雨刷功能 - 雨量感应式": "○", "大灯功能 - 自动开闭": "待查"}
+    invalid = [
+        dict(autohome, 车款ID="12", 官方指导价="16万"),
+        dict(autohome, 车款ID="13", 车型名称="示例 2025款 进阶版"),
+        dict(autohome, 车款ID="14", 厂商指导价_元_="15.8万起"),
+        dict(autohome, 车款ID="15", 厂商指导价_元_="15.8万|16.8万"),
+        dict(autohome, 车款ID="16", 厂商指导价_元_="-"),
+        dict(autohome, 车款ID="17", 车型名称="示例 2026款 甲|乙"),
+        dict(autohome, 车款ID="18", 车型名称="示例 2026款 <a>"),
+        dict(autohome, 车款ID="19"), dict(autohome, 车款ID="19"),
+        dict(autohome, 车款ID="20"), dict(autohome, 车款ID="20", 车系="其他车系"),
+    ]
+    inputs = {}
+    for source, rows in (("autohome", [autohome, *invalid]), ("dongchedi", [dongchedi]), ("yiche", [yiche])):
+        inputs[source] = tmp_path / (source + ".json")
+        inputs[source].write_text(json.dumps(rows), "utf8")
+    pack(tmp_path / tag, tag, "b" * 40, inputs)
+    history = update({}, tmp_path / tag, tag)
+    records = {k: v["filterReadings"] for k, v in history.items() if "filterReadings" in v}
+    header = [tag, base["车型名称"], "15.8"]
+    assert records == {
+        "汽车之家|11|甲牌|示例|2026": [*header, {"自动大灯": "●", "手机App远程控制": "车门控制|车辆启动"}],
+        "懂车帝|11|甲牌|示例|2026": [*header, {"蓝牙/数字钥匙": "手机蓝牙钥匙", "热泵空调": "○"}],
+        "易车|11|甲牌|示例|2026": [*header, {"胎压监测系统": "●胎压显示", "感应雨刷方式": "○雨量感应式"}],
+    }
+
+
+def test_filter_readings_do_not_mix_days_or_overwrite_same_batch_conflicts(tmp_path):
+    history = {}
+    key = "懂车帝|321|测试|甲|2026"
+    base = {"车系": "甲", "品牌": "测试", "年款": "2026", "车型名称": "2026款 标准版",
+            "懂车帝车型ID": "321", "官方指导价": "18.8万"}
+
+    def ingest(day, **values):
+        tag = f"aws-raw-202612{day}T090000Z"
+        source = tmp_path / "raw.json"
+        source.write_text(json.dumps([{**base, **values}]), "utf8")
+        pack(tmp_path / tag, tag, "a" * 40, {"dongchedi": source})
+        update(history, tmp_path / tag, tag)
+        return tag
+
+    first = ingest(17, 远程启动="●", 热泵空调="标配")
+    ingest(16, 热泵空调="不支持")
+    ingest(18, 自动大灯="待查", 热泵空调="-")
+    assert history[key]["filterReadings"] == [first, base["车型名称"], "18.8", {"远程启动": "●", "热泵空调": "●"}]
+    last = ingest(19, 官方指导价="19.8万", 自动大灯="选装")
+    update(history, tmp_path / last, last)
+    assert history[key]["filterReadings"] == [last, base["车型名称"], "19.8", {"自动大灯": "○"}]
+    history[key]["filterReadings"][3]["自动大灯"] = "●"
+    with pytest.raises(ValueError, match="inconsistent filter readings"):
+        update(history, tmp_path / last, last)
+    assert history[key]["filterReadings"][3] == {"自动大灯": "●"}
+
+
 def test_archived_sensor_columns_bind_to_exact_ids_without_selecting_headers(tmp_path):
     from scripts.build_equipment_snapshot import archived_sensor_counts
 

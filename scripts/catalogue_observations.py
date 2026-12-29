@@ -16,7 +16,6 @@ from pathlib import Path
 import re
 import unicodedata
 
-from . import pcauto_specs
 from .metric_evidence import ALIASES, clean, edition
 
 TYRES = ("前轮胎规格", "后轮胎规格")
@@ -97,7 +96,7 @@ def add(target, label, scalar, children=()):
             target[field] = value
 
 
-def autohome(body, sid):
+def autohome(body, sid, *, collect=add):
     response = json.loads(body)
     obj = response.get("result") or {}
     bread = obj.get("bread") or {}
@@ -113,12 +112,12 @@ def autohome(body, sid):
             continue
         facts = {}
         for raw in car["paramconflist"]:
-            add(facts, labels.get(raw["titleid"]), raw.get("itemname"),
-                [(s.get("name"), s.get("value")) for s in raw.get("sublist") or []])
+            collect(facts, labels.get(raw["titleid"]), raw.get("itemname"),
+                    [(s.get("name"), s.get("value")) for s in raw.get("sublist") or []])
         yield ("汽车之家", str(car["specid"]), bread["seriesname"], name[1], name[2], car["minprice"], facts)
 
 
-def yiche(body, sid):
+def yiche(body, sid, *, collect=add):
     response = json.loads(body)
     if str(response.get("status")) != "1":
         return
@@ -135,14 +134,14 @@ def yiche(body, sid):
                 elif label == "厂商指导价":
                     prices[native] = raw.get("value") if native not in prices else None
                 else:
-                    add(claims[native], label, raw.get("value"),
-                        [(s.get("desc"), s.get("value")) for s in raw.get("subList") or []])
+                    collect(claims[native], label, raw.get("value"),
+                            [(s.get("desc"), s.get("value")) for s in raw.get("subList") or []])
     for native, identity in titles.items():
         if identity and prices.get(native):
             yield ("易车", native, *identity, prices[native], claims[native])
 
 
-def dongchedi(body, request_ids):
+def dongchedi(body, request_ids, *, collect=add, allowed=ALLOWED):
     data = json.loads(body)
     if data.get("status") != "success":
         return
@@ -154,7 +153,7 @@ def dongchedi(body, request_ids):
         facts = {}
         for item in payload["properties"]:
             field = name_of(item.get("text"))
-            if field not in ALLOWED:
+            if field not in allowed:
                 continue
             children = []
             for sub in item.get("sub_list") or []:
@@ -163,12 +162,14 @@ def dongchedi(body, request_ids):
                 if marker and (not marker[2] or marker[2] == sub.get("text")):
                     children.append((sub["text"], marker[1]))
             value = (car["info"].get(item.get("key")) or {}).get("value")
-            add(facts, field, value, children)
+            collect(facts, field, value, children)
         yield ("懂车帝", native, car["series_name"], str(car["car_year"]).removesuffix("款"),
                car["car_name"], car["official_price"], facts, str(car["series_id"]))
 
 
 def pacific(body, sid, year_id):
+    from . import pcauto_specs
+
     def read(record, label, cell):
         if name_of(label) not in ALLOWED:
             return
@@ -186,6 +187,8 @@ def pacific(body, sid, year_id):
 
 def project(cache, rows, observed):
     """Keep no raw HTML, request headers, cookies or classifier internals."""
+    from . import pcauto_specs
+
     selected, anchors = defaultdict(set), defaultdict(set)
     for row in rows:
         identity = edition(row.get("车系"), row.get("年款"), row.get("车型名称"), row.get("官方指导价"))

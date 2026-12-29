@@ -208,7 +208,8 @@ def parse_series(data, series_id, *, years=None, year_id=None, read_cell=None):
             value = _number(_single_text(cell), low, high)
             if record and value is not None:
                 record["values"][name] = value
-    _require(observed, "no supported measurement rows")
+    _require(observed or (read_cell and any(r and r.get("features") for r in records)),
+             "no supported measurement rows")
     if isinstance(years, (int, str)):
         years = [years]
     allowed = None if years is None else {str(y) for y in years}
@@ -219,11 +220,12 @@ def parse_series(data, series_id, *, years=None, year_id=None, read_cell=None):
     return output
 
 
-def fetch_series(fetch, series_id, *, years=None):
-    return parse_series(fetch(_url("sg", series_id)), series_id, years=years)
+def fetch_series(fetch, series_id, *, years=None, read_cell=None):
+    return parse_series(fetch(_url("sg", series_id)), series_id, years=years, read_cell=read_cell)
 
 
-def fetch_year(fetch, series_id, year_id, year):
+def fetch_year(fetch, series_id, year_id, year, *, read_cell=None):
     _url("sg", series_id)
     _require(re.fullmatch(r"20[0-9]{2}", str(year)), "invalid model year")
-    return parse_series(fetch(_url("s", year_id)), series_id, year_id=year_id, years=[year])
+    return parse_series(fetch(_url("s", year_id)), series_id, year_id=year_id,
+                        years=[year], read_cell=read_cell)

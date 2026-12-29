@@ -157,6 +157,12 @@ hooks.state.equipmentSnapshot=readConfig("equipment-snapshot.json",require("../d
 // but overlay_pages_frontend.py installs it only after the data is sealed.
 // Use the same bounded input for that build. Never import the working
 // directory's cache when validating an extracted or already published site.
+function unpackBook(packed) {
+  assert.ok(typeof packed.gzip==="string" && packed.gzip.length<=2000000);
+  const bytes=require("node:zlib").gunzipSync(Buffer.from(packed.gzip,"base64"),{maxOutputLength:16*1024*1024});
+  assert.equal(require("node:crypto").createHash("sha256").update(bytes).digest("hex"),packed.sha256);
+  return JSON.parse(bytes);
+}
 function auditTrimFeed() {
   const staged=path.join(site,"oem-trims-live.json");
   const inBuild=process.argv[4]==="--sku-links" && site===path.resolve("site") &&
@@ -168,13 +174,7 @@ function auditTrimFeed() {
   const bytes=fs.readFileSync(file), feed=JSON.parse(bytes);
   if (feed?.version!==1 || !Array.isArray(feed.documents)) return null;
   delete feed.sheets;
-  if (feed.fieldBook) {
-    const packed=feed.fieldBook;
-    assert.ok(typeof packed.gzip==="string" && packed.gzip.length<=2000000);
-    const bytes=require("node:zlib").gunzipSync(Buffer.from(packed.gzip,"base64"),{maxOutputLength:16*1024*1024});
-    assert.equal(require("node:crypto").createHash("sha256").update(bytes).digest("hex"),packed.sha256);
-    feed.sheets=JSON.parse(bytes);
-  }
+  if (feed.fieldBook) feed.sheets=unpackBook(feed.fieldBook);
   hooks.state.trimFeedSha256=require("node:crypto").createHash("sha256").update(bytes).digest("hex");
   return feed;
 }
@@ -182,6 +182,10 @@ hooks.state.trimFeeds=[readConfig("oem-trims.json",null),auditTrimFeed()];
 hooks.state.energyLabels=readConfig("energy-labels.json",null);
 hooks.state.trimObservations=readConfig("trim-observations.json",null);
 hooks.state.catalogueFeed=readConfig("catalogue-observations.json",null);
+const conditions=readConfig("condition-observations.json",
+  process.argv[4]==="--sku-links" && site===path.resolve("site") && !fs.existsSync(path.join(site,"data/manifest.json"))
+    ? require("../docs/condition-observations.json") : null);
+hooks.state.conditionFeed=conditions ? unpackBook(conditions) : null;
 hooks.state.radiusFeed=readConfig("oem-radius.json",null);
 hooks.state.officialBrands=readConfig("oem-brands.json",
   process.argv[4]==="--sku-links" && site===path.resolve("site") && !fs.existsSync(path.join(site,"data/manifest.json"))

@@ -909,7 +909,7 @@ HEADER_MAP = {
 
 
 
-    "外后视镜功能": "外后视镜记忆",
+    # The group also contains heating and folding. Only its named memory member counts.
 
 
 

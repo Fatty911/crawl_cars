@@ -1,4 +1,5 @@
-"""Carry dated price and software observations across partial AWS releases."""
+"""Carry dated price, software and trim observations across partial AWS releases."""
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 import json
@@ -7,6 +8,7 @@ from pathlib import Path
 import re
 
 from .aws_raw_bundle import SOURCES, verify
+from .condition_observations import capture_wide
 from .metric_evidence import ALIASES, _scalar, edition
 
 ASSET = "data/market-observations.json"
@@ -228,6 +230,26 @@ def autohome_trim_identity(row, year, tag, digest):
     return [tag, series_id, title, prices.pop(), digest]
 
 
+def _filter_reading(row, year, tag):
+    """Bind the complete set of observed conditions to a single native edition."""
+    title = row.get("车型名称")
+    if (not isinstance(title, str) or not 1 <= len(title) <= 160
+            or re.search(r"[|<>\x00-\x1f]|://", title)):
+        return None
+    # Some AutoHome snapshots carry only the original provider price header.
+    # Reject disagreements instead of choosing whichever alias appeared first.
+    identities = {
+        edition(row["车系"], year, title, row[field])
+        for field in ("官方指导价", "价格", "厂商指导价_元_", "厂商指导价(元)")
+        if row.get(field) not in (None, "", "-", "—")
+    }
+    if len(identities) != 1 or None in identities:
+        return None
+    identity = identities.pop()
+    values = capture_wide(row)
+    return [tag, title, identity[3], values] if values else None
+
+
 def update(history, bundle, tag):
     manifest = verify(bundle, tag)
     batch = datetime.strptime(tag, "aws-raw-%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
@@ -248,14 +270,26 @@ def update(history, bundle, tag):
             key = "|".join(identity)
             # Reject duplicate native identities in the same batch.
             inputs[key] = None if key in inputs else row
+    owners = Counter(key.rsplit("|", 3)[0] for key in inputs)
     for key, row in inputs.items():
         if not row:
             continue
+        # Keep a snapshot, not a union of fields from different dates or prices.
+        # One native ID claimed by multiple editions in this batch is ambiguous.
+        owner, _, _, year = key.rsplit("|", 3)
+        if owners[owner] == 1:
+            saved = history.get(key, {}).get("filterReadings")
+            if not saved or tag >= saved[0]:
+                record = _filter_reading(row, year, tag)
+                if record:
+                    if saved and saved[0] == tag and saved != record:
+                        raise ValueError("inconsistent filter readings in same AWS batch")
+                    history.setdefault(key, {})["filterReadings"] = record
         # Capture the field owner before the wide merge can collapse equal
         # readings. Keep a dated observation per field so a partial batch
         # cannot silently refresh an older value or change its source.
         title = row.get("车型名称")
-        identity = edition(row.get("车系"), key.rsplit("|", 1)[1], title, row.get("官方指导价") or row.get("价格"))
+        identity = edition(row.get("车系"), year, title, row.get("官方指导价") or row.get("价格"))
         if identity:
             for field, aliases in ALIASES.items():
                 samples = {_scalar(field, row[k]) for k in aliases if k in row and row[k] not in (None, "", "-")}
@@ -298,8 +332,7 @@ def update(history, bundle, tag):
         readings_for_trim = trim_readings(row)
         cycles = declared_range_cycles(row) if key.startswith("汽车之家|") else {}
         if key.startswith("汽车之家|") and (cycles or any(field in readings_for_trim for field in TRIM_COUNTS)):
-            identity = autohome_trim_identity(row, key.rsplit("|", 1)[1], tag,
-                                              manifest["assets"]["autohome"]["sha256"])
+            identity = autohome_trim_identity(row, year, tag, manifest["assets"]["autohome"]["sha256"])
             if identity:
                 prior = history.get(key, {}).get("trimIdentity")
                 if prior and prior[0] == tag and prior != identity:

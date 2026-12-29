@@ -11,6 +11,8 @@ import re
 import time
 import unicodedata
 
+from . import pcauto_features
+
 RADIUS = "最小转弯半径(m)"
 DRAG = "风阻系数(Cd)"
 COST = "6万公里保养总成本预估(元)"
@@ -64,14 +66,14 @@ def missing(row):
         in ("", "-", "—", "未知", "待查", "暂无", "未提供", "未公布", "N/A") for k in labels)}
 
 
-def gap_index(rows):
+def gap_index(rows, *, include_complete=False):
     """Scan the complete raw baseline, including inactive and unlinked trims."""
     index = defaultdict(set)
     for row in rows:
         key = edition(row.get("车系"), row.get("年款"), row.get("车型名称"), row.get("官方指导价"))
         if key:
             index[key].update(missing(row))
-    return {k: fields for k, fields in index.items() if fields}
+    return {k: fields for k, fields in index.items() if fields or include_complete}
 
 
 def _scalar(field, value):
@@ -139,7 +141,7 @@ def catalogue_index(catalogue):
 
 
 def restrict(records, needs):
-    """Keep only the requested numeric fields. Duplicate editions are ambiguous."""
+    """Keep requested measurements and same-edition features. Do not guess between trims."""
     keyed = [(r, edition(r["series"], r["year"], r["name"], r["price"])) for r in records]
     owners = defaultdict(set)
     for r, key in keyed:
@@ -149,7 +151,11 @@ def restrict(records, needs):
         if key not in needs or len(owners[key]) != 1:
             continue
         values = {k: v for k, v in r["values"].items() if k in needs[key]}
-        if values:
+        if "features" in r:
+            if r["source"] != "太平洋汽车":
+                raise ValueError("unexpected feature source")
+            pcauto_features.validate(r["features"])
+        if values or r.get("features"):
             accepted.append({**r, "values": values})
     return accepted
 
@@ -171,7 +177,10 @@ def active_supplement(rows, batches, *, fetch=fetch_public, deadline=None):
             counts["dimensionReadings"] += audit.get("axes", 0)
             counts["unmatchedTrims"] += audit.get("unmatched", 0)
         evidence.extend(batch.get("comparison_records", []))
-    gaps = gap_index(rows)
+    # Request the very same numeric gaps. An already downloaded page may
+    # contain other approved trims, but never request another year for them.
+    approved = gap_index(rows, include_complete=True)
+    gaps = {k: fields for k, fields in approved.items() if fields}
     requested = {key[0] for key in gaps}
     counts["trims"] = len(rows)
     counts["gapTrims"] = len(gaps)
@@ -194,11 +203,11 @@ def active_supplement(rows, batches, *, fetch=fetch_public, deadline=None):
             try:
                 series_id = directory[name]
                 body = fetch(f"{pc.ROOT}sg{series_id}/config.html")
-                parsed = pc.parse_series(body, series_id)
+                parsed = pc.parse_series(body, series_id, read_cell=pcauto_features.read_cell)
                 counts["pcValidTables"] += 1
-                wanted = {k: v for k, v in gaps.items() if k[0] == name}
+                wanted = {k: v for k, v in approved.items() if k[0] == name}
                 evidence.extend(restrict(parsed, wanted))
-                absent_years = {k[1] for k in wanted} - {r["year"] for r in parsed}
+                absent_years = {k[1] for k in wanted if k in gaps} - {r["year"] for r in parsed}
                 if absent_years:
                     for year, ref in pc.year_pages(body, series_id).items():
                         if year in absent_years:
@@ -220,14 +229,16 @@ def active_supplement(rows, batches, *, fetch=fetch_public, deadline=None):
                 break
             counts["pcAttempts"] += 1
             try:
-                past = pc.fetch_year(fetch, series_id, ref, year)
+                past = pc.fetch_year(fetch, series_id, ref, year, read_cell=pcauto_features.read_cell)
                 counts["pcValidTables"] += 1
                 counts["pcYearTables"] += 1
-                evidence.extend(restrict(past, {k: v for k, v in gaps.items() if k[:2] == (name, year)}))
+                evidence.extend(restrict(past, {k: v for k, v in approved.items() if k[:2] == (name, year)}))
             except PermissionError:
                 counts["pcLimited"] += 1
             except (OSError, ValueError, requests.RequestException):
                 counts["pcErrors"] += 1
-    counts["pcTrims"] = sum(x["source"] == "太平洋汽车" for x in evidence)
+    counts["pcTrims"] = sum(x["source"] == "太平洋汽车" and bool(x["values"]) for x in evidence)
+    counts["pcFeatureTrims"] = sum(bool(x.get("features")) for x in evidence)
+    counts["pcFeatureFields"] = sum(len(x.get("features", {})) for x in evidence)
     return {"schema": 1, "records": [dict(x, observedOn=now) for x in evidence],
             "collection": dict(counts)}

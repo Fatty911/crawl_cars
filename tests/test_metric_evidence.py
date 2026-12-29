@@ -155,6 +155,52 @@ def test_equivalent_prices_enable_only_the_requested_historical_year():
     assert batch["collection"]["pcYearTables"] == 1 and len(batch["records"]) == 1
 
 
+def test_approved_feature_columns_do_not_create_series_or_year_requests():
+    from scripts.pcauto_features import read_cell
+
+    filled = {m.COST: "1000", m.RADIUS: "5.3", m.DRAG: "0.26", m.BOOT: "8"}
+    complete = car(**filled, 车型名称="500 Max", 懂车帝车型ID="126")
+    other = car(**filled, 年款="2024", 车型名称="400 Pro", 懂车帝车型ID="127")
+    called = []
+    def fetch(url):
+        called.append(url)
+        return b"page"
+    assert not m.active_supplement([complete, other], [], fetch=fetch)["records"]
+    assert not called
+    features = {"远程启动": "○", "胎压监测系统": "●胎压报警|○胎压显示"}
+    trims = [record(features=features), record(id="1002", name="500 Max", features=features),
+             record(id="1003", name="Unapproved", features=features)]
+    with patch("scripts.pcauto_specs.catalog", return_value={"示例5": "321"}), \
+            patch("scripts.pcauto_specs.parse_series", return_value=trims) as parse, \
+            patch("scripts.pcauto_specs.year_pages") as archive:
+        feed = m.active_supplement([car(), complete, other], [], fetch=fetch)
+    assert called == ["https://price.pcauto.com.cn/sg321/config.html"]
+    assert parse.call_args.kwargs["read_cell"] is read_cell
+    archive.assert_not_called()
+    first, second = feed["records"]
+    assert first["id"] == "1001" and first["values"] == {m.RADIUS: "5.17"}
+    assert second["id"] == "1002" and second["values"] == {}
+    assert first["features"] == second["features"] == features
+    assert feed["collection"]["pcTrims"] == 1
+    assert feed["collection"]["pcFeatureTrims"] == 2
+    assert feed["collection"]["pcFeatureFields"] == 4
+
+
+def test_historical_edition_uses_the_same_feature_reader_and_approved_scope():
+    from scripts.pcauto_features import read_cell
+
+    historical = record(values={}, features={"热泵空调": "×"}, url="https://price.pcauto.com.cn/s1234/config.html")
+    with patch("scripts.pcauto_specs.catalog", return_value={"示例5": "321"}), \
+            patch("scripts.pcauto_specs.parse_series", return_value=[]), \
+            patch("scripts.pcauto_specs.year_pages", return_value={"2027": "1234", "2024": "4567"}), \
+            patch("scripts.pcauto_specs.fetch_year", return_value=[historical]) as past:
+        batch = m.active_supplement([car()], [], fetch=lambda url: b"test")
+    assert past.call_args.kwargs["read_cell"] is read_cell
+    assert past.call_count == 1 and batch["collection"]["pcAttempts"] == 2
+    assert batch["collection"]["pcFeatureTrims"] == 1 and not batch["collection"]["pcTrims"]
+    assert batch["records"][0]["features"] == historical["features"]
+
+
 def test_entity_only_trusts_exact_requested_cars_and_named_fields():
     props = [dict(key="r", text="最小转弯半径"), dict(key="wrong", text="最小转弯直径"),
              dict(key="d", text="风阻系数(Cd)")]
@@ -198,6 +244,62 @@ def test_published_history_bound_to_bytes_and_identity(tmp_path):
     path.write_bytes(data+b" ")
     with pytest.raises(ValueError, match="digest"):
         pub.previous(tmp_path)
+
+
+def test_independent_feature_and_numeric_dates_survive_republication(tmp_path):
+    numeric = record()
+    seed = dict(schema=1, baselineSha256="a"*64, records=[numeric], collection={})
+    def batch(*rows):
+        return {"schema": 1, "records": list(rows), "collection": {}}
+    one = record(observedOn="2025-06-03", sha256="f"*64, url="https://price.pcauto.com.cn/s1234/config.html",
+                 values={}, features={"远程启动": "●", "热泵空调": "×"})
+    first = pub.assemble(seed, [], batch(one), "test")
+    assert first["records"] == [numeric] and first["featureRecords"] == [one]
+    path = tmp_path / m.ASSET
+    path.parent.mkdir()
+    body = json.dumps([first]).encode()
+    path.write_bytes(body)
+    index = dict(path=m.ASSET, size=len(body), sha256=hashlib.sha256(body).hexdigest())
+    (path.parent / "manifest.json").write_text(json.dumps(dict(files=dict(additionalDataAssets=[index]))))
+    history, features = pub.previous(tmp_path, include_features=True)
+    assert history == [numeric] and features == [one]
+    two = record(observedOn="2025-06-04", sha256="a"*64, values={m.RADIUS: "5.22"})
+    numeric_only = pub.assemble(seed, history, batch(two), "test", feature_history=features)
+    assert numeric_only["records"] == [two] and numeric_only["featureRecords"] == [one]
+    partial = dict(two, features={"远程启动": "●"})
+    unchanged = pub.assemble(seed, history, batch(partial), "test", feature_history=features)
+    assert unchanged["records"] == [two] and unchanged["featureRecords"] == [one]
+    changed = dict(two, features={"远程启动": "○"})
+    newer = pub.assemble(seed, history, batch(changed), "test", feature_history=features)
+    assert newer["records"] == [two]
+    assert newer["featureRecords"] == [dict(changed, values={})]
+    older = pub.assemble(seed, [two], batch(one), "test", feature_history=newer["featureRecords"])
+    assert older == newer
+    with pytest.raises(ValueError, match="reassigned"):
+        pub.assemble(seed, [], batch(dict(one, name="500 Plus")), "test")
+    with pytest.raises(ValueError, match="duplicate"):
+        pub.assemble(seed, [], batch(one, one), "test")
+    with pytest.raises(ValueError, match="feature archive"):
+        pub.assemble(seed, [], None, "test", feature_history=[changed])
+
+
+@pytest.mark.parametrize("features", [
+    {}, [], {"未知配置": "●"}, {"远程启动": "○含加装包"}, {"远程启动": "●|●"},
+    {"远程启动": True}, {"远程启动": "-"}, {"热泵空调": "●http://example.invalid"},
+    {"蓝牙/数字钥匙": "●蓝牙电话"}, {"胎压监测系统": "显示"}, {"感应雨刷方式": "●"},
+    {"手机互联映射": "●CarPlay|●<img>"}, {"导航辅助驾驶": "●城市导航驾驶辅助|"},
+])
+def test_publication_rejects_malformed_or_non_dictionary_features(features):
+    with pytest.raises(ValueError):
+        pub.validate(record(features=features))
+
+
+def test_feature_records_are_pcauto_only_and_never_an_implicit_numeric_reading():
+    pub.validate(record(features={"自动大灯": "●|○", "热泵空调": "×"}, values={}))
+    with pytest.raises(ValueError, match="feature source"):
+        pub.validate(record(source="懂车帝", url=m.PAGE + "1001", features={"远程启动": "●"}))
+    with pytest.raises(ValueError, match="reading"):
+        pub.validate(record(values={}))
 
 
 def test_bounded_comparison_falls_back_after_empty_response_not_denial():

@@ -55,6 +55,7 @@ def collect(output: Path, targets: list[dict[str, str]], max_trims: int, *, dead
             "metric_sha256": hashlib.sha256((ROOT / "scripts/metric_evidence.py").read_bytes()).hexdigest(),
             "grid_sha256": hashlib.sha256((ROOT / "scripts/dongchedi_grid.py").read_bytes()).hexdigest(),
             "pcauto_sha256": hashlib.sha256((ROOT / "scripts/pcauto_specs.py").read_bytes()).hexdigest(),
+            "pcauto_features_sha256": hashlib.sha256((ROOT / "scripts/pcauto_features.py").read_bytes()).hexdigest(),
         }
         if plan_path.exists():
             if json.loads(plan_path.read_bytes()) != plan:

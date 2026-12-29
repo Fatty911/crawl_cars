@@ -3671,6 +3671,102 @@ test("drive type keeps motor count and layout, without collapsing a conflicting 
   }
 });
 
+test("dated condition tables require a unique matching edition, guide price and three matching dimensions",()=>{
+  const {hooks:h}=catalogueApp();
+  const body={"长(mm)":"4430","宽(mm)":"1880","高(mm)":"1510","轴距(mm)":"2735"};
+  const car={...rowWithoutStartup("仅汽车之家",2027,"测试车系 2027款 560 Pro"),...body,
+    "车款ID_汽车之家":"3421","能源类型":"纯电动",远程启动:"●"};
+  const values={...body,远程启动:"●",感应雨刷方式:"●雨量感应式",座椅记忆:"●驾驶席|○副驾驶席",
+    胎压监测系统:"●胎压胎温显示",手机App远程控制:"●空调控制", "蓝牙/数字钥匙":"●NFC钥匙"};
+  const pc={source:"太平洋汽车",id:"12345",seriesId:"456",year:"2027",name:"560 Pro",series:"测试车系",
+    price:"20",sha256:"f".repeat(64),values};
+  const load=(records,rows=[car])=>{
+    h.state.conditionFeed={version:1,observedOn:"2026-10-20",records};
+    h.initializeRows(rows);
+    return h.state.rows.find(r=>r.车型名称.includes("560 Pro"));
+  };
+  const row=load([{...pc,day:"2026-10-19"}]);
+  const check=id=>h.capabilityVerdict(row,id);
+  assert.equal(check("remote_start").status,"多源一致");
+  assert.equal(check("remote_start").facts.find(f=>f.source==="太平洋汽车").proof.day,"2026-10-19");
+  assert.equal(check("rain_sensor_wiper").positive,true);
+  assert.equal(check("seat_memory").positive,true);
+  assert.equal(check("tire_pressure_display").positive,true);
+  assert.equal(check("bluetooth_key"),null);
+  const matches=(r,id)=>h.conditionMatches(r,h.state.config.conditions.find(c=>c.id===id));
+  h.state.featureFilters.rain_sensor_wiper=true;
+  assert.equal(matches(row,"rain_sensor_wiper"),true);
+  h.state.featureFilters.remote_start=true;
+  for (const mismatch of [{price:"20.01"},{name:"560 Pro+"},{series:"别的车系"},{year:"2026"},
+      {day:"2026-10-21"},{day:"2026-02-29"},{editionId:"../bad"},{values:{...values,"长(mm)":"4450"}},
+      {values:{远程启动:"●","高(mm)":"1510","宽(mm)":"1880"}}]) {
+    assert.equal(h.capabilityVerdict(load([{...pc,...mismatch}]),"remote_start").status,"单源提供");
+  }
+  for (const extra of [{...pc,id:"9911"},{...pc,name:"620 Pro"}]) {
+    assert.equal(h.capabilityVerdict(load([pc,extra]),"remote_start").status,"单源提供");
+  }
+  const denied=load([{...pc,values:{...values,远程启动:"×"}}]);
+  assert.equal(h.capabilityVerdict(denied,"remote_start").status,"冲突");
+  assert.equal(matches(denied,"remote_start"),false);
+  const mobile=load([{...pc,values:{...values,远程启动:"×",手机App远程控制:"○车辆启动"}}]);
+  assert.equal(h.capabilityVerdict(mobile,"remote_start").status,"多源一致");
+  assert.ok(h.capabilityVerdict(mobile,"remote_start").facts.find(f=>f.proof?.scope));
+  assert.equal(matches(mobile,"remote_start"),true);
+  const ambiguous={...car,"车款ID_汽车之家":"3331","车型名称":"测试车系 2027款 560Pro"};
+  const literal=load([pc],[car,ambiguous]);
+  assert.equal(h.capabilityVerdict(literal,"remote_start").status,"多源一致");
+  for(const other of h.state.rows.filter(r=>r!==literal)) {
+    assert.equal(h.capabilityVerdict(other,"remote_start").status,"单源提供");
+  }
+  h.state.metricFeed={schema:1,featureRecords:[{...pc,url:"https://price.pcauto.com.cn/sg456/config.html",
+    dimensions:body,values:{},features:{远程启动:"○"},observedOn:"2026-10-21"}]};
+  const changed=load([{...pc,values:{...values,远程启动:"×"}}],[{...car,远程启动:"-"}]);
+  assert.equal(h.capabilityVerdict(changed,"remote_start").status,"单源提供");
+  assert.equal(matches(changed,"remote_start"),true);
+  assert.equal(changed.远程启动,"支持");
+});
+
+test("legacy whole mirror group ticks are not evidence of position memory",()=>{
+  const {hooks:h}=catalogueApp();
+  const car={...rowWithoutStartup("仅易车",2026,"2026款 甲"),"车款ID_易车":"3421",
+    "易车车型链接":"https://car.yiche.com/brand/m3421/peizhi/"};
+  h.state.featureFilters.mirror_memory=true;
+  const cond=h.state.config.conditions.find(c=>c.id==="mirror_memory");
+  for (const value of ["●","●|加热|电动调节","○ 倒车自动下翻"]) {
+    h.initializeRows([{...car,外后视镜记忆:value}]);
+    assert.equal(h.capabilityVerdict(h.state.rows[0],"mirror_memory")?.positive||false,false,value);
+    assert.equal(h.conditionMatches(h.state.rows[0],cond),false,value);
+  }
+  h.initializeRows([{...car,外后视镜功能:"电动调节|○后视镜记忆"}]);
+  assert.equal(h.capabilityVerdict(h.state.rows[0],"mirror_memory").positive,true);
+  assert.equal(h.conditionMatches(h.state.rows[0],cond),true);
+});
+
+test("native feature snapshots preserve source membership across a labelled group and never count one platform twice",()=>{
+  const {hooks:h}=catalogueApp();
+  const car={...rowWithoutStartup("汽车之家+懂车帝",2026,"2026款 甲"),"车款ID_汽车之家":"3421",
+    "车款ID_懂车帝":"511","钥匙类型":"汽车之家:●遥控钥匙|●蓝牙钥匙|懂车帝:●NFC钥匙",
+    "远程启动":"懂车帝:●", "手机App远程控制":"懂车帝:●空调控制|○车辆启动"};
+  const key="汽车之家|3421|测试品牌|测试车系|2026", tag="aws-raw-20261020T000000Z";
+  const run=market=>{
+    h.state.marketFeed={[key]:market};
+    h.initializeRows([car]);
+    return id=>h.capabilityVerdict(h.state.rows[0],id);
+  };
+  const sample=[tag,"2026款 甲","20",{远程启动:"○",手机App远程控制:"●车辆启动"}];
+  const check=run({filterReadings:sample});
+  assert.equal(check("remote_start").status,"多源一致");
+  assert.deepEqual([...check("bluetooth_key").sources],["汽车之家"]);
+  const history={trimIdentity:[tag,"321","2026款 甲","20万","f".repeat(64)],远程启动:["2026-10-20",tag,"●"]};
+  assert.equal(run(history)("remote_start").status,"多源一致");
+  assert.equal(run({...history,远程启动:["2026-10-19","aws-raw-20261019T000000Z","●"]})("remote_start").status,"单源提供");
+  for (const [i,value] of [[0,"aws-raw-20991229T000000Z"],[1,"甲长轴"],[2,"21"],[3,{远程启动:"易车:●"}]]) {
+    const broken=sample.slice();
+    broken[i]=value;
+    assert.equal(run({filterReadings:broken})("remote_start").status,"单源提供");
+  }
+});
+
 test("independent core evidence survives named list members without inferring unrelated features",()=>{
   const {hooks:h}=catalogueApp();
   const car=(source,fields)=>({...rowWithoutStartup(source,2026,"同款"),能源类型:"纯电动",...fields});
@@ -10871,4 +10967,63 @@ test("data-driven dynamic table layout adapts font size, multi-column grids, P90
   const mobile720 = customCss.slice(customCss.lastIndexOf("@media (max-width: 720px)"));
   assert.match(mobile720, /#tableBody td\.col-dense-value[^{]*\{[^}]*font-size:\s*12px/s);
   assert.match(mobile720, /#tableBody td \.dense-cell-scroll\s*\{[^}]*max-height:\s*var\(--dense-scroll-max-mobile, 76px\)/s);
+});
+
+test("manufacturer capability labels keep explicit technologies separate from nearby actions",()=>{
+  const {hooks:h}=catalogueApp();
+  for(const [label,value,id] of [
+    ["自动开启前大灯","●","auto_headlight"],["大灯感光自动开闭","●","auto_headlight"],
+    ["前大灯感光自动开启功能","○","auto_headlight"],
+    ["自动大灯（大灯高度可调，可延时照明）","●","auto_headlight"],
+    ["手机APP控制功能","远程启动、车锁、车窗、空调","remote_start"],
+    ["数字钥匙","蓝牙/NFC/UWB","bluetooth_key"],["蓝牙数字钥匙*7","●","bluetooth_key"],
+    ["钥匙类型","●遥控实体 ●手机蓝牙 ●手机星闪 ●NFC卡片","bluetooth_key"],
+    ["钥匙","●NFC卡片钥匙 ●数字钥匙(蓝牙+星闪 17 ) ○实体蓝牙遥控钥匙","bluetooth_key"],
+    ["手机蓝牙无感车钥匙","●","bluetooth_key"],["手机无感蓝牙钥匙","●","bluetooth_key"],
+    ["APP智能蓝牙钥匙(主要包括钥匙分享、车门解锁、车门闭锁、车辆启动等)","●","bluetooth_key"],
+    ["带雨量传感器的风挡玻璃雨刮器","●","rain_sensor_wiper"],
+    ["感应雨刷功能","●雨量感应式雨刷","rain_sensor_wiper"],
+    ["热泵自动空调","●","bev_heat_pump"],["主驾座椅记忆带迎宾功能","●","seat_memory"],
+    ["前排座椅记忆","●(仅主驾)","seat_memory"],["线控后轮转向","●","rear_wheel_steering"],
+    ["外后视镜功能","电动调节 加热 后视镜记忆 倒车自动下翻","mirror_memory"],
+    ["外后视镜(带电动折叠/加热/记忆/盲区监测)","●","mirror_memory"],
+    ["哨兵模式/远程视频监控","○","sentry_mode"],["手机APP远程车控","●","remote_control"]
+  ]) assert.deepEqual(Array.from(h.officialCapability(label,value)),[id,true],label);
+  for (const [label,value] of [
+    ["远程启动空调","●"],["远程限制启动","●"],["遥控驾驶/启动","●"],
+    ["手机APP控制功能","车辆定位、远程启动空调"],["手机APP控制功能","不支持 远程启动"],
+    ["数字钥匙","NFC"],["钥匙","○实体蓝牙遥控钥匙"],["手机蓝牙泊车辅助","●"],
+    ["手表蓝牙钥匙","●"],["7键UWB智能遥控钥匙","●"],["智能数字钥匙","●"],
+    ["智能迎宾自动照明系统","●"],["大灯高度自动调节","●"],["大灯感光自动开闭","—"],
+    ["自适应远近光自动切换","●"],["自动开启前大灯","O※ 1"],["升级包 · 热泵自动空调","●"],
+    ["TPMS直接式胎压监测系统","●"],["智能数字胎压监测","●"],["雨量感应装置","●"],
+    ["感应雨刷功能","●"],["副驾座椅记忆带迎宾功能","×"],["电动调节驾驶员座椅(不带记忆功能)","●"],
+    ["外后视镜功能","不支持 后视镜记忆"],["前排座椅记忆系统","¥3,000"]
+  ]) assert.equal(h.officialCapability(label,value),undefined,label);
+});
+
+test("one manufacturer cell can corroborate two controls while keeping the raw scope and sole source",()=>{
+  const {hooks:h}=catalogueApp();
+  const shape={"长(mm)":"4560","宽(mm)":"1810","轴距(mm)":"2760","整备质量(kg)":"1610"};
+  const car={...rowWithoutStartup("仅汽车之家",2026,"2026款 500 悦享版"),品牌:"零跑汽车",车系:"零跑T88",
+    能源类型:"纯电动",...shape,远程启动:"●",自动大灯:"不支持"};
+  const trim={name:"T88 500悦享版",price:"20",year:"",values:{...shape,"CLTC纯电续航(km)":"500"}};
+  const doc={id:"lp:T88",series:car.车系,brand:car.品牌,title:car.车系,year:"",sha256:"d".repeat(64),
+    url:"https://cn.leapmotor.com/parameter-pk-web.html?platform=web&carTypeId=18",
+    trims:[trim],checked:Math.floor(Date.now()/1000)};
+  const controls="●车门控制 ●车窗控制 ○车辆启动 ●空调控制";
+  const lines=[["手机APP远程控制",controls],["手机远程控制及蓝牙数字钥匙","●"],["自动开启前大灯","●"],
+    ["主驾座椅记忆带迎宾功能","●"],["副驾座椅记忆带迎宾功能","×"]];
+  h.state.trimFeeds=[{version:1,documents:[doc],sheets:{[doc.id]:[doc.sha256,[[trim.name,trim.price,""]],lines]}}];
+  h.initializeRows([car]);
+  const row=h.state.rows[0],verdict=id=>h.capabilityVerdict(row,id);
+  assert.equal(verdict("remote_start").status,"多源一致");
+  assert.equal(verdict("auto_headlight").status,"冲突");
+  for(const id of ["remote_control","bluetooth_key","seat_memory"]) {
+    assert.deepEqual(Array.from(verdict(id).sources),["车企"],id);
+    assert.equal(verdict(id).negative,false,id);
+  }
+  for(const id of ["remote_control","remote_start"]) {
+    assert.ok(verdict(id).facts.some(f=>f.source==="车企" && f.label==="手机APP远程控制" && f.text===controls));
+  }
 });
