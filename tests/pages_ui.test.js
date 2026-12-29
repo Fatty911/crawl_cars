@@ -3710,6 +3710,9 @@ test("independent core evidence survives named list members without inferring un
     assert.equal(h.officialCapability(label,value),undefined);
   }
   assert.equal(h.officialCapability("发动机远程启动系统","○")[0],"remote_start");
+  assert.equal(h.officialCapability("远程车控(含发动机启动)(有效期3年)","●")[0],"remote_start");
+  assert.equal(h.officialCapability("远程车控(含发动机启动,服务有效期3年)","○")[0],"remote_start");
+  assert.equal(h.officialCapability("远程车控(有效期3年)","●"),undefined);
   assert.equal(h.officialCapability("TPMS胎压监测","胎压显示")[0],"tire_pressure_display");
   assert.equal(h.officialCapability("钥匙类型","NFC钥匙×1 蓝牙钥匙 机械钥匙x1")[0],"bluetooth_key");
 });

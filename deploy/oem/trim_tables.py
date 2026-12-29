@@ -833,7 +833,7 @@ def deepal_render(code, browser):
 
 def _download_with(requester, url):
     brochure = url.startswith(("https://www.bmw.com.cn/content/dam/", "https://www.saic-audi.cn/content/dam/"))
-    limit = 9000000 if brochure and url.endswith(".pdf") else 3000000
+    limit = 9000000 if (brochure and url.endswith(".pdf")) or brand_tables.benz_specs.trusted_url(url) else 3000000
     with requester.get(url, stream=True, allow_redirects=False, timeout=(4, 9)) as response:
         if response.status_code != 200:
             raise ValueError("http_" + str(response.status_code))

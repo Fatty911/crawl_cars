@@ -4599,6 +4599,11 @@ const CarsCore = (() => {
       if (/雨量感应/.test(name) && /雨(?:刷|刮)/.test(name)) return ["rain_sensor_wiper",!absent];
     }
     if (/(?:胎压|TPMS)/i.test(name) && /^(?:[●○]\s*)?(?:胎压显示|\(数字显示\)|数值显示)$/.test(val)) return ["tire_pressure_display",true];
+    // This establishes documented availability, not a current subscription.
+    // Keep the stated duration in the source line, never infer it from remote control alone.
+    if (mark && /^远程车控\(含发动机启动(?:,服务有效期\d+年\)|\)\(有效期\d+年\))$/.test(name)) {
+      return ["remote_start",true];
+    }
     if (/雨(?:刷|刮)/.test(name) && /^(?:[●○]\s*)?雨量感应式?$/.test(val)) return ["rain_sensor_wiper",true];
   }
 
@@ -13450,6 +13455,13 @@ const CarsCore = (() => {
       if (/^\d{3}tsi/.test(name) && /^\d{3}(?:两驱|四驱)/.test(expected)) { name=name.replace("tsi",""); }
       if (id==="fawSpec26") { name=name.replace(/型$/,"版"); }
     }
+    if (["benzCL","benzEL","benzGLB"].includes(id)) {
+      if (!trim.price || !["ice","hev"].includes(energy) || /柴油|插电|纯电/.test(row["能源类型"])) { return false; }
+      if (id==="benzEL" && !name.endsWith("轿车") && !expected.includes("运动")) {
+        expected=expected.replace(/轿车$/,"");
+      }
+      if (expected.includes("4matic")!==name.includes("4matic")) { return false; }
+    }
     if (id==="saicA5") {
       if (energy!=="ice" || !trim.year || !trim.price || !name.includes("焕新款") ||
           /四驱/.test(row["驱动方式"])!==/四驱/.test(trim.drive)) { return false; }
@@ -13594,6 +13606,11 @@ const CarsCore = (() => {
             !/^[a-f0-9]{64}$/.test(doc.sha256) || !Number.isInteger(doc.checked) ||
             doc.checked>Date.now()/1000+300 || doc.checked<Date.now()/1000-7*86400) { continue; }
         var source=roots.get(doc.id), menu=menus.get(doc.menu);
+        var editions={"cn:benzCL":"奔驰C级","cn:benzEL":"奔驰E级","cn:benzGLB":"奔驰GLB"};
+        if (Object.hasOwn(editions,doc.id) && roots.get("cn:benznew")?.brand==="奔驰" &&
+            /^https:\/\/asset\.prod\.cms\.mercedes-benz\.com\.cn\/dots-common\/API(?:\+|%20)Uploads\/DOTS_VMD_Brochure_PDF_Desktop_\d{14}_[a-f0-9]{10}\.pdf$/.test(doc.url)) {
+          source={brand:"奔驰",url:doc.url,series:editions[doc.id]};
+        }
         if (menu && doc.id.startsWith("cn:"+doc.menu+"-") && /^[a-f0-9]{12}$/.test(doc.id.slice(-12)) &&
             typeof doc.url==="string" && doc.url.startsWith(menu.origin+"/") && menu.models.includes(doc.series) &&
             /^\/[a-zA-Z0-9_/-]{1,120}(?:\.html?)?(?:\?(?:vehicle|model|series|cid)=[a-zA-Z0-9_-]{1,36})?$/
@@ -13705,7 +13722,7 @@ const CarsCore = (() => {
       var claim=officialCapability(name,raw);
       if (claim) {
         addCapability(row[AUDIT].capabilities,claim[0],"车企",name,raw,claim[1],!claim[1]);
-        if (["remote_start","auto_headlight","bev_heat_pump","sentry_mode","rear_wheel_steering",
+        if (!/有效期/.test(name) && ["remote_start","auto_headlight","bev_heat_pump","sentry_mode","rear_wheel_steering",
              "front_seat_flat","mirror_memory"].includes(claim[0]) && /^(●|○|标配|标准配置|选配|选装|×|未配备|不支持)$/.test(raw)) {
           add(FILTER_FEATURES[claim[0]],raw);
         }

@@ -12,9 +12,10 @@ from urllib.parse import urljoin, urlsplit
 from bs4 import BeautifulSoup
 
 if __package__:
-    from . import brand_specs, other_specs, vw_specs
+    from . import benz_specs, brand_specs, other_specs, vw_specs
     from .field_book import text
 else:
+    import benz_specs
     import brand_specs
     import other_specs
     import vw_specs
@@ -293,7 +294,11 @@ def parse(key, url, brand, series, raw, fields, price, compact, *, fetch=None, d
     if not series:
         return None
     metadata = {}
-    if key.startswith("fawSpec"):
+    if benz_specs.handles(key):
+        if not benz_specs.trusted_url(url) or brand != "奔驰":
+            return None
+        parsed, metadata = benz_specs.columns(key, raw, series, price, compact)
+    elif key.startswith("fawSpec"):
         parsed, metadata = vw_specs.faw_columns(key, url, series, raw, price, compact)
     elif other_specs.handles(key):
         parsed, metadata = other_specs.columns(key, raw, series, price, compact)
@@ -478,6 +483,28 @@ def scan(entries, previous, fetch, fields, price, compact, deadline, now, *, wor
     from threading import Lock
     pauses = set(previous.get("brandHolds", []))
     throttled, slow = set(), set()
+    menu_host = urlsplit(benz_specs.MENU).netloc
+    menu_status = {}
+    entries = list(entries)
+    for i, item in enumerate(entries):
+        if item["brand"] != "奔驰" or not any(s[0] == "benznew" for s in item["sources"]):
+            continue
+        if menu_host in pauses or time.monotonic() >= deadline:
+            menu_status["benzMenu"] = "access_on_hold" if menu_host in pauses else "budget"
+            break
+        try:
+            guides = benz_specs.menu(fetch(benz_specs.MENU))
+            sources = [list(ref) for ref in guides if benz_specs.handles(ref[0]) and benz_specs.trusted_url(ref[1])]
+            if len(sources) > 3 or len({s[0] for s in sources}) != len(sources):
+                raise ValueError("ambiguous brochure links")
+            entries[i] = dict(item, sources=item["sources"] + sources)
+            menu_status["benzMenu"] = "catalogue" if sources else "no_verified_columns"
+        except Exception as error:
+            status = str(error) if re.fullmatch(r"http_\d{3}", str(error)) else type(error).__name__
+            menu_status["benzMenu"] = status
+            if status in BLOCKED:
+                pauses.add(menu_host)
+        break
     gates = {urlsplit(url).netloc: Lock() for e in entries for _, url, _ in e["sources"]}
     def scan_brand(item):
         docs, logs = [], {}
@@ -531,6 +558,8 @@ def scan(entries, previous, fetch, fields, price, compact, deadline, now, *, wor
         for item, (found, state) in zip(entries, scans, strict=True):
             docs.extend(found)
             results.setdefault(item["brand"], {}).update(state)
+    if menu_status:
+        results["奔驰"].update(menu_status)
     # Use only a previously measured table for the exact same origin, without
     # renewing its observation date. Do not fall back on an access refusal.
     for doc in previous.get("documents", []):
