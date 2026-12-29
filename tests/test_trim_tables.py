@@ -1591,3 +1591,164 @@ def test_refresh_refusal_after_timeout_stops_retry_and_drops_cached_family_docs(
     tables.refresh({}, total_budget=10, max_workers=1)
     assert len(created_sessions) >= 14
     assert all(s.closed for s in created_sessions), "every per-family requests.Session must be closed on exit"
+
+
+def test_table_omits_ambiguous_multi_window_fast_charge_but_rejects_physical_conflicts():
+    doc = tables.table(
+        "小鹏L03",
+        "https://www.xiaopeng.com/l03/configuration.html",
+        b"raw",
+        "小鹏L03",
+        ["550Plus"],
+        ["12.38万"],
+        [
+            ("长×宽×高(mm)", ["4780×1896×1445"]),
+            ("轴距(mm)", ["2815"]),
+            ("10%至80%直流快充时间(min)", ["≥19.1"]),
+            ("30%至80%直流快充时间(min)", ["≥15.8"]),
+        ],
+    )
+    vals = doc["trims"][0]["values"]
+    assert vals["轴距(mm)"] == "2815"
+    assert "快充电量(%)" not in vals and "快充时间[min]" not in vals
+
+    with pytest.raises(ValueError):
+        tables.table(
+            "小鹏L03",
+            "https://www.xiaopeng.com/l03/configuration.html",
+            b"raw",
+            "小鹏L03",
+            ["550Plus"],
+            ["12.38万"],
+            [("轴距(mm)", ["2815"]), ("轴距(mm)", ["2820"])],
+        )
+
+
+def test_chery_5seat_msrp_byd_single_char_and_price_label_exeed_stem_and_galaxy_cards():
+    # 1. Chery 5-seat base official MSRP fallback
+    chery_cfg = json.dumps({
+        "config": [{
+            "290TGDI 舒适版": {
+                "基本参数": [
+                    {"官方指导价(元)-5座": "119,900"},
+                    {"长×宽×高(mm)": "4745×1860×1745"},
+                    {"轴距(mm)": "2710"},
+                ]
+            }
+        }]
+    }, ensure_ascii=False)
+    chery_html = f"<title>瑞虎8 PRO配置</title><script>var configJson = {chery_cfg};</script>".encode("utf8")
+    chery_doc = tables.chery_table("tiggo8prochampion", chery_html)
+    assert chery_doc["trims"][0]["price"] == "11.99"
+
+    # 2. BYD 车型价格 (大汉EV) and single-char Chinese series (2026款夏 -> 比亚迪夏)
+    byd_dahan = json.dumps({
+        "code": 0,
+        "data": {
+            "title": "大汉EV",
+            "configs": [{"value": [
+                {"name": "车型", "value": ["1008KM后驱激光雷达尊享型"]},
+                {"name": "车型价格", "value": ["235900 "]},
+                {"name": "轴距(mm)", "value": ["2950"]},
+                {"name": "长×宽×高(mm)", "value": ["5050×1960×1505"]},
+            ]}],
+        },
+    }, ensure_ascii=False).encode("utf8")
+    assert tables.byd_table("163", "大汉EV", byd_dahan)["trims"][0]["price"] == "23.59"
+
+    byd_xia = json.dumps({
+        "code": 0,
+        "data": {
+            "title": "2026款夏参数配置",
+            "configs": [{"value": [
+                {"name": "车型", "value": ["100KM进取型"]},
+                {"name": "官方指导价(元)", "value": ["206800"]},
+                {"name": "轴距(mm)", "value": ["3045"]},
+                {"name": "长×宽×高(mm)", "value": ["5145×1970×1805"]},
+            ]}],
+        },
+    }, ensure_ascii=False).encode("utf8")
+    xia_doc = tables.byd_table("151", "2026款夏", byd_xia)
+    assert xia_doc["series"] == "比亚迪夏" and xia_doc["trims"][0]["price"] == "20.68"
+
+    # 3. Exeed powertrain-suffix stem accepted when <title> confirms expected_name, bare brand still rejected
+    labels_js = ",".join(
+        f"{{value:'f{i}',label:'{lbl}'}}"
+        for i, lbl in enumerate([
+            "轴距(mm)", "长(mm)", "宽(mm)", "高(mm)", "风阻系数",
+            "电池能量(kWh)", "座位数(个)", "车门数(个)", "最大功率(kW)", "最大扭矩(N·m)",
+        ])
+    )
+    exeed_html = (
+        "<title>星途瑶光C-DM参数配置表</title><script>"
+        "var carList = [{name:'星途瑶光',type:'寰球版120长续航两驱',price:'13.79',f0:'2815',f1:'4781',f2:'1920',f3:'1671'}];"
+        f"var cols = [{labels_js}];</script>"
+    ).encode("utf8")
+    ex_doc = tables.exeed_table("yaoguang_c_dm", "/xt/yaoguang_c_dm", "星途瑶光C-DM", exeed_html)
+    assert ex_doc["series"] == "星途瑶光C-DM" and ex_doc["trims"][0]["price"] == "13.79"
+    with pytest.raises(ValueError):
+        tables.exeed_table(
+            "et",
+            "/xt/et",
+            "星途ET",
+            exeed_html.replace("星途瑶光C-DM".encode(), "星途ET".encode()).replace("星途瑶光".encode(), "星途".encode()),
+        )
+
+    # 4. Galaxy excludes zh-CN, combines multi-row fixedHeader names, reads verified HTML MSRP cards, and rejects promo cards
+    assert tables.galaxy_menu(b'<a href="https://www.galaxy-geely.com/zh-CN"></a><a href="https://www.galaxy-geely.com/E8"></a>') == ["E8"]
+    gal_cfg = json.dumps({
+        "fixedHeader": [
+            {"key": "model", "name": "续航", "data": ["310km", "310km"]},
+            {"name": "版型", "data": ["向往版", "乘风版"]},
+        ],
+        "configuration": [{"data": [
+            {"name": "轴距(mm)", "data": ["2650", "2650"]},
+            {"name": "长×宽×高(mm)", "data": ["4135×1805×1570", "4135×1805×1570"]},
+        ]}],
+    }, ensure_ascii=False)
+    gal_official = (
+        "<title>吉利星愿-吉利银河官网</title>"
+        "<div class='config-list'>"
+        "<div class='list-item swiper-slide'><div>310km向往版</div><div class='guidance'>上市指导价<span class='prize'>6.48万元</span></div></div>"
+        "<div class='list-item swiper-slide'><div>310km乘风版</div><div class='guidance'>上市指导价<span class='prize'>7.18万元</span></div></div>"
+        f"</div><script>window.configJson = {gal_cfg};</script>"
+    ).encode("utf8")
+    gal_doc = tables.galaxy_table("xingyuan", gal_official)
+    assert [(t["name"], t["price"]) for t in gal_doc["trims"]] == [("310km向往版", "6.48"), ("310km乘风版", "7.18")]
+
+    gal_promo = gal_official.replace("上市指导价".encode(), "上市限时指导价".encode())
+    with pytest.raises(ValueError):
+        tables.galaxy_table("xingyuan", gal_promo)
+
+
+def test_refresh_skips_hima_wenjie_passes_zeekr_ages_and_keeps_starvation_sort_with_brands():
+    import time
+    now = int(time.time())
+    seen_urls = []
+    seen_zeekr_ages = {}
+
+    def track_fetch(url):
+        seen_urls.append(url)
+        return b"{}"
+
+    def zeekr_two_arg(_dl, ages):
+        seen_zeekr_ages.update(ages)
+        return []
+
+    prev = {
+        "version": 1,
+        "checked": now - 100,
+        "documents": [
+            {"id": "mg:mg7", "checked": now - 60, "series": "MG7", "trims": []},
+            {"id": "zeekr:GMY_7X_03", "checked": now - 360000, "series": "极氪7X", "trims": []},
+        ],
+        "pending": {"arcfox:s3": "budget"},
+    }
+    brands = [{"adapter": "mg", "brand": "MG", "sources": []}]
+    res = tables.refresh(prev, fetch=track_fetch, zeekr_render=zeekr_two_arg, brands=brands, total_budget=30, max_workers=1)
+    assert not any("hima.auto/wenjie/" in u for u in seen_urls), "run_hima must skip permanently redirected wenjie"
+    assert "hima:wenjie:menu" not in res["pending"]
+    assert seen_zeekr_ages.get("zeekr:GMY_7X_03") == now - 360000
+    arcfox_idx = next(i for i, u in enumerate(seen_urls) if "arcfox.com.cn" in u)
+    mg_idx = next(i for i, u in enumerate(seen_urls) if "saicmg.com" in u)
+    assert arcfox_idx < mg_idx, "brands priority must not override starvation-free ordering for pending/uncached families"
