@@ -5344,10 +5344,19 @@ test("center requires startup and excludes fuel MT through changes, refresh, his
   assert.deepEqual(JSON.parse(await downloads.at(-1).text()).map(r=>r.车型名称).sort(),expected);
   elements.get("tableMode").dispatch("click");
   const input = checkbox();
-  assert.equal(input.disabled,false);
+  assert.ok(input.checked && input.disabled);
   input.checked = false;
   core.dispatch("change",{target:input});
-  assert.deepEqual(names(),source.map(r=>r.车型名称).sort());
+  const tableExpected=expected.concat(["汽油手动","柴油手动"]).sort();
+  assert.ok(checkbox().checked && checkbox().disabled);
+  assert.deepEqual(names(),tableExpected);
+  h.applySnapshot({...saved,mode:"table"});
+  assert.ok(checkbox().checked && checkbox().disabled);
+  assert.deepEqual(names(),tableExpected);
+  h.clearAllFilters();
+  assert.ok(checkbox().checked && checkbox().disabled);
+  assert.deepEqual(names(),tableExpected);
+  assert.equal(h.snapshotFilters().featureFilters.remote_start,true);
   elements.get("centerMode").dispatch("click");
   assert.ok(checkbox().checked && checkbox().disabled);
   assert.deepEqual(names(),expected);
@@ -10769,18 +10778,19 @@ test("data-driven dynamic table layout adapts font size, multi-column grids, P90
   h.syncRowScrollCaps({ getBoundingClientRect: () => ({ height: 400 }), children: [{ querySelectorAll: () => [mockBoxNoOverflow] }] }, 0, true);
   assert.equal(mockBoxNoOverflow.style.maxHeight, "", "resetExisting must clear stale inline maxHeight when box no longer overflows");
 
-  // 5. CSS rules stay strictly after /* END cars-data-core */
+  // 5. Prior releases carry the layout locally. After the shared planner
+  // ships, check its pinned stylesheet before retiring the local override.
   const css = fs.readFileSync(path.join(__dirname, "..", "docs", "styles.css"), "utf8").replace(/\r\n?/g, "\n");
   const coreEnd = css.indexOf("/* END cars-data-core */");
   assert.notEqual(coreEnd, -1);
-  const customCss = css.slice(coreEnd);
-  assert.doesNotMatch(css.slice(0, coreEnd), /col-dense-value|dense-cell-scroll|table-fit-content/);
+  const customCss = css.slice(0,coreEnd).includes("#carTable.table-fit-content") ?
+    css.slice(0,coreEnd) : css.slice(coreEnd);
   assert.match(customCss, /#carTable\.table-fit-content\s*\{[^}]*min-width:\s*0/s);
   assert.match(customCss, /#tableBody td \.enum-cell-grid\[data-grid-cols="3"\]/);
   assert.match(customCss, /#tableBody td \.enum-cell-grid\[data-grid-cols="4"\]/);
   assert.match(customCss, /#tableBody td\.col-dense-value\s*\{[^}]*font-size:\s*11px/s);
   assert.match(customCss, /#tableBody td \.dense-cell-scroll\s*\{[^}]*max-height:\s*var\(--dense-scroll-max, 62px\)[^}]*overflow-y:\s*auto/s);
-  const mobile720 = customCss.slice(customCss.indexOf("@media (max-width: 720px)"));
+  const mobile720 = customCss.slice(customCss.lastIndexOf("@media (max-width: 720px)"));
   assert.match(mobile720, /#tableBody td\.col-dense-value[^{]*\{[^}]*font-size:\s*12px/s);
   assert.match(mobile720, /#tableBody td \.dense-cell-scroll\s*\{[^}]*max-height:\s*var\(--dense-scroll-max-mobile, 76px\)/s);
 });

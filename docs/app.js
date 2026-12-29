@@ -1681,11 +1681,11 @@ const CarsCore = (() => {
   }
 
   function lockedInCenter(id) {
-    return state.mode !== "table" && id === "remote_start";
+    return id === "remote_start";
   }
 
   function applyFeatureCheckbox(input, id) {
-    if (lockedInCenter(id)) { input.checked = true; }
+    if (lockedInCenter(id)) { input.checked = true; input.disabled = true; }
     if (id==="exclude_non_plug") {
       saveChoices("energy_type",energyChoices.restrict(input.checked));
     }
