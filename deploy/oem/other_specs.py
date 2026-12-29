@@ -29,10 +29,39 @@ DFPV = {
     "dfpvHH": ("皓瀚", "皓瀚"),
 }
 DFPV_URL = "https://www.dfpv.com.cn/configTable.html?model_id=40"
+HAVAL_SITEMAP = "https://www.haval.com.cn/sitemap.xml"
+_HAVAL_URL = re.compile(r"https://www\.haval\.com\.cn/configure/([a-z0-9_-]{1,24})/")
+
+
+def haval_slug(key):
+    if key in HAVAL:
+        return HAVAL[key][0]
+    m = re.fullmatch(r"haval([a-z0-9_-]{1,24})", key)
+    return m[1] if m else ""
+
+
+def haval_sitemap(raw):
+    """Discover official Haval /configure/<slug>/ pages from the public sitemap."""
+    if not isinstance(raw, bytes) or len(raw) > 2_000_000:
+        return []
+    seen, result = set(), []
+    for slug in sorted(set(_HAVAL_URL.findall(raw.decode("utf8", errors="replace")))):
+        key = "haval" + slug
+        if key in seen or any(v[0] == slug for v in HAVAL.values()):
+            continue
+        seen.add(key)
+        result.append([key, "https://www.haval.com.cn/configure/" + slug + "/", ""])
+    return result
+
+
+def haval_series_name(caption):
+    name = re.sub(r"^(?:新一代|二代|全新|新)", "", caption)
+    name = re.sub(r"(?:20\d\d款|燃油版|插混版)$", "", name).strip()
+    return name if len(name) >= 2 else caption
 
 
 def dynamic(key):
-    return key in HAVAL or key in DFPV
+    return key == "havalMap" or bool(haval_slug(key)) or key in DFPV
 
 
 def handles(key):
@@ -40,7 +69,8 @@ def handles(key):
 
 
 def render(browser, key, url, hold):
-    if key in HAVAL and url == "https://www.haval.com.cn/configure/" + HAVAL[key][0] + "/":
+    slug = haval_slug(key)
+    if slug and url == "https://www.haval.com.cn/configure/" + slug + "/":
         hosts = {"www.haval.com.cn", "www.gwm.com.cn", "res.gwm.com.cn", "api.gwm.com.cn"}
         root, ready = ".all", ".all .cell-box-first"
     elif key in DFPV and url == DFPV_URL:
@@ -136,25 +166,51 @@ def _matrix(names, amounts, rows, price, compact, *, year="", unit=""):
     return records, metadata
 
 
-def _haval(key, page, series, price, compact):
-    _, expected, caption = HAVAL[key]
+def _haval_table(page, price, compact, *, expected_caption="", expected_series="", series=""):
+    left = compact(_text(page.select_one(".all .title-box .left-box")))
     title = compact(_text(page.title))
-    if (expected != series or compact(_text(page.select_one(".all .title-box .left-box"))) != caption + "车型配置"
-            or not title.startswith(caption)):
-        return [], {}
+    if expected_caption:
+        if expected_series != series or left != expected_caption + "车型配置" or not title.startswith(expected_caption):
+            return "", [], {}
+        inferred = expected_series
+    else:
+        if not left.endswith("车型配置"):
+            return "", [], {}
+        caption = left.removesuffix("车型配置")
+        if len(caption) < 2 or not title.startswith(caption):
+            return "", [], {}
+        inferred = series or haval_series_name(caption)
     matrix = []
     for row in page.select(".all .table-box .cell"):
         cells = row.select(":scope > .cell-box")
         if len(cells) == 1:
             continue
         if len(cells) < 2 or "cell-box-first" not in cells[0].get("class", []):
-            return [], {}
+            return "", [], {}
         matrix.append((_text(cells[0]), [_text(c) for c in cells[1:]]))
     if (len(matrix) < 3 or compact(matrix[0][0]) != "配置名称" or compact(matrix[1][0]) != "建议零售价(万元)"):
-        return [], {}
+        return "", [], {}
     year = re.search(r"(20\d\d)款", title)
-    return _matrix(matrix[0][1], matrix[1][1], matrix[2:], price, compact, unit="万",
-                   year=year[1] if year else "")
+    records, metadata = _matrix(matrix[0][1], matrix[1][1], matrix[2:], price, compact, unit="万",
+                                year=year[1] if year else "")
+    return inferred, records, metadata
+
+
+def _haval(key, page, series, price, compact):
+    _, expected, caption = HAVAL[key]
+    _, records, metadata = _haval_table(page, price, compact, expected_caption=caption, expected_series=expected, series=series)
+    return records, metadata
+
+
+def discover_haval(key, raw, price, compact):
+    """Parse a sitemap-discovered Haval /configure/<slug>/ page and infer its series."""
+    if not haval_slug(key) or len(raw) > 3000000:
+        return "", [], {}
+    page = BeautifulSoup(raw.decode("utf8"), "html.parser")
+    if key in HAVAL:
+        _, expected, caption = HAVAL[key]
+        return _haval_table(page, price, compact, expected_caption=caption, expected_series=expected, series=expected)
+    return _haval_table(page, price, compact)
 
 
 def _dfpv(key, page, series, price, compact):
@@ -301,8 +357,12 @@ def _audi(raw, series, price, compact):
 def columns(key, raw, series, price, compact):
     if key == "saicA5":
         return _audi(raw, series, price, compact)
-    if not dynamic(key) or len(raw) > 3000000:
+    if not dynamic(key) or key == "havalMap" or len(raw) > 3000000:
         return [], {}
     page = BeautifulSoup(raw.decode("utf8"), "html.parser")
-    parser = _haval if key in HAVAL else _dfpv
-    return parser(key, page, series, price, compact)
+    if key in HAVAL:
+        return _haval(key, page, series, price, compact)
+    if haval_slug(key):
+        _, records, metadata = _haval_table(page, price, compact, series=series)
+        return records, metadata
+    return _dfpv(key, page, series, price, compact)

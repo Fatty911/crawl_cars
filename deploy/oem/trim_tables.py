@@ -2862,46 +2862,6 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
         if fam_hima_ex:
             hima_exhausted = True
 
-    # Only use freshly verified menu/table pairs. Optional requests run last so
-    # they cannot starve other hosts or evict cached trim tables on refusal.
-    mg_docs = [doc for doc in documents if doc["id"].startswith("mg:")]
-
-    def supplement_mg():
-        _, pend, pzd, _, collect, defer_item, _ = make_context()
-        deadline = step_deadline(12)
-        codes = {doc["id"].split(":")[1]: compact(doc["series"]).upper() for doc in mg_docs}
-        facts = {series: {} for series in codes.values()}
-
-        def read(key, fn):
-            if not defer_item("mgfacts", key, deadline):
-                return collect(key, fn)
-
-        def probe(links):
-            for series, url in links:
-                if "mgfacts" in pzd:
-                    break
-                key = "mgfacts:" + url.removeprefix(MG)
-                for fact in read(key, lambda: mg_series_facts(series, url, fetch(url))) or []:
-                    # Do not pick an arbitrary reading from conflicting official pages.
-                    field = fact["field"]
-                    prior = facts[series].setdefault(field, fact)
-                    if prior and (prior["value"], prior["qualifier"]) != (fact["value"], fact["qualifier"]):
-                        facts[series][field] = None
-
-        faq = read("mgfacts:index", lambda: mg_faq_links(fetch(MG + "faq/index.html"), facts))
-        probe((faq or [])[:4])
-        if "mgfacts" not in pzd and any(len(fields) < 2 for fields in facts.values()):
-            vehicles = read("mgfacts:vehicles", lambda: mg_vehicle_links(fetch(MG), codes))
-            probe([(s, u) for s, u in vehicles or [] if len(facts[s]) < 2][:2])
-        pending.update(pend)
-        for doc in mg_docs:
-            readings = [item for item in facts[compact(doc["series"]).upper()].values() if item]
-            if readings:
-                doc["seriesFacts"] = readings
-
-    if mg_docs and "mg" not in paused and time.monotonic() < overall_deadline:
-        run_isolated(supplement_mg)
-
     # When discovery times out there is no per-model request to record a
     # failure. Keep only the affected catalogue's prior entries. A successful
     # menu omission, incompatible schema or access refusal is not an outage.
@@ -2942,10 +2902,53 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
             if family in ("im", "avatr"):
                 doc = {k: v for k, v in doc.items() if k not in ("manualEvidence", "assistGeneration")}
             if family == "mg" and "seriesFacts" in doc:
-                # A cached trim sheet cannot vouch for an unrefreshed FAQ.
+                # A cached trim sheet cannot vouch for an unrefreshed FAQ;
+                # strip stale claims here and re-verify live FAQ pages below.
                 doc = {k: v for k, v in doc.items() if k != "seriesFacts"}
             documents.append(doc)
             current.add(key)
+
+    # Refresh optional MG FAQ/vehicle series claims last (including carried-over
+    # MG trim sheets when carconfigmenu.json had a transient timeout) so they
+    # cannot starve other hosts, never evict trim tables, and never reuse stale
+    # unrefreshed FAQ bytes on refusal.
+    mg_docs = [doc for doc in documents if doc["id"].startswith("mg:")]
+
+    def supplement_mg():
+        _, pend, pzd, _, collect, defer_item, _ = make_context()
+        deadline = step_deadline(12)
+        codes = {doc["id"].split(":")[1]: compact(doc["series"]).upper() for doc in mg_docs}
+        facts = {series: {} for series in codes.values()}
+
+        def read(key, fn):
+            if not defer_item("mgfacts", key, deadline):
+                return collect(key, fn)
+
+        def probe(links):
+            for series, url in links:
+                if "mgfacts" in pzd:
+                    break
+                key = "mgfacts:" + url.removeprefix(MG)
+                for fact in read(key, lambda: mg_series_facts(series, url, fetch(url))) or []:
+                    # Do not pick an arbitrary reading from conflicting official pages.
+                    field = fact["field"]
+                    prior = facts[series].setdefault(field, fact)
+                    if prior and (prior["value"], prior["qualifier"]) != (fact["value"], fact["qualifier"]):
+                        facts[series][field] = None
+
+        faq = read("mgfacts:index", lambda: mg_faq_links(fetch(MG + "faq/index.html"), facts))
+        probe((faq or [])[:4])
+        if "mgfacts" not in pzd and any(len(fields) < 2 for fields in facts.values()):
+            vehicles = read("mgfacts:vehicles", lambda: mg_vehicle_links(fetch(MG), codes))
+            probe([(s, u) for s, u in vehicles or [] if len(facts[s]) < 2][:2])
+        pending.update(pend)
+        for doc in mg_docs:
+            readings = [item for item in facts[compact(doc["series"]).upper()].values() if item]
+            if readings:
+                doc["seriesFacts"] = readings
+
+    if mg_docs and "mg" not in paused and time.monotonic() < overall_deadline:
+        run_isolated(supplement_mg)
     if rendered_checks:
         for brand, state in rendered_checks["brandChecks"].items():
             brand_result["brandChecks"][brand].update(state)

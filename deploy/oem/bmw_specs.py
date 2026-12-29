@@ -36,15 +36,48 @@ MODELS = {
     "G82": ("宝马M4", "BMWM4双门轿跑车", "zh_CN/all-models/m-series/m4-coupe/2024"),
     "G83": ("宝马M4", "BMWM4敞篷轿跑车", "zh_CN/all-models/m-series/m4-convertible/2024"),
 }
+SITEMAP = "https://www.bmw.com.cn/sitemap.xml"
+_SPECSHEET_URL = re.compile(
+    r"https://www\.bmw\.com\.cn/(?:zh|zh_CN)/all-models/[A-Za-z0-9_-]{2,32}/[A-Za-z0-9_-]{1,40}/20\d\d/specsheet\.html")
 _GRADES = {"Y": "●", "N": "×", "OPT": "○"}
 _PERIOD = re.compile(
     r"(?:确认)?生产月为(20\d\d)年(1[0-2]|[1-9])月后\(含\2月\)的(?:(20\d\d)款)?"
-    r"(?:纯电动)?BMW([A-Za-z0-9]+系?)(长轴距版|标准轴距版|[双四]门轿跑车?(?!型)|敞篷轿跑车?(?!型))?(.*?)(?:车型)?$")
+    r"(?:全新|新)?(?:纯电动)?BMW([A-Za-z0-9]+系?)(长轴距版|标准轴距版|[双四]门轿跑车?(?!型)|敞篷轿跑车?(?!型)|旅行版)?(.*?)(?:车型)?$")
 
 
 def routes():
     return [["bmwWeb" + code, "https://www.bmw.com.cn/" + path + "/specsheet.html", series]
             for code, (series, _, path) in MODELS.items()]
+
+
+def sitemap_urls(raw):
+    """Discover official BMW China specsheet URLs from the public sitemap."""
+    if not isinstance(raw, bytes) or len(raw) > 5_000_000:
+        return []
+    text_body = raw.decode("utf8", errors="replace")
+    return sorted(set(_SPECSHEET_URL.findall(text_body)))
+
+
+def infer_series(code, raw_title, compact):
+    """Derive a canonical Chinese BMW series name from the page's own title."""
+    if code in MODELS:
+        return MODELS[code][0]
+    title = compact(raw_title)
+    m = re.fullmatch(r"(?:全新|新)?(?:纯电动)?BMW(.+)", title)
+    if not m:
+        return ""
+    body = m[1]
+    if hit := re.match(r"^([2-8]系)(标准轴距版)?", body):
+        return "宝马5系(进口)" if hit[1] == "5系" and hit[2] else "宝马" + hit[1]
+    if hit := re.match(r"^(iX[1-3]?|i[3457])(?:M\d+L?)?", body):
+        return "宝马i5(进口)" if hit[1] == "i5" and code == "G60BEV" else "宝马" + hit[1]
+    if hit := re.match(r"^(X[1-7])M(?![0-9])", body):
+        return "宝马" + hit[1] + " M"
+    if hit := re.match(r"^(X[1-7])(?:M\d+[A-Za-z]*)?", body):
+        return "宝马" + hit[1]
+    if hit := re.match(r"^(XM|Z4|M[2-8])", body):
+        return "宝马" + hit[1]
+    return ""
 
 
 def _object(pairs):
@@ -77,7 +110,7 @@ def _component(page):
     return json.loads(match[1].replace(r"\x22", '"'), object_pairs_hook=_object)
 
 
-def _periods(page, model, compact):
+def _periods(page, model, compact, *, code="", single_series=False):
     # Individual equipment footnotes may give a much earlier production
     # month. Use only the scope statement for the configuration table.
     prefix = "以上配置信息和数据适用于"
@@ -85,16 +118,24 @@ def _periods(page, model, compact):
     if len(lines) != 1:
         return {}
     result = {}
-    title = model.removeprefix("全新").removeprefix("纯电动").removeprefix("BMW")
-    family = re.sub(r"(长轴距版|标准轴距版|[双四]门轿跑车|敞篷轿跑车)$", "", title)
+    title = re.sub(r"^(?:全新|新)?(?:纯电动)?BMW", "", model)
+    family = re.sub(r"(长轴距版|标准轴距版|[双四]门轿跑车|敞篷轿跑车|旅行版)$", "", title)
     for part in lines[0].split("及"):
         match = _PERIOD.fullmatch(part)
-        if not match or family != match[4]:
+        if not match:
+            return {}
+        same_family = (family == match[4])
+        if not same_family and single_series and code.endswith(("_M", "_CS")):
+            same_family = (
+                match[4].startswith(family)
+                or (family.endswith("系") and re.fullmatch(r"M" + re.escape(family[0]) + r"\d{2}[A-Za-z]*", match[4]) is not None)
+            )
+        if not same_family:
             return {}
         body = match[5] or ""
         if body and body.endswith("轿跑"):
             body += "车"
-        if body and match[4] + body != title and (title != family or not match[6]):
+        if body and match[4] + body != title and (title != family or not match[6]) and not (single_series and code.endswith(("_M", "_CS"))):
             continue
         if match[6] in result or (match[6] and not match[6].endswith("版")):
             return {}
@@ -133,18 +174,12 @@ def _entries(groups, table):
     return pairs
 
 
-def columns(key, url, series, raw, price, compact):
-    if [key, url, series] not in routes():
-        return [], {}
-    code = key.removeprefix("bmwWeb")
-    model = MODELS[code][1]
-    page = BeautifulSoup(raw.decode("utf8"), "html.parser")
-    data = _component(page)
+def _extract_code(page, data, code, model, price, compact, *, single_series=False):
     if compact(data["series"].get(code, "")) != model:
         return [], {}
-    periods = _periods(page, model, compact)
-    groups = data["spec_sheet_title"][code]
-    versions = data["spec_sheet"][code]
+    periods = _periods(page, model, compact, code=code, single_series=single_series)
+    groups = data.get("spec_sheet_title", {}).get(code) or []
+    versions = data.get("spec_sheet", {}).get(code) or []
     if (not periods or not 1 <= len(versions) <= 48 or len({g["id"] for g in groups}) != len(groups)
             or not any(g["id"] == "tec" for g in groups)):
         return [], {}
@@ -171,3 +206,36 @@ def columns(key, url, series, raw, price, compact):
         output.append((name, price(tag[1:]), pairs))
         metadata[name] = dict(year=year, validFrom=valid_from, modelCode=code, variantCode=uid)
     return output, metadata
+
+
+def columns(key, url, series, raw, price, compact):
+    if [key, url, series] not in routes():
+        return [], {}
+    code = key.removeprefix("bmwWeb")
+    model = MODELS[code][1]
+    page = BeautifulSoup(raw.decode("utf8"), "html.parser")
+    data = _component(page)
+    return _extract_code(page, data, code, model, price, compact, single_series=(len(data.get("series", {})) == 1))
+
+
+def discover_page(url, raw, price, compact, *, skip_codes=()):
+    """Auto-parse all dated BMW model codes embedded in a sitemap specsheet page."""
+    if not _SPECSHEET_URL.fullmatch(url):
+        return []
+    page = BeautifulSoup(raw.decode("utf8"), "html.parser")
+    data = _component(page)
+    series_map = data.get("series") if isinstance(data, dict) else None
+    if not isinstance(series_map, dict) or not 1 <= len(series_map) <= 8:
+        return []
+    single_series = len(series_map) == 1
+    found = []
+    for code, raw_title in series_map.items():
+        if code in skip_codes or not re.fullmatch(r"[A-Za-z0-9_]{2,20}", str(code)):
+            continue
+        series = infer_series(code, raw_title, compact)
+        if not series:
+            continue
+        output, metadata = _extract_code(page, data, code, compact(raw_title), price, compact, single_series=single_series)
+        if output:
+            found.append(("bmwWeb" + code, series, output, metadata))
+    return found

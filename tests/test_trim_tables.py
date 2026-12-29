@@ -467,6 +467,41 @@ def test_mg_optional_refusal_stops_probes_without_evicting_tables_or_refreshing_
         assert tables.MG + "faq/index.html" not in calls
 
 
+def test_mg_menu_timeout_still_refreshes_live_series_facts_for_carried_over_mg_docs():
+    import time
+    drag_page = _mg_answer("MG07", "mg-mg07-coupe-design-02", "MG07风阻系数约0.23Cd。")
+    faq_index = (
+        '<div class="doc-index-group">'
+        '<a href="/faq/mg-mg07-coupe-design-02.html">名爵MG07的风阻系数是多少?</a>'
+        '</div>'
+    ).encode()
+
+    def read(url):
+        if not url.startswith(tables.MG):
+            return b"{}"
+        if url.endswith("carconfigmenu.json"):
+            raise TimeoutError("transient menu timeout")
+        if url == tables.MG + "faq/index.html":
+            return faq_index
+        if url == tables.MG + "faq/mg-mg07-coupe-design-02.html":
+            return drag_page
+        return b"<html></html>"
+
+    cached_mg07 = dict(
+        id="mg:mg07", checked=int(time.time()) - 60, series="MG 07",
+        url=tables.MG + "configure.html?vehicle=mg07",
+        trims=[{"name": "纯电 845 旗舰版", "price": "14.99", "values": {}}],
+        seriesFacts=[{"field": "风阻系数(Cd)", "value": "0.99", "qualifier": "旧"}],
+    )
+    data = tables.refresh(previous={"documents": [cached_mg07]}, fetch=read)
+    mg_doc = next(d for d in data["documents"] if d["id"] == "mg:mg07")
+    assert mg_doc["seriesFacts"] == [dict(
+        field="风阻系数(Cd)", value="0.23", qualifier="约",
+        url=tables.MG + "faq/mg-mg07-coupe-design-02.html",
+        date="2026-08-10", sha256=hashlib.sha256(drag_page).hexdigest(),
+    )]
+
+
 def test_mg_optional_probes_are_bounded_and_only_use_remaining_budget(monkeypatch):
     clock = [0]
     monkeypatch.setattr(tables.time, "monotonic", lambda: clock[0])

@@ -291,39 +291,8 @@ def render(browser, key, url, hold):
             raise ValueError("http_" + str(refused[0]))
 
 
-def parse(key, url, brand, series, raw, fields, price, compact, *, fetch=None, deadline=0):
-    if not series:
-        return None
-    metadata = {}
-    if benz_specs.handles(key):
-        if not benz_specs.trusted_url(url) or brand != "奔驰":
-            return None
-        parsed, metadata = benz_specs.columns(key, raw, series, price, compact)
-    elif key.startswith("bmwWeb"):
-        if brand != "宝马":
-            return None
-        parsed, metadata = bmw_specs.columns(key, url, series, raw, price, compact)
-    elif key.startswith("fawSpec"):
-        parsed, metadata = vw_specs.faw_columns(key, url, series, raw, price, compact)
-    elif other_specs.handles(key):
-        parsed, metadata = other_specs.columns(key, raw, series, price, compact)
-    elif key in {"bmw6", "bmwi", "bmwg", "benznew"}:
-        data = brand_specs.brochure(key, raw, series, price, compact)
-        parsed = [(n, amount, lines) for n, amount, lines, _, _ in data]
-        metadata = {n: dict(year=y, validFrom=start) for n, _, _, y, start in data}
-    elif key.startswith("ford") and fetch:
-        data = brand_specs.ford_columns(raw, url, series, fetch, price, deadline)
-        parsed = [(n, amount, lines) for n, amount, lines, _, _, _ in data]
-        metadata = {n: dict(year=y, sourceUrl=link, sourceHash=h) for n, _, _, y, link, h in data}
-        raw += b"".join(bytes.fromhex(v[-1]) for v in data)
-    elif key.startswith("aion"):
-        parsed = aion_columns(key, series, raw, price, compact)
-        metadata = {n: dict(year=m[1]) for n, _, _ in parsed if (m := re.match(r"^(20\d\d)款", n))}
-    elif key.startswith("vw") and url == SVW:
-        parsed, metadata = vw_cards(series, raw, price, compact)
-    else:
-        parsed = columns(key, raw, series, price, compact)
-    if len({n for n, _, _ in parsed}) != len(parsed):
+def _finalize_doc(key, url, brand, series, raw, parsed, metadata, fields, compact):
+    if not series or len({n for n, _, _ in parsed}) != len(parsed):
         return None
     trims = []
     for name, msrp, pairs in parsed:
@@ -392,6 +361,41 @@ def parse(key, url, brand, series, raw, fields, price, compact, *, fetch=None, d
         return None
     return dict(id="cn:" + key, url=url, series=series, brand=brand, title=series,
                 sha256=sha256(raw).hexdigest(), year="", trims=trims)
+
+
+def parse(key, url, brand, series, raw, fields, price, compact, *, fetch=None, deadline=0):
+    if not series:
+        return None
+    metadata = {}
+    if benz_specs.handles(key):
+        if not benz_specs.trusted_url(url) or brand != "奔驰":
+            return None
+        parsed, metadata = benz_specs.columns(key, raw, series, price, compact)
+    elif key.startswith("bmwWeb"):
+        if brand != "宝马":
+            return None
+        parsed, metadata = bmw_specs.columns(key, url, series, raw, price, compact)
+    elif key.startswith("fawSpec"):
+        parsed, metadata = vw_specs.faw_columns(key, url, series, raw, price, compact, allow_dynamic=True)
+    elif other_specs.handles(key):
+        parsed, metadata = other_specs.columns(key, raw, series, price, compact)
+    elif key in {"bmw6", "bmwi", "bmwg", "benznew"}:
+        data = brand_specs.brochure(key, raw, series, price, compact)
+        parsed = [(n, amount, lines) for n, amount, lines, _, _ in data]
+        metadata = {n: dict(year=y, validFrom=start) for n, _, _, y, start in data}
+    elif key.startswith("ford") and fetch:
+        data = brand_specs.ford_columns(raw, url, series, fetch, price, deadline)
+        parsed = [(n, amount, lines) for n, amount, lines, _, _, _ in data]
+        metadata = {n: dict(year=y, sourceUrl=link, sourceHash=h) for n, _, _, y, link, h in data}
+        raw += b"".join(bytes.fromhex(v[-1]) for v in data)
+    elif key.startswith("aion"):
+        parsed = aion_columns(key, series, raw, price, compact)
+        metadata = {n: dict(year=m[1]) for n, _, _ in parsed if (m := re.match(r"^(20\d\d)款", n))}
+    elif key.startswith("vw") and url == SVW:
+        parsed, metadata = vw_cards(series, raw, price, compact)
+    else:
+        parsed = columns(key, raw, series, price, compact)
+    return _finalize_doc(key, url, brand, series, raw, parsed, metadata, fields, compact)
 
 
 def priority_counts(site):
@@ -520,10 +524,78 @@ def scan(entries, previous, fetch, fields, price, compact, deadline, now, *, wor
             if status in BLOCKED:
                 pauses.add(menu_host)
         break
+    brand_menu_status = defaultdict(dict)
+    dynamic_brands = set()
+    for i, item in enumerate(entries):
+        brand = item["brand"]
+        src_list = list(item["sources"])
+        if brand == "大众" and any(s[0] == "fawMenu" and s[1] == vw_specs.FAW_MENU for s in src_list):
+            dynamic_brands.add(("大众", "fawSpec"))
+            src_list = [s for s in src_list if s[0] != "fawMenu"]
+            faw_host = urlsplit(vw_specs.FAW_MENU).netloc
+            if faw_host in pauses or time.monotonic() >= deadline:
+                brand_menu_status[brand]["fawMenu"] = "access_on_hold" if faw_host in pauses else "budget"
+            else:
+                try:
+                    existing_keys = {s[0] for s in src_list}
+                    extra = [s for s in vw_specs.faw_sources(fetch(vw_specs.FAW_MENU), allow_dynamic=True)
+                             if s[0] not in existing_keys]
+                    src_list.extend(extra)
+                    brand_menu_status[brand]["fawMenu"] = "catalogue" if extra else "current"
+                except Exception as error:
+                    status = str(error) if re.fullmatch(r"http_\d{3}", str(error)) else type(error).__name__
+                    brand_menu_status[brand]["fawMenu"] = status
+                    if status in BLOCKED:
+                        pauses.add(faw_host)
+            entries[i] = dict(item, sources=src_list)
+        elif brand == "宝马" and any(s[0] == "bmwMap" and s[1] == bmw_specs.SITEMAP for s in src_list):
+            dynamic_brands.add(("宝马", "bmwWeb"))
+            src_list = [s for s in src_list if s[0] != "bmwMap"]
+            bmw_host = urlsplit(bmw_specs.SITEMAP).netloc
+            if bmw_host in pauses or time.monotonic() >= deadline:
+                brand_menu_status[brand]["bmwMap"] = "access_on_hold" if bmw_host in pauses else "budget"
+            else:
+                try:
+                    known_paths = {s[1].split("all-models/", 1)[1] for s in src_list
+                                   if s[0].startswith("bmwWeb") and "all-models/" in s[1]}
+                    extra = [
+                        ["bmwAuto" + sha256(u.encode()).hexdigest()[:10], u, ""]
+                        for u in bmw_specs.sitemap_urls(fetch(bmw_specs.SITEMAP))
+                        if u.split("all-models/", 1)[1] not in known_paths
+                    ][:32]
+                    src_list.extend(extra)
+                    brand_menu_status[brand]["bmwMap"] = "catalogue" if extra else "current"
+                except Exception as error:
+                    status = str(error) if re.fullmatch(r"http_\d{3}", str(error)) else type(error).__name__
+                    brand_menu_status[brand]["bmwMap"] = status
+                    if status in BLOCKED:
+                        pauses.add(bmw_host)
+            entries[i] = dict(item, sources=src_list)
+        elif brand == "哈弗" and any(s[0] == "havalMap" and s[1] == other_specs.HAVAL_SITEMAP for s in src_list):
+            dynamic_brands.add(("哈弗", "haval"))
+            src_list = [s for s in src_list if s[0] != "havalMap"]
+            haval_host = urlsplit(other_specs.HAVAL_SITEMAP).netloc
+            if haval_host in pauses or time.monotonic() >= deadline:
+                brand_menu_status[brand]["havalMap"] = "access_on_hold" if haval_host in pauses else "budget"
+            else:
+                try:
+                    existing_urls = {s[1] for e in entries if e["brand"] == "哈弗" for s in e["sources"]}
+                    extra = [s for s in other_specs.haval_sitemap(fetch(other_specs.HAVAL_SITEMAP))
+                             if s[1] not in existing_urls]
+                    if renderer:
+                        src_list.extend(extra)
+                    brand_menu_status[brand]["havalMap"] = "catalogue" if extra else "current"
+                except Exception as error:
+                    status = str(error) if re.fullmatch(r"http_\d{3}", str(error)) else type(error).__name__
+                    brand_menu_status[brand]["havalMap"] = status
+                    if status in BLOCKED:
+                        pauses.add(haval_host)
+            entries[i] = dict(item, sources=src_list)
     gates = {urlsplit(url).netloc: Lock() for e in entries for _, url, _ in e["sources"]}
     def scan_brand(item):
         docs, logs = [], {}
         bmw_pages = {}
+        bmw_seen_codes = {s[0].removeprefix("bmwWeb") for s in item["sources"] if s[0].startswith("bmwWeb")}
         for key, url, series in item["sources"]:
             host = urlsplit(url).netloc
             with gates[host]:
@@ -537,7 +609,7 @@ def scan(entries, previous, fetch, fields, price, compact, deadline, now, *, wor
                     logs[key] = "budget"
                     continue
                 try:
-                    if key.startswith("bmwWeb"):
+                    if key.startswith(("bmwWeb", "bmwAuto")):
                         if url not in bmw_pages:
                             bmw_pages[url] = fetch(url)
                         data = bmw_pages[url]
@@ -548,6 +620,27 @@ def scan(entries, previous, fetch, fields, price, compact, deadline, now, *, wor
                         continue
                     if not data:
                         logs[key] = "empty"
+                        continue
+                    if key.startswith("bmwAuto"):
+                        discovered = bmw_specs.discover_page(url, data, price, compact, skip_codes=bmw_seen_codes)
+                        added = 0
+                        for subkey, subseries, parsed, meta in discovered:
+                            doc = _finalize_doc(subkey, url, item["brand"], subseries, data, parsed, meta, fields, compact)
+                            if doc:
+                                docs.append(dict(doc, checked=now))
+                                bmw_seen_codes.add(subkey.removeprefix("bmwWeb"))
+                                logs[subkey] = "table"
+                                added += 1
+                        logs[key] = "table" if added else "no_verified_columns"
+                        continue
+                    if not series and other_specs.haval_slug(key):
+                        inferred, parsed, meta = other_specs.discover_haval(key, data, price, compact)
+                        doc = _finalize_doc(key, url, item["brand"], inferred, data, parsed, meta, fields, compact) if inferred else None
+                        if doc:
+                            docs.append(dict(doc, checked=now))
+                            logs[key] = "table"
+                        else:
+                            logs[key] = "no_verified_columns"
                         continue
                     if not series:
                         expanded, logs[key] = discover(key, url, data, item, fetch, fields, price, compact, deadline, now)
@@ -584,18 +677,31 @@ def scan(entries, previous, fetch, fields, price, compact, deadline, now, *, wor
             results.setdefault(item["brand"], {}).update(state)
     if menu_status:
         results["奔驰"].update(menu_status)
+    for brand, state in brand_menu_status.items():
+        results.setdefault(brand, {}).update(state)
     # Use only a previously measured table for the exact same origin, without
     # renewing its observation date. Do not fall back on an access refusal.
+    outages = {"budget", "TimeoutError", "ReadTimeout", "ConnectTimeout", "ConnectionError",
+               "http_429", "http_502", "http_503", "http_504"}
+    menu_for_prefix = {"bmwWeb": "bmwMap", "fawSpec": "fawMenu", "haval": "havalMap"}
+    emitted_ids = {doc["id"] for doc in docs}
     for doc in previous.get("documents", []):
         group = doc.get("brand")
         key = doc.get("id", "").removeprefix("cn:")
+        if doc.get("id") in emitted_ids:
+            continue
         current = results.get(group, {}).get(key)
+        if current is None and group == "宝马" and key.startswith("bmwWeb") and isinstance(doc.get("url"), str):
+            current = results.get(group, {}).get("bmwAuto" + sha256(doc["url"].encode()).hexdigest()[:10])
         if key in pinned and doc.get("sha256") != pinned[key]:
             continue
-        if (current not in {"budget", "TimeoutError", "ReadTimeout", "ConnectTimeout", "ConnectionError",
-                            "http_429", "http_502", "http_503", "http_504"}
-                or type(doc.get("checked")) is not int or not 0 <= now - doc["checked"] < 7 * 86400):
+        matched_dyn = next(((db, dp) for db, dp in dynamic_brands if group == db and key.startswith(dp)), None)
+        menu_state = brand_menu_status.get(group, {}).get(menu_for_prefix.get(matched_dyn[1], "")) if matched_dyn else None
+        transient = (current in outages) if current is not None else (menu_state in outages)
+        if not transient or type(doc.get("checked")) is not int or not 0 <= now - doc["checked"] < 7 * 86400:
             continue
-        if any(group == e["brand"] and [key, doc.get("url"), doc.get("series")] in e["sources"] for e in entries):
+        if (any(group == e["brand"] and [key, doc.get("url"), doc.get("series")] in e["sources"] for e in entries)
+                or matched_dyn):
             docs.append(doc)
+            emitted_ids.add(doc.get("id"))
     return docs, results, sorted(pauses)

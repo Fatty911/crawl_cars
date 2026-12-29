@@ -128,3 +128,68 @@ def test_coupe_convertible_and_i4_production_scopes_parse_cleanly():
     assert doc_m4c and doc_m4c["series"] == "宝马M4" and doc_m4c["trims"][0]["validFrom"] == "2026-11"
     # Cross-body scope must not bind G82 to a convertible-only notice.
     assert _parse(_html(_document("G82"), "生产月为2026年11月后（含11月）的BMW M4敞篷轿跑车型"), code="G82") is None
+
+
+def test_bmw_sitemap_auto_discovers_new_models_and_rejects_external_urls():
+    xml = (
+        "<urlset>"
+        "<url><loc>https://www.bmw.com.cn/zh/all-models/m-series/m3/2024/specsheet.html</loc></url>"
+        "<url><loc>https://www.bmw.com.cn/zh/all-models/m-series/m3-touring/2025/specsheet.html</loc></url>"
+        "<url><loc>https://evil.invalid/zh/all-models/m-series/m3/2024/specsheet.html</loc></url>"
+        "</urlset>"
+    ).encode()
+    urls = bmw_specs.sitemap_urls(xml)
+    assert urls == [
+        "https://www.bmw.com.cn/zh/all-models/m-series/m3-touring/2025/specsheet.html",
+        "https://www.bmw.com.cn/zh/all-models/m-series/m3/2024/specsheet.html",
+    ]
+    assert bmw_specs.infer_series("G80", "BMW M3", trim_tables.compact) == "宝马M3"
+    assert bmw_specs.infer_series("G81", "BMW M3 旅行版", trim_tables.compact) == "宝马M3"
+    assert bmw_specs.infer_series("G42", "BMW 2系双门轿跑车", trim_tables.compact) == "宝马2系"
+    assert bmw_specs.infer_series("G60BEV", "纯电动BMW i5 M60", trim_tables.compact) == "宝马i5(进口)"
+    assert bmw_specs.infer_series("G70_M", "BMW 7系", trim_tables.compact) == "宝马7系"
+
+    m3_data = _document("G48")
+    m3_data["series"] = {"G80": "BMW M3"}
+    m3_data["spec_sheet"] = {"G80": m3_data["spec_sheet"].pop("G48")}
+    m3_data["spec_sheet_title"] = {"G80": m3_data["spec_sheet_title"].pop("G48")}
+    m3_html = _html(m3_data, "生产月为2026年11月后（含11月）的BMW M3车型")
+    catalog = [{"brand": "宝马", "sources": [["bmwMap", bmw_specs.SITEMAP, ""]]}]
+    def fetch(url):
+        if url == bmw_specs.SITEMAP:
+            return b"<urlset><url><loc>https://www.bmw.com.cn/zh/all-models/m-series/m3/2024/specsheet.html</loc></url></urlset>"
+        if url == "https://www.bmw.com.cn/zh/all-models/m-series/m3/2024/specsheet.html":
+            return m3_html
+        raise ValueError(url)
+    docs, status, _ = brand_tables.scan(catalog, {}, fetch, trim_tables.catalogue_fields, trim_tables.price,
+                                        trim_tables.compact, float("inf"), 123, workers=1)
+    assert len(docs) == 1 and docs[0]["id"] == "cn:bmwWebG80" and docs[0]["series"] == "宝马M3"
+    assert status["宝马"]["bmwMap"] == "catalogue"
+
+    # Transient specsheet timeout under a healthy sitemap must carry over cn:bmwWebG80 via bmwAuto<hash>.
+    prev = {"documents": [dict(docs[0], checked=100)]}
+    def fetch_spec_timeout(url):
+        if url == bmw_specs.SITEMAP:
+            return b"<urlset><url><loc>https://www.bmw.com.cn/zh/all-models/m-series/m3/2024/specsheet.html</loc></url></urlset>"
+        raise TimeoutError("specsheet timed out")
+    docs_to, _, _ = brand_tables.scan(catalog, prev, fetch_spec_timeout, trim_tables.catalogue_fields,
+                                      trim_tables.price, trim_tables.compact, float("inf"), 200, workers=1)
+    assert [d["id"] for d in docs_to] == ["cn:bmwWebG80"]
+
+    # Menu outage must never override an explicit non-outage refusal (http_403) on a known doc.
+    known_url = "https://www.bmw.com.cn/zh/all-models/x-series/x3/2025/specsheet.html"
+    catalog_with_known = [{"brand": "宝马", "sources": [
+        ["bmwWebG48", known_url, "宝马X3"],
+        ["bmwMap", bmw_specs.SITEMAP, ""],
+    ]}]
+    prev_refused = {"documents": [
+        {"id": "cn:bmwWebG48", "brand": "宝马", "series": "宝马X3", "url": known_url, "checked": 100, "sha256": "a" * 64, "trims": []},
+        dict(docs[0], checked=100),
+    ]}
+    def fetch_mixed(url):
+        if url == bmw_specs.SITEMAP:
+            raise TimeoutError("sitemap timed out")
+        raise RuntimeError("http_403")
+    docs_mix, _, _ = brand_tables.scan(catalog_with_known, prev_refused, fetch_mixed, trim_tables.catalogue_fields,
+                                       trim_tables.price, trim_tables.compact, float("inf"), 200, workers=1)
+    assert [d["id"] for d in docs_mix] == ["cn:bmwWebG80"]

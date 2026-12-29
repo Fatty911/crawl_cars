@@ -95,3 +95,28 @@ def test_equipment_guide_ignores_special_prices_and_refuses_reordered_pages(monk
     assert [row[1] for row in records] == ["35"] * 6
     order.reverse()
     assert parse("saicA5", "奥迪A5L Sportback", "%PDF") == ([], {})
+
+
+def test_haval_sitemap_auto_discovers_new_slugs_and_infers_series():
+    xml = (
+        "<urlset>"
+        "<url><loc>https://www.haval.com.cn/configure/h9/</loc></url>"
+        "<url><loc>https://www.haval.com.cn/configure/h10/</loc></url>"
+        "<url><loc>https://evil.invalid/configure/h11/</loc></url>"
+        "</urlset>"
+    ).encode()
+    assert specs.haval_sitemap(xml) == [["havalh10", "https://www.haval.com.cn/configure/h10/", ""]]
+    def line(*cells):
+        title, *values = cells
+        return (f'<div class="cell"><div class="cell-box cell-box-first">{title}</div>' +
+                "".join(f'<div class="cell-box">{v}</div>' for v in values) + "</div>")
+    body = "".join(line(*row) for row in [
+        ("配置名称", "甲", "乙"), ("建议零售价（万元）", "14.99", "15.99"),
+        ("长*宽*高(mm)", "4820*1870*1910", "4820*1870*1910"), ("轴距（mm）", "2820", "2820"),
+        ("发动机排量（L）", "2.0", "2.0"), ("能源类型", "汽油", "汽油"),
+        ("四驱形式", "两驱", "适时四驱"), ("座椅加热", "○", "●")])
+    page = ('<title>新一代哈弗H10 2027款参数配置表</title><div class="all">'
+            '<div class="title-box"><div class="left-box">新一代哈弗H10车型配置</div></div>'
+            '<div class="table-box">' + body + "</div></div>").encode()
+    series, records, meta = specs.discover_haval("havalh10", page, tables.price, tables.compact)
+    assert series == "哈弗H10" and len(records) == 2 and meta["甲"]["year"] == "2027"

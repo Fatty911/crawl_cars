@@ -32,8 +32,24 @@ def _data(raw):
     return obj.get("data")
 
 
-def faw_sources(raw):
-    """Build fixed-origin registry entries only from approved public menu labels."""
+def faw_series_name(raw_name, *, allow_dynamic=False):
+    if not isinstance(raw_name, str):
+        return ""
+    cleaned = raw_name.strip()
+    if cleaned in _SERIES:
+        return _SERIES[cleaned]
+    if not allow_dynamic:
+        return ""
+    if not re.fullmatch(r"[A-Za-z0-9\u4e00-\u9fff .+-]{2,36}", cleaned):
+        return ""
+    # Strip marketing launch prefixes/editions while keeping actual model lines.
+    name = re.sub(r"^(?:全新一代|全新|新一代)", "", cleaned)
+    name = re.sub(r"(?:3000万辆甄选款|众享款|纪念版|焕新款)$", "", name).strip()
+    return name if len(name) >= 2 else ""
+
+
+def faw_sources(raw, *, allow_dynamic=False):
+    """Build fixed-origin registry entries from the public FAW-VW menu."""
     rows = _data(raw)
     if not isinstance(rows, list) or not 0 < len(rows) <= 120:
         raise ValueError("invalid VW model selector")
@@ -45,8 +61,9 @@ def faw_sources(raw):
         if type(sid) is not int or not 0 < sid < 1000000 or sid in seen:
             raise ValueError("invalid or duplicate VW series id")
         seen.add(sid)
-        if isinstance(name, str) and name in _SERIES:
-            result.append([f"fawSpec{sid}", FAW_TABLE + str(sid), _SERIES[name]])
+        series = faw_series_name(name, allow_dynamic=allow_dynamic)
+        if series:
+            result.append([f"fawSpec{sid}", FAW_TABLE + str(sid), series])
     return result
 
 
@@ -84,7 +101,7 @@ def _value(raw):
     return raw
 
 
-def faw_columns(key, url, series, raw, price, compact):
+def faw_columns(key, url, series, raw, price, compact, *, allow_dynamic=False):
     """Reject a changed order in any section, including its repeated price row."""
     ref = re.fullmatch(r"fawSpec([1-9]\d{0,5})", key)
     if not ref or url != FAW_TABLE + ref[1]:
@@ -97,7 +114,7 @@ def faw_columns(key, url, series, raw, price, compact):
             or not isinstance(models[0], dict) or not isinstance(groups, list) or not 1 <= len(groups) <= 48):
         raise ValueError("invalid VW sheet shape")
     model = models[0].get("name")
-    if not isinstance(model, str) or _SERIES.get(model) != series or not series:
+    if not isinstance(model, str) or faw_series_name(model, allow_dynamic=allow_dynamic) != series or not series:
         raise ValueError("VW series mismatch")
     result = [[] for _ in range(size)]
     amounts = names = codes = None

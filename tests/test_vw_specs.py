@@ -105,3 +105,21 @@ def test_any_unbound_column_rejects_the_entire_sheet(mismatch):
         obj["size"] = 3
     with pytest.raises(ValueError):
         parse(obj)
+
+
+def test_faw_dynamic_menu_auto_discovers_new_series_without_hardcoding():
+    menu = [{"seriesName": "迈腾", "id": 20}, {"seriesName": "ID. AURA T6", "id": 29},
+            {"seriesName": "全新迈腾B9", "id": 35}]
+    assert vw_specs.faw_sources(encode(menu), allow_dynamic=True) == [
+        ["fawSpec20", vw_specs.FAW_TABLE + "20", "迈腾"],
+        ["fawSpec29", vw_specs.FAW_TABLE + "29", "ID. AURA T6"],
+        ["fawSpec35", vw_specs.FAW_TABLE + "35", "迈腾B9"],
+    ]
+    obj = fixture()
+    obj["vs"] = [{"name": "ID. AURA T6"}]
+    for g in obj["data"]:
+        for row in g["vList"]:
+            row["cxName"] = ["ID. AURA T6 / 示例A", "ID. AURA T6 / 示例B"]
+    parsed, _ = vw_specs.faw_columns("fawSpec29", vw_specs.FAW_TABLE + "29", "ID. AURA T6",
+                                     encode(obj), trim_tables.price, trim_tables.compact, allow_dynamic=True)
+    assert [name for name, _, _ in parsed] == ["ID. AURA T6 / 示例A", "ID. AURA T6 / 示例B"]
