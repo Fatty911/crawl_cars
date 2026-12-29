@@ -24,12 +24,79 @@ from .condition_observations import _body, SIZE
 def model_names(brand, series):
     name = me.clean(series)
     names = {name}
-    if brand == "比亚迪" and re.fullmatch(r"海豹0[678](?:ev|dm)", name):
-        names.add(name[:-2])
-    if brand == "东风奕派" and re.fullmatch(r"奕派00[78]", name):
+    if brand == "比亚迪":
+        if m := re.fullmatch(r"(海豹0[678]|海狮0[5678])(?:ev|dm(?:-?i)?)", name):
+            names.add(m[1])
+        elif m := re.fullmatch(r"(宋pro|宋plus|唐|秦plus|汉|大唐)(?:ev|dm(?:-?i)?)", name):
+            names.update({m[1], m[1] + "新能源"})
+    elif brand == "东风奕派" and re.fullmatch(r"奕派00[78]", name):
         names.add("eπ" + name[2:])
-    if brand in {"极氪", "ZEEKR"} and re.fullmatch(r"zeekr\d{3}", name):
-        names.add("极氪" + name[5:])
+    elif brand in {"极氪", "ZEEKR"} and (m := re.fullmatch(r"zeekr(\d{3}(?:gt)?|[789]x)", name)):
+        names.add("极氪" + m[1])
+    elif brand == "捷途山海" and (m := re.fullmatch(r"(山海[lt]\d+(?:plus)?)", name)):
+        names.add("捷途" + m[1])
+    elif brand == "凯翼":
+        if name == "昆仑":
+            names.add("凯翼昆仑")
+        elif name in {"昆仑ihd", "凯翼昆仑ihd"}:
+            names.update({"凯翼昆仑", "凯翼昆仑新能源"})
+    elif brand == "奔驰" and (m := re.fullmatch(r"奔驰([a-z]{2,4})级", name)):
+        names.add("奔驰" + m[1])
+    elif brand == "哈弗" and name == "哈弗猛龙phev":
+        names.add("哈弗猛龙新能源")
+    elif brand == "吉利银河" and (m := re.fullmatch(r"(银河星舰\d+)(?:em-?i|ev|phev)", name)):
+        names.add(m[1])
+    elif brand == "吉利汽车" and name == "牛仔":
+        names.add("吉利牛仔")
+    elif brand == "长安" and (m := re.fullmatch(r"(长安cs55plus|逸动|长安uni-z)phev", name)):
+        names.update({m[1], m[1] + "新能源"})
+    elif brand == "领克" and (m := re.fullmatch(r"(领克0[69])em-?p", name)):
+        names.add(m[1])
+    elif brand == "东风风神":
+        if m := re.fullmatch(r"风神(l7x|l7|l8)", name):
+            names.add("东风" + name)
+        elif name == "东风风神l8phev":
+            names.add("东风风神l8")
+    elif brand == "大众" and (m := re.fullmatch(r"(帕萨特|途观l)(?:phev|插电混动)", name)):
+        names.add(m[1])
+    elif brand == "腾势" and (m := re.fullmatch(r"(腾势(?:n9|n8l|z9gt))(?:dm|ev|phev)", name)):
+        names.add(m[1])
+    elif brand == "沃尔沃" and (m := re.fullmatch(r"(沃尔沃xc[69]0)phev", name)):
+        names.add(m[1])
+    elif brand == "路虎" and name == "路虎卫士":
+        names.add("卫士")
+    elif brand == "五菱汽车" and name == "五菱宏光miniev":
+        names.add("宏光miniev")
+    elif brand == "奇瑞QQ" and name == "qq3ev":
+        names.add("奇瑞qq3ev")
+    elif brand == "宾利" and (m := re.fullmatch(r"(飞驰|欧陆|添越)phev", name)):
+        names.add(m[1])
+    elif brand == "现代" and name == "现代ix35":
+        names.add("北京现代ix35")
+    elif brand == "星途" and name == "瑶光c-dm":
+        names.update({"星途瑶光c-dm", "星途瑶光"})
+    elif brand == "宝骏" and (m := re.fullmatch(r"(宝骏(?:云海|享境))(?:ev|phev)", name)):
+        names.add(m[1])
+    elif brand == "方程豹" and (m := re.fullmatch(r"(钛\d+)phev", name)):
+        names.add(m[1])
+    elif brand == "魏牌" and name == "魏牌v9xphev":
+        names.add("魏牌v9x")
+    elif brand == "仰望" and (m := re.fullmatch(r"(仰望u\d+)(?:ev|phev)", name)):
+        names.add(m[1])
+    elif brand == "MG" and name == "mg07ev":
+        names.add("mg07")
+    elif brand == "福特" and (m := re.fullmatch(r"(领睿|领裕)(?:phev|插电混动)", name)):
+        names.update({m[1], m[1] + "新能源"})
+    elif brand == "本田" and name == "皓影phev":
+        names.update({"皓影", "皓影新能源"})
+    elif brand == "丰田" and name == "威兰达phev":
+        names.update({"威兰达", "威兰达新能源"})
+    elif brand == "雷克萨斯" and name == "雷克萨斯nxphev":
+        names.update({"雷克萨斯nx", "雷克萨斯nx新能源"})
+    elif brand == "电动屋" and name == "电动屋悦01":
+        names.add("悦01")
+    elif brand == "英力士" and name == "掷弹兵":
+        names.add("英力士掷弹兵")
     return names
 
 

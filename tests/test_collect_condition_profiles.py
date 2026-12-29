@@ -49,7 +49,15 @@ def test_parent_year_and_price_must_be_bound_to_public_release(tmp_path):
 
 def test_series_equivalence_cannot_cross_brands_or_motor_families():
     assert pc.model_names("极氪", "ZEEKR 001") == {"zeekr001", "极氪001"}
+    assert pc.model_names("极氪", "ZEEKR 9X") == {"zeekr9x", "极氪9x"}
+    assert pc.model_names("极氪", "ZEEKR 007GT") == {"zeekr007gt", "极氪007gt"}
     assert pc.model_names("东风奕派", "奕派008") == {"奕派008", "eπ008"}
     assert pc.model_names("其他", "奕派008") == {"奕派008"}
     assert pc.model_names("比亚迪", "海豹06DM") == {"海豹06dm", "海豹06"}
+    assert pc.model_names("比亚迪", "海豹07DM-i") == {"海豹07dm-i", "海豹07"}
+    assert pc.model_names("比亚迪", "宋Pro DM") == {"宋prodm", "宋pro", "宋pro新能源"}
     assert pc.model_names("比亚迪", "海豹06GT") == {"海豹06gt"}
+    assert pc.model_names("捷途山海", "山海L7 PLUS") == {"山海l7plus", "捷途山海l7plus"}
+    assert pc.model_names("凯翼", "昆仑iHD") == {"昆仑ihd", "凯翼昆仑", "凯翼昆仑新能源"}
+    assert pc.model_names("奔驰", "奔驰CLE级") == {"奔驰cle级", "奔驰cle"}
+    assert pc.model_names("其他", "山海L7") == {"山海l7"}
