@@ -10879,12 +10879,35 @@ const CarsCore = (() => {
     return Math.ceil(Math.max(line1, line2)) + 24;
   }
 
+  var DENSE_TABLE_VALUE_COLUMNS = new Set([
+    "主动安全预警系统",
+    KEY_TYPES,
+    "遥控钥匙类型",
+    "钥匙类型",
+    "智能钥匙",
+    "远程控制",
+    "手机App远程控制",
+    "手机APP远程功能",
+    "手机远程控制",
+    "远程控制功能",
+    "远程操控"
+  ]);
+  var DENSE_TABLE_VALUE_FONT_SCALE = 11 / 13;
+
+  function isDenseTableValueColumn(column) {
+    var name = String(column || "").trim();
+    return DENSE_TABLE_VALUE_COLUMNS.has(name) ||
+      /质保政策|保修期限|(?:整车|电池组|三电(?:系统)?|电驱系统|电控系统|核心零部件)质保/.test(name);
+  }
+
   function computeTableColumnWidthMap(visibleColumns, rows) {
     var sample = (rows || []).slice(0, 120);
     var widths = {};
     visibleColumns.forEach(function (column) {
+      var dense = isDenseTableValueColumn(column);
+      var scale = dense ? DENSE_TABLE_VALUE_FONT_SCALE : 1;
       var minPx = column === DRIVING_ASSIST_TOPS_COLUMN ? 116 : isNumericColumn(column) ? 50 : 52;
-      var maxPx = column === "车型名称" ? 250 : 185;
+      var maxPx = column === "车型名称" ? 250 : dense ? 168 : 185;
       var contentPx = idealTwoLineHeaderPx(column);
       for (var i = 0; i < sample.length; i += 1) {
         var raw = column === "车型名称"
@@ -10896,7 +10919,7 @@ const CarsCore = (() => {
         if (layout) { contentPx=Math.max(contentPx,layout.width); maxPx=Math.max(maxPx,layout.width); }
         var cellLines = String(formatted).split("\n");
         for (var j = 0; j < cellLines.length; j += 1) {
-          var cellPx = visualTextWidthPx(cellLines[j]) + 14;
+          var cellPx = visualTextWidthPx(cellLines[j]) * scale + (dense ? 18 : 14);
           if (cellPx > contentPx) { contentPx = cellPx; }
         }
       }
@@ -13835,14 +13858,15 @@ const CarsCore = (() => {
         /芯片|型号|算力|质保|来源|名称/.test(column) || /(?:汽车之家|懂车帝|易车)[:：]/.test(text)) { return null; }
     var items=text.split("\n");
     if (items.length<3 && column!=="导航辅助驾驶") { return null; }
+    var scale=isDenseTableValueColumn(column) ? DENSE_TABLE_VALUE_FONT_SCALE : 1;
     var lines=[], width=0;
     function short(value) {
-      return value && visualTextWidthPx(value.replace(/^[○●？×]\s*/,"").replace(/[／/]/g,""))<=78 && !/[（）()]/.test(value);
+      return value && visualTextWidthPx(value.replace(/^[○●？×]\s*/,"").replace(/[／/]/g,""))*scale<=78 && !/[（）()]/.test(value);
     }
     for (var i=0; i<items.length; i++) {
       var first=items[i], second=items[i+1];
       var pair=short(first) && short(second);
-      var size=pair ? Math.ceil(2*Math.max(visualTextWidthPx(first),visualTextWidthPx(second))+32) : 0;
+      var size=pair ? Math.ceil(2*Math.max(visualTextWidthPx(first),visualTextWidthPx(second))*scale+32) : 0;
       if (pair && size<=232) {
         width=Math.max(width,size);
         lines.push([first,second]); i++;
@@ -13947,16 +13971,33 @@ const CarsCore = (() => {
         td.appendChild(badge);
       }
     }
+    function denseCellScrollTarget(layout) {
+      if (!isDenseTableValueColumn(column)) { return td; }
+      var textStr = String(text == null ? "" : text);
+      var usableWidth = Math.max(96, (width || 160) - 14);
+      var needsScroll = Boolean(
+        flagged(note) ||
+        (layout && width >= layout.width) ||
+        textStr.indexOf("\n") !== -1 ||
+        visualTextWidthPx(textStr) * DENSE_TABLE_VALUE_FONT_SCALE > usableWidth * 1.5
+      );
+      if (!needsScroll) { return td; }
+      var box = document.createElement("div");
+      box.className = "dense-cell-scroll";
+      td.appendChild(box);
+      return box;
+    }
     if (flagged(note) && !(column==="导航辅助驾驶" && row[ROAD_FACTS])) {
+      var target = denseCellScrollTarget(null);
       var label = document.createElement("strong");
       label.className = "fact-warning";
       label.textContent = "⚠ " + note.status;
-      td.appendChild(label);
+      target.appendChild(label);
       if ((TIRE_SPEC_COLUMNS.has(column) || note.atomicList) && text && text!=="-") {
         var options=document.createElement("div");
         options.className="fact-value";
         renderEquipmentText(options,text,column);
-        td.appendChild(options);
+        target.appendChild(options);
         return;
       }
       if (note.presentation) {
@@ -13964,7 +14005,7 @@ const CarsCore = (() => {
           var reading = document.createElement("div");
           reading.className = "fact-value";
           renderEquipmentText(reading,presentEquipment(column,describeAvailability(column,line)),column);
-          td.appendChild(reading);
+          target.appendChild(reading);
         });
         return;
       }
@@ -13980,12 +14021,13 @@ const CarsCore = (() => {
           div.title="同版本配置表与该来源一致，保留其他来源差异";
         }
         renderEquipmentText(div,presentEquipment(column,describeAvailability(column,layoutCell(note.column,equipmentDisplayText(note.column,line)))),column);
-        td.appendChild(div);
+        target.appendChild(div);
       });
     } else {
       var layout=compactList(column,text);
-      if (layout && width>=layout.width) { renderCompactList(td,layout,column); }
-      else { renderEquipmentText(td, text, column); }
+      var container = denseCellScrollTarget(layout);
+      if (layout && width>=layout.width) { renderCompactList(container,layout,column); }
+      else { renderEquipmentText(container, text, column); }
     }
   }
 
@@ -14142,6 +14184,9 @@ const CarsCore = (() => {
         var classes = [];
         var widthClass = tableColumnWidthClass(column);
         if (widthClass) { classes.push(widthClass); }
+        if (column !== detailsColumn && isDenseTableValueColumn(column)) {
+          classes.push("col-dense-value");
+        }
         var text = column === "车型名称"
           ? formatTableModelDisplayName(row, visibleColumns)
           : formatTableCellDisplayText(column, row[column], row);

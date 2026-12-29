@@ -498,6 +498,8 @@ function loadAppForTest(Clock = Date) {
       enumTerms, enumChoices, columnType, isNumericColumn, numericObservations,
       visibleResultColumns: visibleResultColumns,
       tableColumnWidthClass: tableColumnWidthClass,
+      isDenseTableValueColumn: isDenseTableValueColumn,
+      compactList: compactList,
       formatColumnHeaderText: formatColumnHeaderText,
       formatTableCellDisplayText: formatTableCellDisplayText,
       formatTableModelDisplayName: formatTableModelDisplayName,
@@ -10589,4 +10591,155 @@ test("card and table SKU naming stays uniform across powertrain-suffixed SPUs (M
     "比亚迪 海狮05 DM-i 2025款 DM-i 75KM豪华型",
     "table display name must preserve DM-i without duplicating 海狮05DM"
   );
+});
+
+test("dense multi-enum and warranty columns use compact font, tighter widths, and internal cell scrollbars without affecting headers or ordinary columns", () => {
+  const { hooks: h, elements } = catalogueApp();
+  const denseTargets = [
+    "整车质保",
+    "首任车主质保政策",
+    "三电系统质保",
+    "三电首任车主质保政策",
+    "电池组质保",
+    "首任车主电池组质保",
+    "核心零部件质保",
+    "主动安全预警系统",
+    "蓝牙/数字钥匙",
+    "遥控钥匙类型",
+    "钥匙类型",
+    "智能钥匙",
+    "远程控制",
+    "手机App远程控制",
+    "手机APP远程功能",
+    "远程控制功能"
+  ];
+  for (const col of denseTargets) {
+    assert.equal(h.isDenseTableValueColumn(col), true, `${col} should be classified as dense`);
+  }
+  for (const col of ["车型名称", "官方指导价", "纯电续航(km)", "百公里加速(s)", "前排座椅功能", "导航辅助驾驶", "质保包-延保包1"]) {
+    assert.equal(h.isDenseTableValueColumn(col), false, `${col} should NOT be classified as dense`);
+  }
+
+  const remoteItems = [
+    "车门控制", "车窗控制", "车况查询/诊断", "车辆定位/寻车",
+    "空调控制", "充电管理", "数字钥匙控制", "座椅加热",
+    "预约保养/维修", "车辆启动", "车主服务（查找充电桩、加油站、停车场等）", "○ 座椅通风"
+  ];
+  const safetyItems = [
+    "车道偏离预警", "前方碰撞预警", "后方碰撞预警",
+    "倒车车侧预警", "DOW开门预警", "前方交通穿行预警"
+  ];
+  const keyItems = ["遥控钥匙", "蓝牙钥匙", "NFC/RFID钥匙", "UWB数字钥匙"];
+  const longWarranty = "首任车主不限年限/不限里程（责任免除条款以官方为准，非营运车辆年行驶里程不超过3万公里）";
+
+  const denseRow = Object.assign(row("易车", 2026, "满配密集属性版"), {
+    "官方指导价": "18.98万",
+    "纯电续航(km)": "650",
+    "整车质保": "四年或10万公里",
+    "三电首任车主质保政策": longWarranty,
+    "主动安全预警系统": safetyItems.join("|"),
+    "蓝牙/数字钥匙": keyItems.join("|"),
+    "远程控制": remoteItems.join("|")
+  });
+  const conflictWarrantyRow = Object.assign(row("汽车之家+易车", 2026, "质保冲突版"), {
+    "官方指导价": "19.98万",
+    "纯电续航(km)": "650",
+    "整车质保": "汽车之家:三年或10万公里|易车:四年或12万公里",
+    "三电首任车主质保政策": "-",
+    "主动安全预警系统": "-",
+    "蓝牙/数字钥匙": "蓝牙钥匙",
+    "远程控制": "-"
+  });
+
+  h.initializeRows([denseRow, conflictWarrantyRow]);
+  h.clearAllFilters();
+  h.state.mode = "table";
+  const cols = [
+    "车型名称", "官方指导价", "纯电续航(km)",
+    "整车质保", "三电首任车主质保政策", "主动安全预警系统", "蓝牙/数字钥匙", "远程控制"
+  ];
+  h.state.visibleColumns = new Set(cols);
+  h.renderEverything();
+
+  // Header cells stay at regular size without col-dense-value
+  const headerCells = elements.get("tableHead").children[2].children;
+  for (const th of headerCells) {
+    assert.ok(!String(th.className || "").split(/\s+/).includes("col-dense-value"), "th must not receive col-dense-value");
+  }
+
+  // Tighter widths at 11px scale allow slashed 6-char items and NFC/UWB keys to pair cleanly
+  const widthMap = h.computeTableColumnWidthMap(cols, h.state.rows);
+  assert.ok(widthMap["三电首任车主质保政策"] <= 168, `warranty width=${widthMap["三电首任车主质保政策"]}`);
+  assert.ok(widthMap["主动安全预警系统"] <= 205, `safety width=${widthMap["主动安全预警系统"]}`);
+  assert.ok(widthMap["远程控制"] <= 216, `remote width=${widthMap["远程控制"]}`);
+
+  const renderedCols = Array.from(h.state.renderedTableColumns);
+  const idxOf = (col) => renderedCols.indexOf(col);
+  const bodyRows = elements.get("tableBody").children;
+  const cells0 = bodyRows[0].children;
+  const cells1 = bodyRows[1].children;
+
+  // Non-dense columns never get col-dense-value or dense-cell-scroll
+  for (const col of ["车型名称", "官方指导价", "纯电续航(km)"]) {
+    const td = cells0[idxOf(col)];
+    assert.ok(!String(td.className || "").split(/\s+/).includes("col-dense-value"));
+    assert.equal(descendants(td).some((n) => n.className === "dense-cell-scroll"), false);
+  }
+
+  // Dense columns get col-dense-value on td
+  for (const col of ["整车质保", "三电首任车主质保政策", "主动安全预警系统", "蓝牙/数字钥匙", "远程控制"]) {
+    const td = cells0[idxOf(col)];
+    assert.ok(String(td.className || "").split(/\s+/).includes("col-dense-value"), `${col} td missing col-dense-value`);
+  }
+
+  // Short single-line warranty ("4年或10万公里") and empty ("-") stay unwrapped directly on td
+  assert.equal(descendants(cells0[idxOf("整车质保")]).some((n) => n.className === "dense-cell-scroll"), false);
+  assert.equal(cells0[idxOf("整车质保")].textContent, "4年或10万公里");
+  assert.equal(descendants(cells1[idxOf("远程控制")]).some((n) => n.className === "dense-cell-scroll"), false);
+  assert.equal(cells1[idxOf("远程控制")].textContent, "-");
+
+  // Long warranty wraps inside .dense-cell-scroll
+  const longWarrantyBox = descendants(cells0[idxOf("三电首任车主质保政策")]).find((n) => n.className === "dense-cell-scroll");
+  assert.ok(longWarrantyBox, "long warranty should render inside .dense-cell-scroll");
+  assert.equal(longWarrantyBox.textContent, longWarranty);
+
+  // Conflicted warranty wraps warning + source values inside .dense-cell-scroll
+  const conflictTd = cells1[idxOf("整车质保")];
+  const conflictBox = descendants(conflictTd).find((n) => n.className === "dense-cell-scroll");
+  assert.ok(conflictBox, "conflicted warranty should render inside .dense-cell-scroll");
+  assert.ok(descendants(conflictBox).some((n) => n.className === "fact-warning"));
+  assert.ok(descendants(conflictBox).some((n) => String(n.className).includes("fact-value")));
+
+  // Compact 11px layout pairs slashed remote items and NFC/UWB keys into 2 columns
+  const remoteLayout = h.compactList("远程控制", h.formatTableCellDisplayText("远程控制", h.state.rows[0]["远程控制"], h.state.rows[0]));
+  assert.ok(remoteLayout && remoteLayout.lines.some((pair) => pair.length === 2 && pair[0].includes("车况查询/诊断") && pair[1].includes("车辆定位/寻车")));
+  const keyLayout = h.compactList("蓝牙/数字钥匙", h.formatTableCellDisplayText("蓝牙/数字钥匙", h.state.rows[0]["蓝牙/数字钥匙"], h.state.rows[0]));
+  assert.ok(keyLayout && keyLayout.lines.some((pair) => pair.length === 2 && pair[0].includes("NFC") && pair[1].includes("UWB")));
+
+  // Multi-item 远程控制 / 主动安全预警系统 / 蓝牙/数字钥匙 keep exact .enum-cell-grid inside .dense-cell-scroll
+  for (const col of ["远程控制", "主动安全预警系统", "蓝牙/数字钥匙"]) {
+    const td = cells0[idxOf(col)];
+    const scrollBox = descendants(td).find((n) => n.className === "dense-cell-scroll");
+    assert.ok(scrollBox, `${col} should wrap enum grid inside .dense-cell-scroll`);
+    const grid = descendants(scrollBox).find((n) => n.className === "enum-cell-grid");
+    assert.ok(grid, `${col} must preserve exact enum-cell-grid className`);
+    assert.ok(grid.children.length >= 4, `${col} should render all enum items inside grid`);
+    const copied = h.gridText({
+      querySelector: () => null,
+      innerText: grid.children.map((n) => n.textContent).join("\n")
+    });
+    assert.ok(copied.includes(" | "), `${col} gridText copy must join multiline items cleanly`);
+  }
+
+  // CSS rules live strictly after /* END cars-data-core */ with legible 11px desktop / 12px mobile sizing & scrollbars
+  const css = fs.readFileSync(path.join(__dirname, "..", "docs", "styles.css"), "utf8").replace(/\r\n?/g, "\n");
+  const coreEnd = css.indexOf("/* END cars-data-core */");
+  assert.notEqual(coreEnd, -1);
+  const customCss = css.slice(coreEnd);
+  assert.doesNotMatch(css.slice(0, coreEnd), /col-dense-value|dense-cell-scroll/);
+  assert.match(customCss, /#tableBody td\.col-dense-value\s*\{[^}]*font-size:\s*11px/s);
+  assert.match(customCss, /#tableBody td\.col-dense-value \.dense-cell-scroll\s*\{[^}]*max-height:\s*62px[^}]*overflow-y:\s*auto/s);
+  const mobile720 = customCss.slice(customCss.indexOf("@media (max-width: 720px)"));
+  assert.match(mobile720, /#tableBody td\.col-dense-value[^{]*\{[^}]*font-size:\s*12px/s);
+  assert.match(mobile720, /#tableBody td\.col-dense-value \.dense-cell-scroll\s*\{[^}]*max-height:\s*72px/s);
 });
