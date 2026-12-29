@@ -499,6 +499,8 @@ function loadAppForTest(Clock = Date) {
       visibleResultColumns: visibleResultColumns,
       tableColumnWidthClass: tableColumnWidthClass,
       isDenseTableValueColumn: isDenseTableValueColumn,
+      planTableLayout: planTableLayout,
+      syncRowScrollCaps: syncRowScrollCaps,
       compactList: compactList,
       formatColumnHeaderText: formatColumnHeaderText,
       formatTableCellDisplayText: formatTableCellDisplayText,
@@ -10593,33 +10595,8 @@ test("card and table SKU naming stays uniform across powertrain-suffixed SPUs (M
   );
 });
 
-test("dense multi-enum and warranty columns use compact font, tighter widths, and internal cell scrollbars without affecting headers or ordinary columns", () => {
+test("data-driven dynamic table layout adapts font size, multi-column grids, P90 widths, and zero-blank scrollbars across all columns as visible columns change", () => {
   const { hooks: h, elements } = catalogueApp();
-  const denseTargets = [
-    "整车质保",
-    "首任车主质保政策",
-    "三电系统质保",
-    "三电首任车主质保政策",
-    "电池组质保",
-    "首任车主电池组质保",
-    "核心零部件质保",
-    "主动安全预警系统",
-    "蓝牙/数字钥匙",
-    "遥控钥匙类型",
-    "钥匙类型",
-    "智能钥匙",
-    "远程控制",
-    "手机App远程控制",
-    "手机APP远程功能",
-    "远程控制功能"
-  ];
-  for (const col of denseTargets) {
-    assert.equal(h.isDenseTableValueColumn(col), true, `${col} should be classified as dense`);
-  }
-  for (const col of ["车型名称", "官方指导价", "纯电续航(km)", "百公里加速(s)", "前排座椅功能", "导航辅助驾驶", "质保包-延保包1"]) {
-    assert.equal(h.isDenseTableValueColumn(col), false, `${col} should NOT be classified as dense`);
-  }
-
   const remoteItems = [
     "车门控制", "车窗控制", "车况查询/诊断", "车辆定位/寻车",
     "空调控制", "充电管理", "数字钥匙控制", "座椅加热",
@@ -10629,101 +10606,119 @@ test("dense multi-enum and warranty columns use compact font, tighter widths, an
     "车道偏离预警", "前方碰撞预警", "后方碰撞预警",
     "倒车车侧预警", "DOW开门预警", "前方交通穿行预警"
   ];
-  const keyItems = ["遥控钥匙", "蓝牙钥匙", "NFC/RFID钥匙", "UWB数字钥匙"];
+  const mirrorItems = [
+    "电动调节", "电动折叠", "后视镜记忆", "后视镜加热",
+    "倒车自动下翻", "锁车自动折叠", "自动防眩目"
+  ];
+  const keyItems = ["遥控钥匙", "蓝牙钥匙", "NFC/RFID钥匙", "UWB数字钥匙", "手机蓝牙钥匙", "智能遥控钥匙", "数字钥匙"];
+  const colorItems = ["帕米尔灰", "茶卡盐湖白", "玄武灰", "皓月米", "阿尔卑斯金", "星夜黑", "冰川银", "苍穹蓝"];
   const longWarranty = "首任车主不限年限/不限里程（责任免除条款以官方为准，非营运车辆年行驶里程不超过3万公里）";
 
-  const denseRow = Object.assign(row("易车", 2026, "满配密集属性版"), {
-    "官方指导价": "18.98万",
-    "纯电续航(km)": "650",
-    "整车质保": "四年或10万公里",
-    "三电首任车主质保政策": longWarranty,
-    "主动安全预警系统": safetyItems.join("|"),
-    "蓝牙/数字钥匙": keyItems.join("|"),
-    "远程控制": remoteItems.join("|")
-  });
-  const conflictWarrantyRow = Object.assign(row("汽车之家+易车", 2026, "质保冲突版"), {
+  // Build 10 rows so P90 outlier resistance is exercised on 毫米波雷达数量(个)
+  const rows = [];
+  for (let i = 0; i < 10; i += 1) {
+    rows.push(Object.assign(row("易车", 2026, `样本款${i}`), {
+      "官方指导价": `${15 + i}.98万`,
+      "纯电续航(km)": "650",
+      "毫米波雷达数量(个)": i === 9 ? "来源未细分：3 / 5 / 6 / 7 / 12个超长异常备注" : "3",
+      "整车质保": "四年或10万公里",
+      "三电首任车主质保政策": longWarranty,
+      "主动安全预警系统": safetyItems.join("|"),
+      "外后视镜功能": mirrorItems.join("|"),
+      "蓝牙/数字钥匙": keyItems.join("|"),
+      "远程控制": remoteItems.join("|"),
+      "外观颜色": colorItems.join("|")
+    }));
+  }
+  rows.push(Object.assign(row("汽车之家+易车", 2026, "质保冲突版"), {
     "官方指导价": "19.98万",
     "纯电续航(km)": "650",
+    "毫米波雷达数量(个)": "5",
     "整车质保": "汽车之家:三年或10万公里|易车:四年或12万公里",
     "三电首任车主质保政策": "-",
     "主动安全预警系统": "-",
+    "外后视镜功能": "-",
     "蓝牙/数字钥匙": "蓝牙钥匙",
-    "远程控制": "-"
-  });
+    "远程控制": "-",
+    "外观颜色": "星夜黑"
+  }));
 
-  h.initializeRows([denseRow, conflictWarrantyRow]);
+  h.initializeRows(rows);
   h.clearAllFilters();
   h.state.mode = "table";
-  const cols = [
-    "车型名称", "官方指导价", "纯电续航(km)",
-    "整车质保", "三电首任车主质保政策", "主动安全预警系统", "蓝牙/数字钥匙", "远程控制"
+  const allTestCols = [
+    "车型名称", "官方指导价", "纯电续航(km)", "毫米波雷达数量(个)",
+    "整车质保", "三电首任车主质保政策", "主动安全预警系统", "外后视镜功能",
+    "蓝牙/数字钥匙", "远程控制", "外观颜色"
   ];
-  h.state.visibleColumns = new Set(cols);
+
+  // 1. Wide/dense mode (viewportWidth=900 < sum of widths): ALL bulky columns auto-detected, not just 4 hardcoded ones
+  const tightPlan = h.planTableLayout(allTestCols, h.state.rows, 900);
+  assert.equal(tightPlan.spacious, false);
+  for (const col of ["三电首任车主质保政策", "主动安全预警系统", "外后视镜功能", "蓝牙/数字钥匙", "远程控制", "外观颜色"]) {
+    assert.equal(tightPlan.denseColumns.has(col), true, `${col} should be dynamically classified dense`);
+  }
+  for (const col of ["车型名称", "官方指导价", "纯电续航(km)", "毫米波雷达数量(个)"]) {
+    assert.equal(tightPlan.denseColumns.has(col), false, `${col} should stay regular 13px`);
+  }
+  // P90 width keeps 毫米波雷达数量(个) compact despite 1 single long outlier row
+  assert.ok(tightPlan.widths["毫米波雷达数量(个)"] <= 105, `radar P90 width=${tightPlan.widths["毫米波雷达数量(个)"]}`);
+  assert.ok(tightPlan.widths["三电首任车主质保政策"] <= 168, `warranty width=${tightPlan.widths["三电首任车主质保政策"]}`);
+  assert.ok(tightPlan.widths["外后视镜功能"] <= 205, `mirror width=${tightPlan.widths["外后视镜功能"]}`);
+
+  // 2. Dynamic adaptation when 显示列 checks FEW columns on a 1400px viewport
+  const fewCols = ["车型名称", "官方指导价", "三电首任车主质保政策", "主动安全预警系统", "远程控制"];
+  const spaciousPlan = h.planTableLayout(fewCols, h.state.rows, 1400);
+  assert.equal(spaciousPlan.spacious, true);
+  assert.equal(spaciousPlan.fitContent, true);
+  assert.ok(spaciousPlan.widths["远程控制"] >= 320, `spacious remote width=${spaciousPlan.widths["远程控制"]}`);
+  assert.ok(spaciousPlan.gridCols["远程控制"] >= 3, `spacious remote should upgrade to >=3 grid cols, got ${spaciousPlan.gridCols["远程控制"]}`);
+  assert.ok(spaciousPlan.widths["官方指导价"] <= 80, `narrow numeric col must not bloat, got ${spaciousPlan.widths["官方指导价"]}`);
+  assert.ok(spaciousPlan.scrollCapPx > tightPlan.scrollCapPx, `spacious scrollCap (${spaciousPlan.scrollCapPx}) should relax above tight (${tightPlan.scrollCapPx})`);
+
+  // 3. Render DOM in tight mode and verify headers, grids, wrappers, and clipboard copy
+  elements.get("tableWrap").clientWidth = 900;
+  h.state.visibleColumns = new Set(allTestCols);
   h.renderEverything();
 
-  // Header cells stay at regular size without col-dense-value
   const headerCells = elements.get("tableHead").children[2].children;
   for (const th of headerCells) {
     assert.ok(!String(th.className || "").split(/\s+/).includes("col-dense-value"), "th must not receive col-dense-value");
   }
 
-  // Tighter widths at 11px scale allow slashed 6-char items and NFC/UWB keys to pair cleanly
-  const widthMap = h.computeTableColumnWidthMap(cols, h.state.rows);
-  assert.ok(widthMap["三电首任车主质保政策"] <= 168, `warranty width=${widthMap["三电首任车主质保政策"]}`);
-  assert.ok(widthMap["主动安全预警系统"] <= 205, `safety width=${widthMap["主动安全预警系统"]}`);
-  assert.ok(widthMap["远程控制"] <= 216, `remote width=${widthMap["远程控制"]}`);
-
   const renderedCols = Array.from(h.state.renderedTableColumns);
   const idxOf = (col) => renderedCols.indexOf(col);
   const bodyRows = elements.get("tableBody").children;
   const cells0 = bodyRows[0].children;
-  const cells1 = bodyRows[1].children;
-
-  // Non-dense columns never get col-dense-value or dense-cell-scroll
-  for (const col of ["车型名称", "官方指导价", "纯电续航(km)"]) {
-    const td = cells0[idxOf(col)];
-    assert.ok(!String(td.className || "").split(/\s+/).includes("col-dense-value"));
-    assert.equal(descendants(td).some((n) => n.className === "dense-cell-scroll"), false);
-  }
-
-  // Dense columns get col-dense-value on td
-  for (const col of ["整车质保", "三电首任车主质保政策", "主动安全预警系统", "蓝牙/数字钥匙", "远程控制"]) {
-    const td = cells0[idxOf(col)];
-    assert.ok(String(td.className || "").split(/\s+/).includes("col-dense-value"), `${col} td missing col-dense-value`);
-  }
+  const conflictRowIdx = h.state.lastRenderedTableRows.findIndex((r) => String(r["车型名称"]).includes("质保冲突版"));
+  assert.notEqual(conflictRowIdx, -1);
+  const conflictCells = bodyRows[conflictRowIdx].children;
 
   // Short single-line warranty ("4年或10万公里") and empty ("-") stay unwrapped directly on td
   assert.equal(descendants(cells0[idxOf("整车质保")]).some((n) => n.className === "dense-cell-scroll"), false);
   assert.equal(cells0[idxOf("整车质保")].textContent, "4年或10万公里");
-  assert.equal(descendants(cells1[idxOf("远程控制")]).some((n) => n.className === "dense-cell-scroll"), false);
-  assert.equal(cells1[idxOf("远程控制")].textContent, "-");
+  assert.equal(descendants(conflictCells[idxOf("远程控制")]).some((n) => n.className === "dense-cell-scroll"), false);
+  assert.equal(conflictCells[idxOf("远程控制")].textContent, "-");
 
-  // Long warranty wraps inside .dense-cell-scroll
+  // Long warranty and multi-source conflict wrap inside .dense-cell-scroll
   const longWarrantyBox = descendants(cells0[idxOf("三电首任车主质保政策")]).find((n) => n.className === "dense-cell-scroll");
   assert.ok(longWarrantyBox, "long warranty should render inside .dense-cell-scroll");
   assert.equal(longWarrantyBox.textContent, longWarranty);
 
-  // Conflicted warranty wraps warning + source values inside .dense-cell-scroll
-  const conflictTd = cells1[idxOf("整车质保")];
-  const conflictBox = descendants(conflictTd).find((n) => n.className === "dense-cell-scroll");
+  const conflictBox = descendants(conflictCells[idxOf("整车质保")]).find((n) => n.className === "dense-cell-scroll");
   assert.ok(conflictBox, "conflicted warranty should render inside .dense-cell-scroll");
   assert.ok(descendants(conflictBox).some((n) => n.className === "fact-warning"));
   assert.ok(descendants(conflictBox).some((n) => String(n.className).includes("fact-value")));
 
-  // Compact 11px layout pairs slashed remote items and NFC/UWB keys into 2 columns
-  const remoteLayout = h.compactList("远程控制", h.formatTableCellDisplayText("远程控制", h.state.rows[0]["远程控制"], h.state.rows[0]));
-  assert.ok(remoteLayout && remoteLayout.lines.some((pair) => pair.length === 2 && pair[0].includes("车况查询/诊断") && pair[1].includes("车辆定位/寻车")));
-  const keyLayout = h.compactList("蓝牙/数字钥匙", h.formatTableCellDisplayText("蓝牙/数字钥匙", h.state.rows[0]["蓝牙/数字钥匙"], h.state.rows[0]));
-  assert.ok(keyLayout && keyLayout.lines.some((pair) => pair.length === 2 && pair[0].includes("NFC") && pair[1].includes("UWB")));
-
-  // Multi-item 远程控制 / 主动安全预警系统 / 蓝牙/数字钥匙 keep exact .enum-cell-grid inside .dense-cell-scroll
-  for (const col of ["远程控制", "主动安全预警系统", "蓝牙/数字钥匙"]) {
+  // Multi-item 远程控制 / 外后视镜功能 / 主动安全预警系统 / 外观颜色 pack into .enum-cell-grid inside .dense-cell-scroll
+  for (const col of ["远程控制", "外后视镜功能", "主动安全预警系统", "外观颜色"]) {
     const td = cells0[idxOf(col)];
+    assert.ok(String(td.className || "").split(/\s+/).includes("col-dense-value"), `${col} missing col-dense-value`);
     const scrollBox = descendants(td).find((n) => n.className === "dense-cell-scroll");
-    assert.ok(scrollBox, `${col} should wrap enum grid inside .dense-cell-scroll`);
+    assert.ok(scrollBox, `${col} should wrap tall enum grid inside .dense-cell-scroll`);
     const grid = descendants(scrollBox).find((n) => n.className === "enum-cell-grid");
     assert.ok(grid, `${col} must preserve exact enum-cell-grid className`);
-    assert.ok(grid.children.length >= 4, `${col} should render all enum items inside grid`);
+    assert.ok(grid.children.length >= 6, `${col} should render all items inside grid`);
     const copied = h.gridText({
       querySelector: () => null,
       innerText: grid.children.map((n) => n.textContent).join("\n")
@@ -10731,15 +10726,61 @@ test("dense multi-enum and warranty columns use compact font, tighter widths, an
     assert.ok(copied.includes(" | "), `${col} gridText copy must join multiline items cleanly`);
   }
 
-  // CSS rules live strictly after /* END cars-data-core */ with legible 11px desktop / 12px mobile sizing & scrollbars
+  // Spacious 3/4-column grid upgrade renders data-grid-cols on .enum-cell-grid; mobile viewport stays capped at 2 cols
+  const mobilePlan = h.planTableLayout(fewCols, h.state.rows, 600);
+  assert.equal(mobilePlan.gridCols["远程控制"], 2, "mobile viewport must cap enum grid at 2 columns");
+
+  elements.get("tableWrap").clientWidth = 1400;
+  h.state.visibleColumns = new Set(fewCols);
+  h.renderEverything();
+  const spaciousCols = Array.from(h.state.renderedTableColumns);
+  const spaciousRemoteTd = elements.get("tableBody").children[0].children[spaciousCols.indexOf("远程控制")];
+  const spaciousGrid = descendants(spaciousRemoteTd).find((n) => n.className === "enum-cell-grid");
+  assert.ok(spaciousGrid && Number(spaciousGrid.dataset.gridCols) >= 3, "spacious view must render 3+ col enum grid");
+
+  // 4. syncRowScrollCaps accounts for sibling top offset, expands to fill taller rows, and resets cleanly on reflow
+  const mockBox = {
+    style: { maxHeight: "999px" },
+    clientHeight: 62,
+    scrollHeight: 118,
+    getBoundingClientRect: () => ({ top: 24, height: 62 })
+  };
+  const mockTd = {
+    dataset: {},
+    classList: { contains: (c) => c === "col-dense-value" },
+    getBoundingClientRect: () => ({ top: 10, height: 110 })
+  };
+  mockBox.parentNode = mockTd;
+  const mockTbody = {
+    getBoundingClientRect: () => ({ height: 400 }),
+    children: [{ querySelectorAll: () => [mockBox] }]
+  };
+  h.syncRowScrollCaps(mockTbody, 0, true);
+  assert.equal(mockBox.style.maxHeight, "91px", "scroll box must respect sibling topOffset (14px) + bottom padding (5px) without dead blank space");
+
+  // When content no longer overflows after resetExisting, stale inline maxHeight stays cleared
+  const mockBoxNoOverflow = {
+    style: { maxHeight: "95px" },
+    clientHeight: 58,
+    scrollHeight: 58,
+    getBoundingClientRect: () => ({ top: 14, height: 58 })
+  };
+  mockBoxNoOverflow.parentNode = mockTd;
+  h.syncRowScrollCaps({ getBoundingClientRect: () => ({ height: 400 }), children: [{ querySelectorAll: () => [mockBoxNoOverflow] }] }, 0, true);
+  assert.equal(mockBoxNoOverflow.style.maxHeight, "", "resetExisting must clear stale inline maxHeight when box no longer overflows");
+
+  // 5. CSS rules stay strictly after /* END cars-data-core */
   const css = fs.readFileSync(path.join(__dirname, "..", "docs", "styles.css"), "utf8").replace(/\r\n?/g, "\n");
   const coreEnd = css.indexOf("/* END cars-data-core */");
   assert.notEqual(coreEnd, -1);
   const customCss = css.slice(coreEnd);
-  assert.doesNotMatch(css.slice(0, coreEnd), /col-dense-value|dense-cell-scroll/);
+  assert.doesNotMatch(css.slice(0, coreEnd), /col-dense-value|dense-cell-scroll|table-fit-content/);
+  assert.match(customCss, /#carTable\.table-fit-content\s*\{[^}]*min-width:\s*0/s);
+  assert.match(customCss, /#tableBody td \.enum-cell-grid\[data-grid-cols="3"\]/);
+  assert.match(customCss, /#tableBody td \.enum-cell-grid\[data-grid-cols="4"\]/);
   assert.match(customCss, /#tableBody td\.col-dense-value\s*\{[^}]*font-size:\s*11px/s);
-  assert.match(customCss, /#tableBody td\.col-dense-value \.dense-cell-scroll\s*\{[^}]*max-height:\s*62px[^}]*overflow-y:\s*auto/s);
+  assert.match(customCss, /#tableBody td \.dense-cell-scroll\s*\{[^}]*max-height:\s*var\(--dense-scroll-max, 62px\)[^}]*overflow-y:\s*auto/s);
   const mobile720 = customCss.slice(customCss.indexOf("@media (max-width: 720px)"));
   assert.match(mobile720, /#tableBody td\.col-dense-value[^{]*\{[^}]*font-size:\s*12px/s);
-  assert.match(mobile720, /#tableBody td\.col-dense-value \.dense-cell-scroll\s*\{[^}]*max-height:\s*72px/s);
+  assert.match(mobile720, /#tableBody td \.dense-cell-scroll\s*\{[^}]*max-height:\s*var\(--dense-scroll-max-mobile, 76px\)/s);
 });

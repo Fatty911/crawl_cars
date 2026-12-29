@@ -1494,6 +1494,8 @@ const CarsCore = (() => {
     tableDisplayMode: document.getElementById("tableDisplayMode"),
     applyPageSize: document.getElementById("applyPageSize"),
     tableRenderStatus: document.getElementById("tableRenderStatus"),
+    tableWrap: document.getElementById("tableWrap"),
+    carTable: document.getElementById("carTable"),
     tableHead: document.getElementById("tableHead"),
     tableBody: document.getElementById("tableBody"),
     emptyState: document.getElementById("emptyState"),
@@ -10879,53 +10881,256 @@ const CarsCore = (() => {
     return Math.ceil(Math.max(line1, line2)) + 24;
   }
 
-  var DENSE_TABLE_VALUE_COLUMNS = new Set([
-    "主动安全预警系统",
-    KEY_TYPES,
-    "遥控钥匙类型",
-    "钥匙类型",
-    "智能钥匙",
-    "远程控制",
-    "手机App远程控制",
-    "手机APP远程功能",
-    "手机远程控制",
-    "远程控制功能",
-    "远程操控"
-  ]);
   var DENSE_TABLE_VALUE_FONT_SCALE = 11 / 13;
+  var COLOR_LIST_COLUMNS = new Set(["外观颜色", "内饰颜色"]);
+  var BASELINE_DENSE_COLUMN_RE = /^(?:主动安全预警系统|遥控钥匙类型|钥匙类型|智能钥匙|远程控制|手机App远程控制|手机APP远程功能|手机远程控制|远程控制功能|远程操控|外后视镜功能|电子外后视镜功能|主座椅调节方式|副座椅调节方式|语音识别控制系统|大灯功能|外观颜色|内饰颜色)$|质保政策|保修期限|(?:整车|电池组|三电(?:系统)?|电驱系统|电控系统|核心零部件)质保/;
 
-  function isDenseTableValueColumn(column) {
-    var name = String(column || "").trim();
-    return DENSE_TABLE_VALUE_COLUMNS.has(name) ||
-      /质保政策|保修期限|(?:整车|电池组|三电(?:系统)?|电驱系统|电控系统|核心零部件)质保/.test(name);
+  function sortedQuantile(values, q) {
+    if (!values || !values.length) { return 0; }
+    var sorted = values.slice().sort(function (a, b) { return a - b; });
+    if (sorted.length < 8) { return sorted[sorted.length - 1]; }
+    return sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * q))];
   }
 
-  function computeTableColumnWidthMap(visibleColumns, rows) {
-    var sample = (rows || []).slice(0, 120);
-    var widths = {};
+  function columnNeedsCompactFont(column, stats, spacious) {
+    if (!stats || !stats.count || column === "车型名称" || isNumericColumn(column)) { return false; }
+    var heavyItems = stats.p90Items >= 4 || (stats.p50Items >= 3 && stats.maxItems >= 4) || stats.maxItems >= 6;
+    var mediumItems = stats.p90Items >= 3 || (stats.p50Items >= 2 && stats.maxItems >= 4);
+    var heavyText = stats.p85LinePx >= 260 || (stats.p50LinePx >= 200 && stats.maxLinePx >= 280);
+    var mediumText = stats.p85LinePx >= 210 || (stats.p50LinePx >= 170 && stats.maxLinePx >= 230);
+    if (spacious) { return heavyItems || heavyText; }
+    return mediumItems || mediumText;
+  }
+
+  function collectTableColumnStats(visibleColumns, sample) {
+    var statsMap = new Map();
     visibleColumns.forEach(function (column) {
-      var dense = isDenseTableValueColumn(column);
+      var lineWidths = [];
+      var itemCounts = [];
+      var totalVisuals = [];
+      var formattedSamples = [];
+      for (var i = 0; i < sample.length; i += 1) {
+        var row = sample[i];
+        var raw = column === "车型名称"
+          ? formatTableModelDisplayName(row, visibleColumns)
+          : row[column];
+        if (raw == null || raw === "" || raw === "-") { continue; }
+        var formatted = String(column === "车型名称" ? raw : formatTableCellDisplayText(column, raw, row));
+        formattedSamples.push(formatted);
+        var parts = formatted.split("\n");
+        var maxLinePx = 0;
+        var totalPx = 0;
+        for (var j = 0; j < parts.length; j += 1) {
+          var partPx = visualTextWidthPx(parts[j]);
+          if (partPx > maxLinePx) { maxLinePx = partPx; }
+          totalPx += partPx;
+        }
+        var note = column !== "车型名称" && row[AUDIT] && row[AUDIT].notes && row[AUDIT].notes.get(column);
+        var itemCount = parts.length;
+        if (flagged(note)) {
+          var factLen = (note.presentation ? note.presentation.length : (note.facts ? note.facts.length : 0)) + 1;
+          if (factLen > itemCount) { itemCount = factLen; }
+        }
+        lineWidths.push(maxLinePx);
+        itemCounts.push(itemCount);
+        totalVisuals.push(totalPx);
+      }
+      statsMap.set(column, {
+        count: lineWidths.length,
+        p50LinePx: sortedQuantile(lineWidths, 0.5),
+        p85LinePx: sortedQuantile(lineWidths, 0.85),
+        p90LinePx: sortedQuantile(lineWidths, 0.9),
+        maxLinePx: lineWidths.length ? Math.max.apply(null, lineWidths) : 0,
+        p50Items: sortedQuantile(itemCounts, 0.5),
+        p90Items: sortedQuantile(itemCounts, 0.9),
+        maxItems: itemCounts.length ? Math.max.apply(null, itemCounts) : 0,
+        p85TotalPx: sortedQuantile(totalVisuals, 0.85),
+        p90TotalPx: sortedQuantile(totalVisuals, 0.9),
+        formattedSamples: formattedSamples
+      });
+    });
+    return statsMap;
+  }
+
+  function measureColumnWidths(visibleColumns, statsMap, denseSet) {
+    var widths = {};
+    var hasGrid = {};
+    visibleColumns.forEach(function (column) {
+      var stats = statsMap.get(column);
+      var dense = denseSet.has(column);
       var scale = dense ? DENSE_TABLE_VALUE_FONT_SCALE : 1;
       var minPx = column === DRIVING_ASSIST_TOPS_COLUMN ? 116 : isNumericColumn(column) ? 50 : 52;
       var maxPx = column === "车型名称" ? 250 : dense ? 168 : 185;
       var contentPx = idealTwoLineHeaderPx(column);
-      for (var i = 0; i < sample.length; i += 1) {
-        var raw = column === "车型名称"
-          ? formatTableModelDisplayName(sample[i], visibleColumns)
-          : sample[i][column];
-        if (raw == null || raw === "" || raw === "-") { continue; }
-        var formatted = formatTableCellDisplayText(column, raw, sample[i]);
-        var layout=compactList(column,String(formatted));
-        if (layout) { contentPx=Math.max(contentPx,layout.width); maxPx=Math.max(maxPx,layout.width); }
-        var cellLines = String(formatted).split("\n");
-        for (var j = 0; j < cellLines.length; j += 1) {
-          var cellPx = visualTextWidthPx(cellLines[j]) * scale + (dense ? 18 : 14);
-          if (cellPx > contentPx) { contentPx = cellPx; }
+      if (stats && stats.count) {
+        var lineTarget = stats.p90LinePx * scale + (dense ? 18 : 14);
+        if (lineTarget > contentPx) { contentPx = lineTarget; }
+        var layoutWidths = [];
+        for (var i = 0; i < stats.formattedSamples.length; i += 1) {
+          var layout = compactList(column, stats.formattedSamples[i], { scale: scale, maxCols: 2 });
+          if (layout) { layoutWidths.push(layout.width); }
+        }
+        if (layoutWidths.length) {
+          hasGrid[column] = true;
+          var p90GridW = sortedQuantile(layoutWidths, 0.9);
+          if (p90GridW > contentPx) { contentPx = p90GridW; }
+          if (p90GridW > maxPx) { maxPx = p90GridW; }
         }
       }
       widths[column] = Math.max(minPx, Math.min(maxPx, Math.ceil(contentPx)));
     });
-    return widths;
+    return { widths: widths, hasGrid: hasGrid };
+  }
+
+  function currentTableViewportWidth() {
+    if (els.tableWrap && typeof els.tableWrap.clientWidth === "number" && els.tableWrap.clientWidth > 0) {
+      return els.tableWrap.clientWidth;
+    }
+    return 0;
+  }
+
+  function planTableLayout(visibleColumns, rows, viewportWidth) {
+    var cols = visibleColumns || [];
+    var sample = (rows || []).slice(0, 120);
+    var detailsColumn = cols.indexOf("车型名称") !== -1 ? "车型名称" : cols[0];
+    var statsMap = collectTableColumnStats(cols, sample);
+    var denseSet = new Set();
+    cols.forEach(function (column) {
+      if (column !== detailsColumn && columnNeedsCompactFont(column, statsMap.get(column), false)) {
+        denseSet.add(column);
+      }
+    });
+    var measured = measureColumnWidths(cols, statsMap, denseSet);
+    var widths = measured.widths;
+    var hasGrid = measured.hasGrid;
+    var vp = typeof viewportWidth === "number" ? viewportWidth : currentTableViewportWidth();
+    var totalWidth = cols.reduce(function (sum, col) { return sum + (widths[col] || 0); }, 0);
+    var spacious = Boolean(vp > 720 && cols.length > 0 && totalWidth < vp - 8);
+    var fitContent = false;
+
+    if (spacious) {
+      var relaxedDense = new Set();
+      cols.forEach(function (column) {
+        if (column !== detailsColumn && columnNeedsCompactFont(column, statsMap.get(column), true)) {
+          relaxedDense.add(column);
+        }
+      });
+      var relaxed = measureColumnWidths(cols, statsMap, relaxedDense);
+      var relaxedTotal = cols.reduce(function (sum, col) { return sum + (relaxed.widths[col] || 0); }, 0);
+      if (relaxedTotal <= vp) {
+        denseSet = relaxedDense;
+        widths = relaxed.widths;
+        hasGrid = relaxed.hasGrid;
+        totalWidth = relaxedTotal;
+      }
+
+      var slack = Math.max(0, vp - totalWidth - Math.max(24, cols.length * 4));
+      if (slack > 8) {
+        var candidates = [];
+        cols.forEach(function (column) {
+          var stats = statsMap.get(column);
+          if (!stats || !stats.count) { return; }
+          var dense = denseSet.has(column);
+          var scale = dense ? DENSE_TABLE_VALUE_FONT_SCALE : 1;
+          var capExtra = 0;
+          var weight = 0;
+          if (column === "车型名称") {
+            capExtra = Math.min(170, Math.max(0, Math.ceil(stats.maxLinePx + 24) - widths[column]));
+            weight = capExtra > 0 ? 2 : 0;
+          } else if (!isNumericColumn(column)) {
+            if (stats.p90Items >= 3 || hasGrid[column]) {
+              var idealCols = Math.min(4, Math.max(2, Math.ceil(stats.p90Items / 2)));
+              var targetGridW = Math.min(440, Math.max(widths[column], Math.ceil(idealCols * (Math.min(stats.p90LinePx, 108) * scale + 10) + 28)));
+              capExtra = Math.max(0, targetGridW - widths[column]);
+              weight = capExtra > 0 ? Math.max(2, stats.p90Items * 1.6) : 0;
+            } else if (stats.maxLinePx * scale + 18 > widths[column] || stats.p85TotalPx * scale + 18 > widths[column]) {
+              var targetTextW = Math.min(360, Math.max(widths[column], Math.ceil(Math.max(stats.p90LinePx, stats.p85TotalPx) * scale + 24)));
+              capExtra = Math.max(0, targetTextW - widths[column]);
+              weight = capExtra > 0 ? Math.max(1.5, (stats.p90LinePx * scale) / 60) : 0;
+            }
+          }
+          if (capExtra > 0 && weight > 0) {
+            candidates.push({ column: column, capExtra: capExtra, added: 0, weight: weight });
+          }
+        });
+        for (var pass = 0; pass < 3 && slack >= 4; pass += 1) {
+          var active = candidates.filter(function (item) { return item.added < item.capExtra; });
+          if (!active.length) { break; }
+          var weightSum = active.reduce(function (sum, item) { return sum + item.weight; }, 0);
+          var used = 0;
+          active.forEach(function (item) {
+            var share = Math.min(item.capExtra - item.added, Math.floor((slack * item.weight) / weightSum));
+            if (share > 0) {
+              item.added += share;
+              widths[item.column] += share;
+              used += share;
+            }
+          });
+          if (!used) { break; }
+          slack -= used;
+        }
+        totalWidth = cols.reduce(function (sum, col) { return sum + (widths[col] || 0); }, 0);
+      }
+      fitContent = totalWidth <= vp;
+    }
+
+    var gridCols = {};
+    var isMobileVp = vp > 0 && vp <= 720;
+    cols.forEach(function (column) {
+      var w = widths[column] || 0;
+      gridCols[column] = isMobileVp ? 2 : (w >= 360 ? 4 : w >= 270 ? 3 : 2);
+    });
+
+    // Dynamic vertical scroll cap matched to anchor row height & current visible column mix
+    var anchorHeights = [];
+    var modelW = widths["车型名称"] || 250;
+    for (var r = 0; r < sample.length; r += 1) {
+      var rowH = 32;
+      if (widths["车型名称"]) {
+        var title = formatTableModelDisplayName(sample[r], cols);
+        var titleLines = Math.max(1, Math.ceil(visualTextWidthPx(title) / Math.max(80, modelW - 16)));
+        rowH = Math.max(rowH, titleLines * 18.5);
+      }
+      anchorHeights.push(rowH);
+    }
+    var anchorH = anchorHeights.length ? sortedQuantile(anchorHeights, 0.75) : 38;
+    var nonIdentityCount = Math.max(1, cols.length - (cols.indexOf("车型名称") !== -1 ? 1 : 0));
+    var denseRatio = denseSet.size / nonIdentityCount;
+    var scrollCapPx = spacious
+      ? Math.max(78, Math.min(108, Math.round(anchorH + 46)))
+      : denseRatio >= 0.45
+        ? Math.max(66, Math.min(82, Math.round(anchorH + 26)))
+        : Math.max(58, Math.min(70, Math.round(anchorH + 20)));
+
+    return {
+      widths: widths,
+      denseColumns: denseSet,
+      gridCols: gridCols,
+      hasGrid: hasGrid,
+      scrollCapPx: scrollCapPx,
+      scrollCapMobilePx: Math.max(72, scrollCapPx + 12),
+      spacious: spacious,
+      fitContent: fitContent,
+      viewportWidth: vp
+    };
+  }
+
+  function isDenseTableValueColumn(column, rows) {
+    if (rows === undefined && state.tableLayoutPlan && state.tableLayoutPlan.denseColumns &&
+        state.renderedTableColumns && state.renderedTableColumns.indexOf(column) !== -1) {
+      return state.tableLayoutPlan.denseColumns.has(column);
+    }
+    var sample = (rows || state.lastRenderedTableRows || state.rows || []).slice(0, 120);
+    if (!sample.length) {
+      var name = String(column || "").trim();
+      return name === KEY_TYPES || BASELINE_DENSE_COLUMN_RE.test(name);
+    }
+    var stats = collectTableColumnStats([column], sample).get(column);
+    return columnNeedsCompactFont(column, stats, false);
+  }
+
+  function computeTableColumnWidthMap(visibleColumns, rows, viewportWidth) {
+    return planTableLayout(visibleColumns, rows, viewportWidth).widths;
   }
 
   function applyColumnWidthStyle(cell, widthPx) {
@@ -13853,39 +14058,67 @@ const CarsCore = (() => {
 
   // Pair adjacent short list members. Never split compounds or reorder an
   // option past a longer item. Width is planned with the same rule as layout.
-  function compactList(column, text) {
-    if (!text.includes("\n") || !(isEnumList(column) || STACKED_EQUIPMENT.has(column) || LIST_DISPLAY.has(column)) ||
+  function compactList(column, text, options) {
+    if (!text.includes("\n") || !(isEnumList(column) || STACKED_EQUIPMENT.has(column) || LIST_DISPLAY.has(column) || COLOR_LIST_COLUMNS.has(column)) ||
         /芯片|型号|算力|质保|来源|名称/.test(column) || /(?:汽车之家|懂车帝|易车)[:：]/.test(text)) { return null; }
-    var items=text.split("\n");
-    if (items.length<3 && column!=="导航辅助驾驶") { return null; }
-    var scale=isDenseTableValueColumn(column) ? DENSE_TABLE_VALUE_FONT_SCALE : 1;
-    var lines=[], width=0;
+    var items = text.split("\n");
+    var opts = options || {};
+    var allowPairTwo = Boolean(opts.allowPairTwo);
+    if (items.length < 3 && column !== "导航辅助驾驶" && !(allowPairTwo && items.length === 2)) { return null; }
+    var scale = typeof opts.scale === "number" ? opts.scale
+      : (isDenseTableValueColumn(column) ? DENSE_TABLE_VALUE_FONT_SCALE : 1);
+    var maxCols = Math.max(2, Math.min(4, opts.maxCols || 2));
+    var maxWidth = opts.maxWidth || (maxCols === 2 ? 232 : maxCols === 3 ? 360 : 460);
+    var lines = [], width = 0, usedCols = 2;
     function short(value) {
-      return value && visualTextWidthPx(value.replace(/^[○●？×]\s*/,"").replace(/[／/]/g,""))*scale<=78 && !/[（）()]/.test(value);
+      return value && visualTextWidthPx(value.replace(/^[○●？×]\s*/, "").replace(/[／/]/g, "")) * scale <= 78 && !/[（）()]/.test(value);
     }
-    for (var i=0; i<items.length; i++) {
-      var first=items[i], second=items[i+1];
-      var pair=short(first) && short(second);
-      var size=pair ? Math.ceil(2*Math.max(visualTextWidthPx(first),visualTextWidthPx(second))*scale+32) : 0;
-      if (pair && size<=232) {
-        width=Math.max(width,size);
-        lines.push([first,second]); i++;
-      } else { lines.push([first]); }
+    for (var i = 0; i < items.length; i += 1) {
+      if (!short(items[i])) {
+        lines.push([items[i]]);
+        continue;
+      }
+      var group = [items[i]];
+      var maxItemPx = visualTextWidthPx(items[i]);
+      while (group.length < maxCols && i + 1 < items.length && short(items[i + 1])) {
+        var nextMax = Math.max(maxItemPx, visualTextWidthPx(items[i + 1]));
+        var nextCols = group.length + 1;
+        var nextSize = Math.ceil(nextCols * nextMax * scale + 24 + (nextCols - 1) * 8);
+        if (nextSize > maxWidth) { break; }
+        group.push(items[i + 1]);
+        maxItemPx = nextMax;
+        i += 1;
+      }
+      if (group.length >= 2) {
+        var rowSize = Math.ceil(group.length * maxItemPx * scale + 24 + (group.length - 1) * 8);
+        width = Math.max(width, rowSize);
+        if (group.length > usedCols) { usedCols = group.length; }
+      }
+      lines.push(group);
     }
-    return width ? {lines,width} : null;
+    return width ? { lines: lines, width: width, cols: usedCols } : null;
   }
 
   function renderCompactList(td, layout, column) {
-    var list=document.createElement("div");
-    list.className="enum-cell-grid";
+    var list = document.createElement("div");
+    list.className = "enum-cell-grid";
+    var cols = layout.cols || 2;
+    if (cols > 2) {
+      list.dataset.gridCols = String(cols);
+    }
+    var prevPartial = false;
     layout.lines.forEach(function (line) {
-      line.forEach(function (text) {
-        var span=document.createElement("span");
-        span.className="equipment-line"+(line.length===1 ? " enum-cell-wide" : "")+
+      line.forEach(function (text, idx) {
+        var span = document.createElement("span");
+        span.className = "equipment-line" + (line.length === 1 ? " enum-cell-wide" : "") +
           (text.startsWith("○") ? " equipment-optional" : text.startsWith("？") ? " equipment-unknown" : "");
-        span.textContent=text;
+        if (idx === 0 && prevPartial && line.length > 1 && span.style) {
+          span.style.gridColumnStart = "1";
+        }
+        span.textContent = text;
         list.appendChild(span);
       });
+      prevPartial = cols > 2 && line.length > 1 && line.length < cols;
     });
     td.appendChild(list);
   }
@@ -13928,7 +14161,7 @@ const CarsCore = (() => {
     }
   }
 
-  function renderFactCell(td, text, note, row, column, width) {
+  function renderFactCell(td, text, note, row, column, width, cellMeta) {
     if (text==="-" && TIRE_SPEC_COLUMNS.has(column) && !flagged(note)) {
       var missingSize=document.createElement("span");
       missingSize.className="equipment-status";
@@ -13971,15 +14204,51 @@ const CarsCore = (() => {
         td.appendChild(badge);
       }
     }
-    function denseCellScrollTarget(layout) {
-      if (!isDenseTableValueColumn(column)) { return td; }
-      var textStr = String(text == null ? "" : text);
-      var usableWidth = Math.max(96, (width || 160) - 14);
+    var isDense = Boolean(cellMeta ? cellMeta.dense : (td.classList && td.classList.contains("col-dense-value")));
+    var fontScale = isDense ? DENSE_TABLE_VALUE_FONT_SCALE : 1;
+    var gridCols = (cellMeta && cellMeta.gridCols) || 2;
+    var allowPairTwo = Boolean(cellMeta && cellMeta.hasGrid);
+    var usableW = Math.max(48, (width || 160) - (isDense ? 16 : 14));
+
+    function estimateWrappedLines(str, boxW) {
+      var parts = String(str == null ? "" : str).split("\n");
+      var total = 0;
+      for (var p = 0; p < parts.length; p += 1) {
+        total += Math.max(1, Math.ceil((visualTextWidthPx(parts[p]) * fontScale) / boxW));
+      }
+      return total;
+    }
+
+    function denseCellScrollTarget(layout, isConflict, conflictLines) {
+      var estLines = 0;
+      if (isConflict) {
+        estLines = 1;
+        for (var ci = 0; ci < conflictLines.length; ci += 1) {
+          estLines += estimateWrappedLines(conflictLines[ci], usableW);
+        }
+      } else if (layout && width >= layout.width) {
+        var cols = layout.cols || 2;
+        var colW = Math.max(36, (usableW - (cols - 1) * 6) / cols);
+        for (var li = 0; li < layout.lines.length; li += 1) {
+          var grp = layout.lines[li];
+          if (grp.length === 1) {
+            estLines += estimateWrappedLines(grp[0], usableW);
+          } else {
+            var maxH = 1;
+            for (var gi = 0; gi < grp.length; gi += 1) {
+              var h = estimateWrappedLines(grp[gi], colW);
+              if (h > maxH) { maxH = h; }
+            }
+            estLines += maxH;
+          }
+        }
+      } else {
+        estLines = estimateWrappedLines(text, usableW);
+      }
       var needsScroll = Boolean(
-        flagged(note) ||
-        (layout && width >= layout.width) ||
-        textStr.indexOf("\n") !== -1 ||
-        visualTextWidthPx(textStr) * DENSE_TABLE_VALUE_FONT_SCALE > usableWidth * 1.5
+        estLines >= 4 ||
+        (isConflict && estLines >= 3) ||
+        (isDense && estLines >= 3 && (String(text || "").indexOf("\n") !== -1 || visualTextWidthPx(String(text || "")) * fontScale > usableW * 2.1))
       );
       if (!needsScroll) { return td; }
       var box = document.createElement("div");
@@ -13988,45 +14257,65 @@ const CarsCore = (() => {
       return box;
     }
     if (flagged(note) && !(column==="导航辅助驾驶" && row[ROAD_FACTS])) {
-      var target = denseCellScrollTarget(null);
+      var conflictEntries = [];
+      if ((TIRE_SPEC_COLUMNS.has(column) || note.atomicList) && text && text !== "-") {
+        conflictEntries = [{ raw: text, rendered: text }];
+      } else if (note.presentation) {
+        conflictEntries = note.presentation.map(function (line) {
+          return { raw: line, rendered: presentEquipment(column, describeAvailability(column, line)) };
+        });
+      } else {
+        var uniqueConflictLines = Array.from(new Set(note.facts.map(function (f) {
+          return f.source + "：" + (note.column === "官方指导价" ? normalizePriceText(f.text)
+            : note.column === "上市时间" ? displayListingMonths(f.text) : markedEquipment(note.column, f.text, row, f.source));
+        })));
+        conflictEntries = uniqueConflictLines.map(function (line) {
+          return {
+            raw: line,
+            rendered: presentEquipment(column, describeAvailability(column, layoutCell(note.column, equipmentDisplayText(note.column, line))))
+          };
+        });
+      }
+      var target = denseCellScrollTarget(null, true, conflictEntries.map(function (entry) { return entry.rendered; }));
       var label = document.createElement("strong");
       label.className = "fact-warning";
       label.textContent = "⚠ " + note.status;
       target.appendChild(label);
-      if ((TIRE_SPEC_COLUMNS.has(column) || note.atomicList) && text && text!=="-") {
-        var options=document.createElement("div");
-        options.className="fact-value";
-        renderEquipmentText(options,text,column);
+      if ((TIRE_SPEC_COLUMNS.has(column) || note.atomicList) && text && text !== "-") {
+        var options = document.createElement("div");
+        options.className = "fact-value";
+        renderEquipmentText(options, text, column);
         target.appendChild(options);
         return;
       }
       if (note.presentation) {
-        note.presentation.forEach(function (line) {
+        conflictEntries.forEach(function (entry) {
           var reading = document.createElement("div");
           reading.className = "fact-value";
-          renderEquipmentText(reading,presentEquipment(column,describeAvailability(column,line)),column);
+          renderEquipmentText(reading, entry.rendered, column);
           target.appendChild(reading);
         });
         return;
       }
-      var lines = new Set(note.facts.map(function (f) {
-        return f.source + "：" + (note.column === "官方指导价" ? normalizePriceText(f.text)
-          : note.column === "上市时间" ? displayListingMonths(f.text) : markedEquipment(note.column, f.text, row, f.source));
-      }));
-      lines.forEach(function (line) {
+      conflictEntries.forEach(function (entry) {
         var div = document.createElement("div");
         div.className = "fact-value";
-        if (note.corroborated?.some(f=>line===f.source+"："+f.text)) {
-          div.className+=" fact-corroborated";
-          div.title="同版本配置表与该来源一致，保留其他来源差异";
+        if (note.corroborated?.some(f => entry.raw === f.source + "：" + f.text)) {
+          div.className += " fact-corroborated";
+          div.title = "同版本配置表与该来源一致，保留其他来源差异";
         }
-        renderEquipmentText(div,presentEquipment(column,describeAvailability(column,layoutCell(note.column,equipmentDisplayText(note.column,line)))),column);
+        renderEquipmentText(div, entry.rendered, column);
         target.appendChild(div);
       });
     } else {
-      var layout=compactList(column,text);
-      var container = denseCellScrollTarget(layout);
-      if (layout && width>=layout.width) { renderCompactList(container,layout,column); }
+      var layout = compactList(column, text, {
+        scale: fontScale,
+        maxWidth: width || (gridCols === 2 ? 232 : 360),
+        maxCols: gridCols,
+        allowPairTwo: allowPairTwo
+      });
+      var container = denseCellScrollTarget(layout, false, []);
+      if (layout && width >= layout.width) { renderCompactList(container, layout, column); }
       else { renderEquipmentText(container, text, column); }
     }
   }
@@ -14141,21 +14430,112 @@ const CarsCore = (() => {
     });
   }
 
+  function syncRowScrollCaps(tbody, fromIndex, resetExisting) {
+    if (!tbody || !tbody.children || typeof tbody.getBoundingClientRect !== "function") { return; }
+    var rows = tbody.children;
+    var start = Math.max(0, fromIndex || 0);
+    if (resetExisting) {
+      for (var r = start; r < rows.length; r += 1) {
+        var rowEl = rows[r];
+        if (!rowEl || typeof rowEl.querySelectorAll !== "function") { continue; }
+        var clearBoxes = rowEl.querySelectorAll(".dense-cell-scroll");
+        for (var c = 0; c < clearBoxes.length; c += 1) {
+          if (clearBoxes[c].style && clearBoxes[c].style.maxHeight) {
+            clearBoxes[c].style.maxHeight = "";
+          }
+        }
+      }
+    }
+    var updates = [];
+    for (var i = start; i < rows.length; i += 1) {
+      var tr = rows[i];
+      if (!tr || typeof tr.querySelectorAll !== "function") { continue; }
+      var boxes = tr.querySelectorAll(".dense-cell-scroll");
+      if (!boxes.length) { continue; }
+      for (var j = 0; j < boxes.length; j += 1) {
+        var box = boxes[j];
+        var td = box.parentNode;
+        if (!td || typeof td.getBoundingClientRect !== "function") { continue; }
+        var tdRect = td.getBoundingClientRect();
+        var boxRect = box.getBoundingClientRect();
+        var hasSourceFooter = Boolean(td.dataset && td.dataset.fieldSource);
+        var denseCell = Boolean(td.classList && td.classList.contains("col-dense-value"));
+        var hasTopCoords = typeof boxRect.top === "number" && typeof tdRect.top === "number";
+        var topUsed = hasTopCoords ? Math.max(0, Math.ceil(boxRect.top - tdRect.top)) : (denseCell ? 4 : 5);
+        var padBottom = denseCell ? 5 : 6;
+        var footerH = hasSourceFooter ? 15 : 0;
+        var avail = Math.floor(tdRect.height - topUsed - padBottom - footerH);
+        if (avail > boxRect.height + 2 && box.scrollHeight > box.clientHeight + 1) {
+          updates.push({ box: box, maxH: avail });
+        }
+      }
+    }
+    for (var k = 0; k < updates.length; k += 1) {
+      updates[k].box.style.maxHeight = updates[k].maxH + "px";
+    }
+  }
+
+  function tableLayoutPlansEqual(a, b, columns) {
+    if (!a || !b) { return false; }
+    if (a.spacious !== b.spacious || a.fitContent !== b.fitContent || a.scrollCapPx !== b.scrollCapPx) { return false; }
+    for (var i = 0; i < columns.length; i += 1) {
+      var col = columns[i];
+      if ((a.widths[col] || 0) !== (b.widths[col] || 0) ||
+          (a.gridCols[col] || 2) !== (b.gridCols[col] || 2) ||
+          a.denseColumns.has(col) !== b.denseColumns.has(col)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function applyTableLayoutVars(plan) {
+    if (els.tableBody && els.tableBody.style && typeof els.tableBody.style.setProperty === "function") {
+      els.tableBody.style.setProperty("--dense-scroll-max", plan.scrollCapPx + "px");
+      els.tableBody.style.setProperty("--dense-scroll-max-mobile", plan.scrollCapMobilePx + "px");
+    }
+    if (els.carTable && els.carTable.classList && typeof els.carTable.classList.toggle === "function") {
+      els.carTable.classList.toggle("table-fit-content", Boolean(plan.fitContent));
+    }
+  }
+
+  function refreshTableLayoutForViewport() {
+    if (state.mode !== "table") { return; }
+    var vp = currentTableViewportWidth();
+    var prevPlan = state.tableLayoutPlan;
+    var prevVp = prevPlan ? prevPlan.viewportWidth : 0;
+    if (vp > 0 && Math.abs(vp - prevVp) >= 24 && state.lastRenderedTableRows && state.renderedTableColumns) {
+      var nextPlan = planTableLayout(state.renderedTableColumns, state.lastRenderedTableRows, vp);
+      if (!tableLayoutPlansEqual(prevPlan, nextPlan, state.renderedTableColumns)) {
+        renderTableBody(state.lastFilteredTableRows || state.lastRenderedTableRows, state.renderedTableColumns, false);
+        return;
+      }
+      state.tableLayoutPlan = nextPlan;
+    }
+    syncTableHeaderOffsets();
+    syncRowScrollCaps(els.tableBody, 0, true);
+  }
+
   function renderTableBody(rows, visibleColumns, refreshHeader) {
     if (clearCellSelection) { clearCellSelection(); }
     var epoch = ++state.tableRenderEpoch;
     visibleColumns = visibleColumns || visibleResultColumns(rows);
     var all = state.tableDisplayMode === "all";
-    var windowRows = CarsCore.pageWindow(rows.length,state.page,state.pageSize,all);
-    var pageRows = all ? rows : rows.slice(windowRows.start,windowRows.end);
+    var windowRows = CarsCore.pageWindow(rows.length, state.page, state.pageSize, all);
+    var pageRows = all ? rows : rows.slice(windowRows.start, windowRows.end);
+    state.lastFilteredTableRows = rows;
     state.lastRenderedTableRows = pageRows;
-    var widthMap = computeTableColumnWidthMap(visibleColumns, pageRows);
+    var plan = planTableLayout(visibleColumns, pageRows);
+    state.tableLayoutPlan = plan;
+    var widthMap = plan.widths;
+    applyTableLayoutVars(plan);
     var previous = state.renderedTableColumns;
     if (refreshHeader || !previous || previous.length !== visibleColumns.length ||
         visibleColumns.some(function (column, i) { return previous[i] !== column; })) {
       renderTableHead(visibleColumns, widthMap);
     } else {
       applyTableColumnWidthsToHead(visibleColumns, widthMap);
+      syncTableHeaderOffsets();
     }
     // Rebuilding the header can commit the focused range input on blur.
     // If that already rendered newer rows, this pass must not clear them.
@@ -14173,18 +14553,22 @@ const CarsCore = (() => {
       return;
     }
     var detailsColumn = visibleColumns.indexOf("车型名称") !== -1 ? "车型名称" : visibleColumns[0];
+    var syncedCount = 0;
     CarsCore.renderRows(document, els.tableBody, pageRows, visibleColumns, {
       active: () => epoch === state.tableRenderEpoch,
-      progress: function (count,total) {
+      progress: function (count, total) {
         if (els.tableRenderStatus) els.tableRenderStatus.textContent = "已显示 " + count + " / " + total + " 条 SKU";
+        syncRowScrollCaps(els.tableBody, syncedCount);
+        syncedCount = count;
       },
-      schedule: fn => typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame(fn) : setTimeout(fn,0),
-      cell: function (row,column) {
+      schedule: fn => typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame(fn) : setTimeout(fn, 0),
+      cell: function (row, column) {
         var td = document.createElement("td");
         var classes = [];
         var widthClass = tableColumnWidthClass(column);
         if (widthClass) { classes.push(widthClass); }
-        if (column !== detailsColumn && isDenseTableValueColumn(column)) {
+        var dense = column !== detailsColumn && plan.denseColumns.has(column);
+        if (dense) {
           classes.push("col-dense-value");
         }
         var text = column === "车型名称"
@@ -14207,7 +14591,11 @@ const CarsCore = (() => {
             td.appendChild(dated);
           }
           if (/(?:○|选装|选配)\s*暂无价格/.test(String(row[column]))) { td.title = "选配，来源未提供选装费用"; }
-          renderFactCell(td, text, note, row, column, widthMap[column]);
+          renderFactCell(td, text, note, row, column, widthMap[column], {
+            dense: dense,
+            gridCols: plan.gridCols[column] || 2,
+            hasGrid: Boolean(plan.hasGrid[column])
+          });
         }
         return td;
       }
@@ -15865,7 +16253,7 @@ const CarsCore = (() => {
         var panelMode = state.mode === "table" ? "table" : "center";
         state.sidePanelCollapsed[panelMode] = !state.sidePanelCollapsed[panelMode];
         applySidePanelState();
-        if (state.mode === "table") { syncTableHeaderOffsets(); }
+        if (state.mode === "table") { refreshTableLayoutForViewport(); }
       });
     }
     if (els.saleScopeOnSale && els.saleScopeAll) {
@@ -16810,7 +17198,18 @@ const CarsCore = (() => {
   }
   CarsCore.mountCatalogue(document);
   bindEvents();
-  if (typeof window.addEventListener === "function") { window.addEventListener("resize", syncTableHeaderOffsets); }
+  var tableResizeTimer = null;
+  function handleWindowResize() {
+    syncTableHeaderOffsets();
+    if (state.mode !== "table") { return; }
+    if (typeof window.clearTimeout === "function" && tableResizeTimer) { window.clearTimeout(tableResizeTimer); }
+    if (typeof window.setTimeout === "function") {
+      tableResizeTimer = window.setTimeout(refreshTableLayoutForViewport, 120);
+    } else {
+      refreshTableLayoutForViewport();
+    }
+  }
+  if (typeof window.addEventListener === "function") { window.addEventListener("resize", handleWindowResize); }
   if (typeof window.ResizeObserver === "function") {
     var tableHeaderObserver = new window.ResizeObserver(syncTableHeaderOffsets);
     tableHeaderObserver.observe(els.tableHead);
