@@ -460,6 +460,7 @@ function loadAppForTest(Clock = Date) {
       skuDetails, marketKey: MARKET, restoreRangeCycles,
       atomicSources: typeof atomicSources === "function" ? atomicSources : undefined,
       fieldNotes: row => row[AUDIT].notes, flagged, capabilityVerdict, officialCapability, combineMakerFeeds, loadMakerFeed,
+      publishedGuidePrice, officialCycleRange,
       getFilteredRows: getFilteredRows,
       keepListingMonth, beijingMonth, refreshListingMonth, shortRangeBev,
       groupRowsBySeries: groupRowsBySeries,
@@ -3636,6 +3637,25 @@ test("native HTML colSpan zero clamping cannot add phantom columns to the three-
     if (descriptor) Object.defineProperty(FakeElement.prototype, "colSpan", descriptor);
     else delete FakeElement.prototype.colSpan;
   }
+});
+
+test("only exact labelled list prices and same-cycle electric mileage can corroborate filters",()=>{
+  const {hooks:h}=catalogueApp();
+  assert.equal(h.publishedGuidePrice("厂商建议零售价格(人民币)","349,800"),"34.98");
+  assert.equal(h.publishedGuidePrice("建议零售价","¥109,800"),"10.98");
+  assert.equal(h.publishedGuidePrice("官方指导价","10.98万元"),"10.98");
+  for(const label of ["限时指导价(元)","经销商参考价","价格","优惠后官方指导价"]) {
+    assert.equal(h.publishedGuidePrice(label,"109800元"),"");
+  }
+  for(const raw of ["10.98万起","¥10.98万","10.98万—12.98万","109800"]) {
+    assert.equal(h.publishedGuidePrice("官方指导价",raw),"");
+  }
+  assert.equal(h.officialCycleRange("CLTC综合工况纯电续驶里程(km)","210","erev"),"CLTC:210");
+  assert.equal(h.officialCycleRange("WLTC纯电续航(km)","180km","phev"),"WLTC:180");
+  assert.equal(h.officialCycleRange("CLTC综合工况续航里程(km)","1280","erev"),"");
+  assert.equal(h.officialCycleRange("CLTC综合工况续航里程(km)","500","bev"),"CLTC:500");
+  assert.equal(h.officialCycleRange("CLTC纯电续航里程(km)","230/245","bev"),"");
+  assert.equal(h.officialCycleRange("续航里程(km)","680","bev"),"");
 });
 
 test("drive type keeps motor count and layout, without collapsing a conflicting driven axle",()=>{

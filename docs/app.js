@@ -13655,7 +13655,8 @@ const CarsCore = (() => {
   var OEM_KEYS = {
     "整车整备质量(kg)":"整备质量(kg)", "最大满载质量(kg)":"满载质量(kg)",
     "前备箱容积":"前备厢容积(L)", "前备厢容积":"前备厢容积(L)",
-    "驱动形式":"驱动方式", "座位数":"座位数(个)", "座椅数":"座位数(个)",
+    "驱动形式":"驱动方式", "驱动类型":"驱动方式", "座位数":"座位数(个)", "座椅数":"座位数(个)",
+    "后悬架类型":"后悬挂形式", "后悬架":"后悬挂形式", "前悬架":"前悬挂形式", "前悬架类型":"前悬挂形式",
     "轮胎尺寸 · 前":"前轮胎规格", "轮胎尺寸 · 后":"后轮胎规格",
     "前轮胎/车轮":"前轮胎规格", "后轮胎/车轮":"后轮胎规格",
     "制动系统(前)":"前制动器类型", "制动系统(后)":"后制动器类型",
@@ -13666,6 +13667,22 @@ const CarsCore = (() => {
     "动力电池容量(kW·h)":"电池能量(kWh)", "电池容量(kWh)":"电池能量(kWh)",
     "V2L对外放电功能":"对外放电(V2L)", "TPMS胎压监测":"胎压监测系统"
   };
+  function publishedGuidePrice(label,raw) {
+    if (!/^(?:(?:厂商|官方|上市)指导价|(?:全国)?建议零售价|厂商建议零售价格)(?:\((?:人民币|万元|元)\))?$/.test(label)) return "";
+    var value=cleanText(raw).normalize("NFKC");
+    var amount=/^(¥)?(\d{1,4}(?:,\d{3})+|\d{1,7}(?:\.\d{1,4})?)(万元?|元)?$/.exec(value);
+    if (!amount) return "";
+    var units=amount[3] || (label.endsWith("(万元)")?"万":amount[1] || /\((?:人民币|元)\)$/.test(label)?"元":"");
+    if (!units || (amount[1] || label.endsWith("(元)")) && units!=="元" ||
+        label.endsWith("(万元)") && units==="元") return "";
+    return priceSegment(amount[2].replace(/,/g,"")+units);
+  }
+  function officialCycleRange(label,raw,energy) {
+    var match=/^(CLTC|WLTC|WLTP|NEDC)(?:综合工况|工况)?(纯电)?(?:续驶|续航)(?:里程)?(?:\(满电\))?\(km\)$/i.exec(label);
+    if (!match || (!match[2] && energy!=="bev") || !["bev","erev","phev"].includes(energy)) return "";
+    var number=/^([1-9]\d{1,3})(?:km)?$/i.exec(cleanText(raw));
+    return number && number[1]!=="999" ? match[1].toUpperCase()+":"+number[1] : "";
+  }
   function compareManufacturerFields(row,panel,aliases,columns) {
     var notes=row[AUDIT].notes, observed=new Map();
     var {doc,trim}=panel;
@@ -13682,6 +13699,7 @@ const CarsCore = (() => {
       if (!observed.has(key)) { observed.set(key,new Set()); }
       observed.get(key).add(value);
     }
+    var guidePrices=new Set(), cycleRanges=new Set(), energy=energyClassOf(row["能源类型"]);
     for (var [key,value] of Object.entries(trim.values)) { add(key,value); }
     for (var [name,raw] of panel.entries) {
       var claim=officialCapability(name,raw);
@@ -13693,6 +13711,18 @@ const CarsCore = (() => {
         }
       }
       var label=name.normalize("NFKC").trim(), compact=label.replace(/\s/g,"");
+      var guide=publishedGuidePrice(compact,raw);
+      if (guide) guidePrices.add(guide);
+      var cycle=officialCycleRange(compact,raw,energy);
+      if (cycle) cycleRanges.add(cycle);
+      if (/^(?:能源类型|动力类型|动力形式)$/.test(compact)) {
+        var fuel=cleanText(raw).normalize("NFKC");
+        if (/^(?:ev(?:\(纯电动?\))?|bev纯电动|纯电动?)$/.test(fuel)) add("能源类型","纯电动");
+        else if (/^(?:evr\(增程式混动\)|(?:reev)?增程式电动|增程式?)$/.test(fuel)) add("能源类型","增程式");
+        else if (/^(?:phev|插电混动|插电式混合动力)$/.test(fuel)) add("能源类型","插电式混合动力");
+        else add("能源类型",raw);
+        continue;
+      }
       if (compact==="轮胎规格") {
         var axes=/^(\d{3}\/\d{2}\s*Z?R\d{2})\(前轮\)\s*(\d{3}\/\d{2}\s*Z?R\d{2})\(后轮\)$/i.exec(raw);
         if (axes) { add("前轮胎规格",axes[1]); add("后轮胎规格",axes[2]); }
@@ -13701,6 +13731,15 @@ const CarsCore = (() => {
       if (key===RADIUS || !columns.has(key) || Object.hasOwn(trim.values,key) ||
           /选装包|套装|套餐|升级包|权益|赠送|优惠|价格|质保政策|经销商/.test(label)) { continue; }
       add(key,raw);
+    }
+    // Never use an identity anchor as a second price witness without the
+    // published price row. Keep offers, unlabelled figures and ranges apart.
+    if (guidePrices.size===1 && trim.price && guidePrices.has(priceSegment(trim.price)) &&
+        priceSegment(row["官方指导价"])===priceSegment(trim.price)) {
+      observed.set("官方指导价",new Set([priceSegment(trim.price)+"万"]));
+    }
+    if (cycleRanges.size===1 && cycleRanges.has(row["纯电续航(km)"])) {
+      observed.set("纯电续航(km)",cycleRanges);
     }
     var measured=trim.diameter || trim.assistedRadius;
     if (!observed.has(RADIUS) && measured && /^\d+(?:\.\d+)?$/.test(measured)) {
@@ -13734,7 +13773,21 @@ const CarsCore = (() => {
       }
       var fill=unreported(raw) && !prior?.facts?.length;
       var match=false, allow=false, comparable=false;
-      if (SPEC_LIMITS.has(key) || SENSOR_TOTAL.test(key)) {
+      if (key==="官方指导价") {
+        match=priceSegment(raw)===priceSegment(v);
+      } else if (key==="能源类型") {
+        match=cleanText(raw)===cleanText(v) ||
+          (["bev","erev","phev"].includes(energy) && energyClassOf(v)===energy &&
+           splitDisplaySegments(raw).every(part=>energyClassOf(part)===energy));
+      } else if (key==="驱动方式") {
+        var driveName=text=>cleanText(text).replace(/^([前后])轮驱动$/,"$1驱");
+        match=driveName(raw)===driveName(v);
+        allow=Object.hasOwn(trim.values,key) && /^(?:前置|后置|双电机|单电机|三电机)?[前后四]驱$/.test(driveName(v));
+      } else if (key==="后悬挂形式" || key==="前悬挂形式") {
+        var suspension=text=>cleanText(text).replace(/悬架$/,"悬挂").replace(/式(非?独立悬挂)$/,"$1");
+        match=suspension(raw)===suspension(v);
+        allow=Object.hasOwn(trim.values,key) && !/[|,，/、○●]|选配|选装|不支持/.test(v);
+      } else if (SPEC_LIMITS.has(key) || SENSOR_TOTAL.test(key)) {
         v=officialScalar(key,v);
         if (!v) { continue; }
         var numbers=numericObservations(key,raw) || [];
