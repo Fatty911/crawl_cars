@@ -485,12 +485,22 @@ def scan(entries, previous, fetch, fields, price, compact, deadline, now, *, wor
     throttled, slow = set(), set()
     menu_host = urlsplit(benz_specs.MENU).netloc
     menu_status = {}
+    pinned = {}
     entries = list(entries)
     for i, item in enumerate(entries):
         if item["brand"] != "奔驰" or not any(s[0] == "benznew" for s in item["sources"]):
             continue
         if menu_host in pauses or time.monotonic() >= deadline:
             menu_status["benzMenu"] = "access_on_hold" if menu_host in pauses else "budget"
+            if menu_host in pauses:
+                available = []
+                for ref, digest in benz_specs.known_guides():
+                    if urlsplit(ref[1]).netloc in pauses:
+                        menu_status[ref[0]] = "access_on_hold"
+                        continue
+                    available.append(ref)
+                    pinned[ref[0]] = digest
+                entries[i] = dict(item, sources=item["sources"] + available)
             break
         try:
             guides = benz_specs.menu(fetch(benz_specs.MENU))
@@ -522,6 +532,9 @@ def scan(entries, previous, fetch, fields, price, compact, deadline, now, *, wor
                     continue
                 try:
                     data = renderer(key, url) if renderer and dynamic(key) else fetch(url)
+                    if key in pinned and (not data or sha256(data).hexdigest() != pinned[key]):
+                        logs[key] = "document_changed"
+                        continue
                     if not data:
                         logs[key] = "empty"
                         continue
@@ -566,6 +579,8 @@ def scan(entries, previous, fetch, fields, price, compact, deadline, now, *, wor
         group = doc.get("brand")
         key = doc.get("id", "").removeprefix("cn:")
         current = results.get(group, {}).get(key)
+        if key in pinned and doc.get("sha256") != pinned[key]:
+            continue
         if (current not in {"budget", "TimeoutError", "ReadTimeout", "ConnectTimeout", "ConnectionError",
                             "http_429", "http_502", "http_503", "http_504"}
                 or type(doc.get("checked")) is not int or not 0 <= now - doc["checked"] < 7 * 86400):

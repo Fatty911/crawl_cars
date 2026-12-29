@@ -91,3 +91,29 @@ def test_changed_layout_must_not_reassign_a_neighbouring_trim():
     assert _read(pages + [pages[1]]) == ([], {})
     assert _read(pages, "benzGLB") == ([], {})
     assert not benz.columns("benzEL", b"%PDF", "奔驰C级", tables.price, tables.compact)[0]
+
+
+def test_frozen_documents_respect_each_origins_hold_and_require_exact_bytes(monkeypatch):
+    from hashlib import sha256
+    from deploy.oem import brand_tables
+
+    payload = b"example"
+    ref = ["benzEL", URL, "奔驰E级"]
+    monkeypatch.setattr(benz, "known_guides", lambda: [(ref, sha256(payload).hexdigest())])
+    item = {"brand": "奔驰", "sources": [["benznew", URL.replace("0000000000.pdf", "1111111111.pdf"), "奔驰GLC"]]}
+    calls = []
+    def run(holds, response):
+        def fetch(url):
+            calls.append(url)
+            return response
+        return brand_tables.scan([item], {"brandHolds": holds}, fetch, tables.catalogue_fields,
+                                 tables.price, tables.compact, float("inf"), 1, workers=1)
+    held = ["www.mercedes-benz.com.cn"]
+    _, states, _ = run(held, b"unrecognized")
+    assert benz.MENU not in calls and URL in calls
+    assert states["奔驰"]["benzEL"] == "document_changed"
+    calls.clear()
+    _, states, _ = run(held + ["asset.prod.cms.mercedes-benz.com.cn"], payload)
+    assert not calls and states["奔驰"]["benzEL"] == "access_on_hold"
+    _, states, _ = run(held, payload)
+    assert states["奔驰"]["benzEL"] == "no_verified_columns"

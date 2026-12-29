@@ -9,6 +9,13 @@ from pypdf import PdfReader
 
 MENU = "https://www.mercedes-benz.com.cn/api/global-data?fields=header"
 MAX_PDF = 9_000_000
+# Known public documents on the independent brochure host. These pins bind
+# bytes, never prices or values. An active menu supersedes the saved links.
+ARCHIVED_GUIDES = {
+    "benzEL": ("20261209152939_051f57e81a", "fef381f4ed3da1408478a9e0f62fe6d26613d6eab43601f66606fc9cef72504d"),
+    "benzCL": ("20260512113017_7dacbc5ed3", "3e52c965ef379dbc9373b7fe7657788ed96b3fc4ff369172182af1fa7e9005b8"),
+    "benzGLB": ("20260902113000_420829e440", "a3cfe4d96742c04412dac5a7f2a59b0de2dacf9c496c54256f799857f67072be"),
+}
 # The two C-Class body selectors share one table, including sport variants.
 # Standard-wheelbase, performance and electric derivatives use other guides.
 PROFILES = {
@@ -24,6 +31,15 @@ _DESKTOP = re.compile(
 
 def trusted_url(url):
     return isinstance(url, str) and _DESKTOP.fullmatch(url) is not None
+
+
+def known_guides():
+    base = "https://asset.prod.cms.mercedes-benz.com.cn/dots-common/API+Uploads/DOTS_VMD_Brochure_PDF_Desktop_"
+    for key, (edition, digest) in ARCHIVED_GUIDES.items():
+        url = base + edition + ".pdf"
+        if not trusted_url(url) or not re.fullmatch("[0-9a-f]{64}", digest):
+            raise ValueError("invalid saved brochure reference")
+        yield [key, url, PROFILES[key][3]], digest
 
 
 def handles(key):
