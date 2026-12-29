@@ -126,6 +126,16 @@ def test_approved_catalog_only_no_mg7_guess_and_no_duplicate_series():
     assert sum(audit["reserved_estimated_trims"].values()) == 4
 
 
+def test_filter_feedback_respects_core_then_common_and_existing_limits():
+    catalog = dict(source="dongchedi", targets=[
+        dict(target=dict(brand="Example", name="Series" + str(i), id=str(i)), trim_cost=1)
+        for i in range(1, 5)])
+    targets, audit = priority.plan(catalog, date(2026, 12, 21), 2, gap_order={},
+                                  sku_gaps={"1": (0, 710), "2": (0, 698005), "3": (0, 900001)})
+    assert [item["id"] for item in targets] == ["3", "2"]
+    assert sum(audit["selected_estimated_trims"].values()) == 2
+
+
 def test_rendered_sidecar_rechecks_the_same_id_not_disappearing_rows(tmp_path):
     root = Path(__file__).resolve().parents[1]
     data = tmp_path / "data"

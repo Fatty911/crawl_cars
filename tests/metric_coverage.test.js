@@ -55,6 +55,19 @@ test("per-column empty rates are ordered and status-only phone evidence stays in
   assert.ok(priorities.some(([source,brand,series])=>source==="dongchedi" && brand==="示例" && series==="示例系列"));
 });
 
+test("condition queue prioritizes core evidence before common filters within budget",t=>{
+  const {run,read}=fixture(t);
+  run([car("819",{车系:"选装",远程启动:"○"}),car("820",{车系:"尺寸","长(mm)":"4700"})]);
+  const report=read("field-coverage");
+  const ranks=report.filterConditions;
+  assert.equal(ranks[0].id,"remote_start");
+  assert.equal(ranks[0].single,1);
+  assert.equal(ranks.find(c=>c.id==="vehicle_length").tier,1);
+  assert.equal(report.priorities[0][2],"选装");
+  assert.ok(report.priorities.every(v=>v[3]>0 && v[3]<=1000000));
+  for (const c of ranks) assert.equal(c.applicable,c.matched+c.single+c.conflict+c.missing+c.unbound+c.unsupported);
+});
+
 test("brand priority counts each non-DCD single-source trim once across attributes", t=>{
   const {run,read}=fixture(t);
   const item=(id,brand)=>car(id,{品牌:brand,数据来源:"仅汽车之家",懂车帝车型ID:"",汽车之家车型ID:id,

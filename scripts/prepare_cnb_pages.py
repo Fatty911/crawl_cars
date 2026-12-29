@@ -200,7 +200,7 @@ def verify(site, page_url, attempts=30, interval=10, verify_data=False, *, verif
                         headers={"User-Agent": "Mozilla/5.0 CNB-Pages-Verification", "Cache-Control": "no-cache"},
                     )
                     with urllib.request.urlopen(asset_request, timeout=30) as response:
-                        actual_hash, actual_size = stream_digest(response)
+                        actual_hash, actual_size = stream_digest(response, max_bytes=size)
                     if actual_size != size or actual_hash != digest:
                         raise ValueError(f"deployed asset mismatch: {reference}")
                     print(f"verified deployed asset: {reference} sha256={digest} bytes={size}")

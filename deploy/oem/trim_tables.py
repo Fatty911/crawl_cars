@@ -832,7 +832,8 @@ def deepal_render(code, browser):
 
 
 def _download_with(requester, url):
-    limit = 9000000 if url.startswith("https://www.bmw.com.cn/content/dam/") and url.endswith(".pdf") else 3000000
+    brochure = url.startswith(("https://www.bmw.com.cn/content/dam/", "https://www.saic-audi.cn/content/dam/"))
+    limit = 9000000 if brochure and url.endswith(".pdf") else 3000000
     with requester.get(url, stream=True, allow_redirects=False, timeout=(4, 9)) as response:
         if response.status_code != 200:
             raise ValueError("http_" + str(response.status_code))
@@ -1725,6 +1726,11 @@ def byd_table(goods_id, name, raw):
         if len(fields) < 2:
             continue
         trim = dict(name=names[i], price=price(prices[i]), values=fields, year=year)
+        driving_ranges = {compact(v) for k, v in entries[i]
+                          if re.fullmatch(r"CLTC(?:综合工况|工况)?纯电(?:续航|续驶)里程\(km\)", compact(k), re.I)
+                          and re.fullmatch(r"\d{2,4}", compact(v))}
+        if len(driving_ranges) == 1:
+            trim["electricKm"] = driving_ranges.pop()
         measured = [v for k, v in entries[i] if k == "最小转弯半径实测(m)"]
         if len(measured) == 1 and "最小转弯半径(m)" not in fields:
             reading = extract("最小转弯半径(m)", measured[0])
@@ -2715,7 +2721,11 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
             # Rotate through all listed models inside the existing 25 second budget.
             last = {d["id"]: d["checked"] for d in prev_docs if type(d.get("checked")) is int}
             order = prioritize_items(b_menu or [], lambda item: "byd:" + item[0])
-            for gid, gname, _net in sorted(order, key=lambda e: last.get("byd:" + e[0], 0)):
+            recorded = field_book.unpack(previous)
+            def refresh_order(entry):
+                key = "byd:" + entry[0]
+                return (key in recorded, last.get(key, 0))
+            for gid, gname, _net in sorted(order, key=refresh_order):
                 key = "byd:" + gid
                 if defer_item("byd", key, deadline):
                     continue
@@ -2774,7 +2784,12 @@ def refresh(previous=None, fetch=download, render=None, versions=None, byd_rende
             for page in pages:
                 page["sources"].sort(key=age)
             brand_result["selectorAttempts"] = {s[0]: age(s) for e in pages for s in e["sources"]}
-            found, status, held = brand_tables.scan(pages, previous, fetch, catalogue_fields, price, compact,
+            # One selector per brand per round, ordered by the sealed gap report.
+            # Avoid spending the whole interactive budget on a single brand.
+            rounds = [dict(page, sources=[page["sources"][i]])
+                      for i in range(max((len(page["sources"]) for page in pages), default=0))
+                      for page in pages if i < len(page["sources"])]
+            found, status, held = brand_tables.scan(rounds, previous, fetch, catalogue_fields, price, compact,
                                                     step_deadline(54), now, renderer=brand_render)
             for states in status.values():
                 for key, result in states.items():

@@ -1939,7 +1939,8 @@ const CarsCore = (() => {
   }
 
   function replaceFeatureFilters(filters) {
-    state.featureFilters=filters;
+    state.featureFilters=(state.config.conditions || []).some(c=>lockedInCenter(c.id)) ?
+      CarsCore.enforceRequired(filters,["remote_start"],()=>true) : filters;
     saveChoices("energy_type",energyChoices.reset(filters.energy_type,filters.exclude_non_plug,
       value=>value==="other" ? "hev" : value));
   }
@@ -4478,8 +4479,161 @@ const CarsCore = (() => {
     delete row[CATALOGUE_READINGS];
   }
 
+  // One capability can be reported in a dedicated switch or as a member of
+  // another list. The list and its individual members have different owners.
+  var FILTER_FEATURES = {
+    remote_start:"远程启动", bluetooth_key:"蓝牙/数字钥匙", auto_headlight:"自动大灯",
+    tire_pressure_display:"胎压监测系统", bev_heat_pump:"热泵空调", rain_sensor_wiper:"感应雨刷方式",
+    seat_memory:"座椅记忆", mirror_memory:"外后视镜记忆", sentry_mode:"哨兵模式/千里眼",
+    rear_wheel_steering:"整体主动转向系统", front_seat_flat:"前排座椅放平", remote_control:"远程控制"
+  };
+  var SCOPED_FILTER_NAMES = new Set(["大灯功能","遥控钥匙类型","钥匙类型","雨量感应式雨刷",
+    "感应雨刷方式","感应雨刷功能","远程控制功能","远程操控","手机APP远程功能","远程控制","手机App远程控制",
+    "座椅功能","前排座椅功能","第二排座椅功能","主驾驶座椅功能","副驾驶座椅功能","电动座椅记忆功能",
+    "电动座椅记忆","座椅记忆功能","外后视镜功能"]);
+  var filterFieldCache = new WeakMap();
+  function featureColumns() {
+    if (filterFieldCache.has(state.config)) return filterFieldCache.get(state.config);
+    var fields=new Set(SCOPED_FILTER_NAMES);
+    for (var condition of state.config.conditions || []) {
+      if (!Object.hasOwn(FILTER_FEATURES,condition.id)) continue;
+      for (var key of [...(condition.fields||[]),...(condition.genericFields||[])]) fields.add(key);
+    }
+    filterFieldCache.set(state.config,fields);
+    return fields;
+  }
+
+  function addCapability(index,id,source,label,text,positive,negative) {
+    if (!positive && !negative) return;
+    if (!index.has(id)) index.set(id,[]);
+    var list=index.get(id);
+    if (!list.some(f=>f.source===source && f.label===label && f.text===text)) {
+      list.push({source,label,text,positive:!!positive,negative:!!negative});
+    }
+  }
+
+  function captureCapability(index,field,raw,origin) {
+    var split=VALUE_COLUMN_PATTERN.exec(field);
+    var label=split ? split[1] : field;
+    if (!featureColumns().has(label)) return;
+    var grouped=new Map();
+    for (var part of splitDisplaySegments(raw)) {
+      var provider=/^(汽车之家|懂车帝|易车)\s*[:：]/.exec(part);
+      var source=provider ? provider[1] : origin;
+      if (!grouped.has(source)) grouped.set(source,[]);
+      grouped.get(source).push(stripSourceSegmentPrefix(part));
+    }
+    for (var [source,parts] of grouped) {
+      var text=parts.join("|"), value=split ? parts.map(x=>x+" "+split[2]).join("|") : text;
+      if (!text || unreported(text)) continue;
+      function record(id,result) {
+        addCapability(index,id,source,field,text,result.positive,result.negative);
+      }
+      for (var rule of state.config.conditions || []) {
+        if (!Object.hasOwn(FILTER_FEATURES,rule.id)) continue;
+        var direct=rule.fields?.includes(label), group=rule.genericFields?.includes(label);
+        if (rule.id==="seat_memory" && (direct || /^(?:电动)?座椅记忆(?:功能)?$/.test(label))) {
+          var memory=typedEquipmentValueEvidence(value,["驾驶位","主驾驶位","副驾驶位","主驾","副驾","前排","后排","第二排","第三排","记忆"],true);
+          record(rule.id,memory);
+        } else if ((rule.id==="seat_memory" && /座椅功能$/.test(label)) ||
+                   (rule.id==="mirror_memory" && label==="外后视镜功能")) {
+          var member=typedEquipmentValueEvidence(value,["记忆","位置记忆","电动记忆"],false);
+          if (member.positive) record(rule.id,member);
+        } else if (rule.id==="remote_control" && direct) {
+          var commands=typedEquipmentValueEvidence(value,rule.controlValues || [],!group);
+          if (commands.positive) record(rule.id,commands);
+        } else if (direct && ["sentry_mode","mirror_memory","rear_wheel_steering","front_seat_flat"].includes(rule.id)) {
+          record(rule.id,strictEquipmentEvidence(value,{}));
+        } else if (rule.id==="auto_headlight" && label==="大灯功能") {
+          record(rule.id,typedEquipmentValueEvidence(value,["自动开闭","自动大灯","自动头灯"],false));
+        } else if (rule.id==="rain_sensor_wiper" && WIPER_FIELDS.has(label)) {
+          var modes=[];
+          collectWiperValue(modes,label,text,split?.[2],source);
+          record(rule.id,{positive:hasRainWiper(modes),negative:modes.some(v=>v.state==="absent" && (!v.mode||v.mode==="雨量感应式"))});
+        } else if (rule.id==="remote_start" && (direct || group)) {
+          var startup=typedEquipmentValueEvidence(value,["车辆启动","发动机启动","远程启动"],direct);
+          // A bare negative in the app list does not negate a dedicated switch.
+          if (group && !startup.positive && !/车辆启动|发动机启动|远程启动/.test(value)) continue;
+          record(rule.id,startup);
+        } else if (rule.id==="bluetooth_key" && (direct || label==="钥匙类型")) {
+          var keyTypes=rule.keyTechnologies?.flat() || [];
+          var keys=typedEquipmentValueEvidence(value,keyTypes,keyTypes.includes(label));
+          // A denial of one key technology is not a denial of the alternatives.
+          if (keys.positive) record(rule.id,{positive:true});
+        } else if (rule.id==="tire_pressure_display" && (direct||group)) {
+          var display=group ? typedEquipmentValueEvidence(value,["胎压显示"],false) : strictEquipmentEvidence(text,{});
+          record(rule.id,{positive:display.positive,negative:display.negative && (!group || /胎压显示/.test(value))});
+        } else if (direct && !split && (rule.id==="auto_headlight" || rule.id==="bev_heat_pump")) {
+          record(rule.id,strictEquipmentEvidence(text,{}));
+        }
+      }
+    }
+  }
+
+  function officialCapability(field,text) {
+    var name=field.normalize("NFKC").replace(/\s/g,"");
+    var val=text.normalize("NFKC").trim();
+    if (/选装包|套装|套餐|权益|赠送|升级包|需另|可订阅|即将|后续|暂未|待开放|需开通/.test(name+val)) return;
+    var mark=/^(?:●|标配|标准配置|支持|是|○|选配|选装)$/.test(val);
+    var absent=/^(?:×|不支持|未配备)$/.test(val);
+    if (/^(?:(?:智能|手机APP|钥匙|发动机|智慧魔方钥匙-)?远程(?:遥控)?启动(?:发动机|功能|系统)?|(?:钥匙)?遥控启动|远程发动机启动)$/i.test(name) && (mark||absent)) {
+      return ["remote_start",!absent];
+    }
+    if (/^(?:手机APP|手机|APP)?远程控制(?:功能)?$/i.test(name) &&
+        /(?:^|[、,，/|\s])(?:●|○)?(?:车辆启动|发动机启动|远程启动)(?:$|[、,，/|\s])/.test(val) &&
+        !/不支持|未配备|未开放|×/.test(val)) return ["remote_start",true];
+    if (mark && /^(?:手机(?:APP)?蓝牙(?:车|虚拟)?钥匙|(?:手机)?蓝牙数字钥匙|蓝牙钥匙|(?:手机)?UWB数字钥匙|BLE数字钥匙|数字钥匙\(手机蓝牙控制\)|手机钱包数字钥匙\(UWB&NFC\))$/i.test(name)) return ["bluetooth_key",true];
+    if (/^(?:车钥匙|钥匙类型|遥控钥匙类型|数字钥匙)$/.test(name) &&
+        /(?:^|[、,，/|\s])(?:●|○)?(?:手机)?(?:蓝牙|UWB数字|蓝牙数字)钥匙(?:$|[、,，/|\s×x])/i.test(val) &&
+        !/未配备|不支持|手表|实体/.test(val)) return ["bluetooth_key",true];
+    if (mark||absent) {
+      if (/^(?:主驾(?:\/副驾)?|驾驶员|前排|电动)?座椅(?:位置)?记忆(?:功能)?$/.test(name)) return ["seat_memory",!absent];
+      if (/^(?:电动)?外后视镜(?:位置)?记忆(?:功能|系统)?$/.test(name)) return ["mirror_memory",!absent];
+      if (/^(?:哨兵模式|千里眼|哨兵模式\/千里眼)$/.test(name)) return ["sentry_mode",!absent];
+      if (/^(?:主动)?(?:后轮|后桥|四轮)(?:主动)?转向(?:系统)?$/.test(name)) return ["rear_wheel_steering",!absent];
+      if (/^前排座椅(?:完全)?放平(?:功能)?$/.test(name)) return ["front_seat_flat",!absent];
+      if (/^手机(?:APP)?远程控制(?:功能|系统)?$/i.test(name)) return ["remote_control",!absent];
+      if (/^(?:LED)?(?:前?大灯自动(?:感光)?(?:开启|开闭|开关|感应开启)(?:系统|功能)?|自动(?:感应)?(?:前大灯|大灯|头灯)(?:系统|功能)?)$/i.test(name)) return ["auto_headlight",!absent];
+      if (/(?:胎压|TPMS)/i.test(name) && /数显|显示/.test(name) && !/报警灯|不显示/.test(name)) return ["tire_pressure_display",!absent];
+      if (/热泵(?:空调|系统)|(?:空调|热管理系统).*含热泵/.test(name) && !/非热泵|不含|无热泵|预留/.test(name)) return ["bev_heat_pump",!absent];
+      if (/雨量感应/.test(name) && /雨(?:刷|刮)/.test(name)) return ["rain_sensor_wiper",!absent];
+    }
+    if (/(?:胎压|TPMS)/i.test(name) && /^(?:[●○]\s*)?(?:胎压显示|\(数字显示\)|数值显示)$/.test(val)) return ["tire_pressure_display",true];
+    if (/雨(?:刷|刮)/.test(name) && /^(?:[●○]\s*)?雨量感应式?$/.test(val)) return ["rain_sensor_wiper",true];
+  }
+
+  function capabilityVerdict(row,id) {
+    var facts=row[AUDIT]?.capabilities?.get(id);
+    if (!facts?.length) return null;
+    var positive=facts.some(f=>f.positive), negative=facts.some(f=>f.negative);
+    var sources=new Set(facts.filter(f=>f.positive && (METRIC_PROVIDERS.includes(f.source)||f.source==="车企")).map(f=>f.source));
+    return {facts,positive,negative,sources,status:positive && negative ? "冲突" :
+      !positive ? "不支持" : sources.size>1 ? "多源一致" : sources.size===1 ? "单源提供" : "待补证"};
+  }
+
+  function capabilityDetails(details,row,common=false) {
+    var entries=[];
+    for (var id of common ? Object.keys(FILTER_FEATURES).filter(k=>!centerLayout.isCore(k)) : centerLayout.order) {
+      var check=capabilityVerdict(row,id);
+      if (!check || !check.positive || (id==="bev_heat_pump" && energyClassOf(row["能源类型"])!=="bev")) continue;
+      var title=(state.config.conditions||[]).find(c=>c.id===id)?.label || FILTER_FEATURES[id];
+      var text=check.facts.map(f=>(METRIC_PROVIDERS.includes(f.source)||f.source==="车企" ? f.source : "待补证")+
+        " · "+f.label+" "+f.text).join("\n");
+      entries.push([title+" · "+check.status,text]);
+    }
+    if (!entries.length) return;
+    var section=CarsCore.specificationDetails(document,entries,{
+      caption:(common ? "常见" : "核心")+"条件核对 · "+entries.length+" 项",
+      label:"查找筛选条件证据",placeholder:"搜索条件和来源",normalize:cleanText
+    });
+    section.className="condition-check";
+    details.appendChild(section);
+  }
+
   function fieldAudit(row, aliases, reverseAliases, page) {
     var items = row[SKU_INPUTS] || [];
+    var capabilities = new Map();
+    var watched = featureColumns();
     var reports = new Map();
     var notes = new Map();
     var witnesses = 0;
@@ -4498,6 +4652,9 @@ const CarsCore = (() => {
         if (raw == null || raw === "" || raw === "-" || typeof raw === "object") { return; }
         if (/^__|ID$|链接$|^上市状态|^选装包列表$|^(?:数据来源|交叉核验|核验来源|车系|车型名称|品牌|年款|源车型名称|易车上市状态)$/.test(field)) { return; }
         var key = field === "遥控钥匙类型" ? KEY_TYPES : aliases[field] || VERIFIED_SPELLING_ALIASES[field] || field;
+        if (watched.has(field) || watched.has(key)) {
+          captureCapability(capabilities,watched.has(field) ? field : key,raw,origin);
+        }
         // Keep the provider while folding unitless sensor columns. Never reintroduce
         // a retired list when a clean, unit-qualified field has already replaced it.
         if (SENSOR_COUNT_FIELDS.includes(key) && row[key]==null && item[key+"(个)"]==null &&
@@ -4924,7 +5081,7 @@ const CarsCore = (() => {
     if (page && notes.has(RADIUS)) {
       evidenceReference(notes.get(RADIUS),"懂车帝参数页 · "+page.date+" · "+page.text,[page.url]);
     }
-    row[AUDIT] = {notes:notes, agrees:witnesses, origins};
+    row[AUDIT] = {notes:notes, agrees:witnesses, origins, capabilities};
     restoreObservedFields(row,reports,notes);
     reconcileHybridOutputs(row,items);
     return row;
@@ -7283,7 +7440,9 @@ const CarsCore = (() => {
           var deniedToken = strictEquipmentKey(piece
             .replace(/^(?:[●○×]|选装|选配|不支持|不提供|不具备|不配备|不带|未支持|未标配|未配备|未安装|没有|无|否|不可选装|不可选配|[-－—])+/g, "")
             .replace(/[（(](?:选装|选配|不支持|未标配)[）)]$/, ""));
-          if (!requireMarkedValue || accepted.indexOf(deniedToken) !== -1) { result.negative = true; }
+          var otherMember=deniedToken && accepted.length && !accepted.includes(deniedToken) &&
+            /^(?:空调控制|车门控制|车窗控制|充电管理|座椅加热|nfc钥匙|遥控钥匙|机械钥匙)$/.test(deniedToken);
+          if (!otherMember && (!requireMarkedValue || accepted.includes(deniedToken))) { result.negative = true; }
           return;
         }
         var optional = /^(?:○|选装|选配)|[（(](?:选装|选配)[）)]$/.test(piece);
@@ -7560,6 +7719,13 @@ const CarsCore = (() => {
     }
 
     if (isFeatureCondition(condition)) {
+      var capability=capabilityVerdict(row,id);
+      if (capability && (id!=="bev_heat_pump" || energyClassOf(row["能源类型"])==="bev")) {
+        if (capability.negative && centerLayout.isCore(id)) { return false; }
+        if (id==="auto_headlight" && capability.positive) { return true; }
+        if (capability.sources.has("车企") && centerLayout.isCore(id) && id!=="bluetooth_key" &&
+            !strictEquipmentFieldEvidence(row,condition.fields || [],{}).negative) { return true; }
+      }
       if (id === "exclude_non_plug") {
         var fuels=conditionValues(row,"energy_type",{field:row["能源类型"] ? "能源类型" : "燃料形式"});
         return fuels.length>0 && fuels.every(fuel=>PLUG_ENERGIES.has(fuel));
@@ -7602,6 +7768,11 @@ const CarsCore = (() => {
       }
       if (condition.id === "auto_headlight" || condition.id === "rear_wheel_steering" || condition.type === "pagesEquipment") {
         var equipment = strictEquipmentFieldEvidence(row, condition.fields || [], {});
+        if (id==="auto_headlight" && !equipment.negative) {
+          var automatic=typedEquipmentValueEvidence(row["大灯功能"],["自动开闭","自动大灯","自动头灯"],false);
+          if (automatic.negative) return false;
+          if (automatic.positive) return true;
+        }
         return equipment.positive && !equipment.negative;
       }
       if ((condition.id==="remote_control" || condition.id==="remote_start") && ORIGINAL_REMOTE in row) {
@@ -7647,7 +7818,7 @@ const CarsCore = (() => {
         return tire.positive && !tire.negative;
       }
       if (condition.keyTechnologies) {
-        return condition.keyTechnologies.some(function (names) {
+        var supportedKey=condition.keyTechnologies.some(function (names) {
           var dedicatedFields = names.filter(function (name) {
             return condition.fields.indexOf(name) !== -1;
           });
@@ -7658,6 +7829,9 @@ const CarsCore = (() => {
             return evidence.positive && !evidence.negative;
           });
         });
+        if (supportedKey) return true;
+        return !!capability?.sources.has("车企") &&
+          !strictEquipmentFieldEvidence(row,condition.fields || [],{}).negative;
       }
       if (condition.id === "bev_heat_pump") {
         var energy = strictEnergyPresence(row["能源类型"] || row["燃料形式"]);
@@ -9098,14 +9272,7 @@ const CarsCore = (() => {
     }, { keepWhenEmpty: true });
   }
 
-  function visualTextWidthPx(text) {
-    var str = String(text == null ? "" : text);
-    var width = 0;
-    for (var i = 0; i < str.length; i += 1) {
-      width += str.charCodeAt(i) <= 0x00ff ? 7.2 : 13;
-    }
-    return width;
-  }
+  var visualTextWidthPx=CarsCore.textPixels;
 
   var EXPLICIT_TWO_LINE_HEADERS = {
     "整备质量(kg)": "整备\n质量(kg)",
@@ -11119,101 +11286,21 @@ const CarsCore = (() => {
   var COLOR_LIST_COLUMNS = new Set(["外观颜色", "内饰颜色"]);
   var BASELINE_DENSE_COLUMN_RE = /^(?:主动安全预警系统|遥控钥匙类型|钥匙类型|智能钥匙|远程控制|手机App远程控制|手机APP远程功能|手机远程控制|远程控制功能|远程操控|外后视镜功能|电子外后视镜功能|主座椅调节方式|副座椅调节方式|语音识别控制系统|大灯功能|外观颜色|内饰颜色)$|质保政策|保修期限|(?:整车|电池组|三电(?:系统)?|电驱系统|电控系统|核心零部件)质保/;
 
-  function sortedQuantile(values, q) {
-    if (!values || !values.length) { return 0; }
-    var sorted = values.slice().sort(function (a, b) { return a - b; });
-    if (sorted.length < 8) { return sorted[sorted.length - 1]; }
-    return sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * q))];
-  }
-
   function columnNeedsCompactFont(column, stats, spacious) {
-    if (!stats || !stats.count || column === "车型名称" || isNumericColumn(column)) { return false; }
-    var heavyItems = stats.p90Items >= 4 || (stats.p50Items >= 3 && stats.maxItems >= 4) || stats.maxItems >= 6;
-    var mediumItems = stats.p90Items >= 3 || (stats.p50Items >= 2 && stats.maxItems >= 4);
-    var heavyText = stats.p85LinePx >= 260 || (stats.p50LinePx >= 200 && stats.maxLinePx >= 280);
-    var mediumText = stats.p85LinePx >= 210 || (stats.p50LinePx >= 170 && stats.maxLinePx >= 230);
-    if (spacious) { return heavyItems || heavyText; }
-    return mediumItems || mediumText;
+    return column!=="车型名称" && !isNumericColumn(column) && CarsCore.compactColumn(stats,spacious);
   }
 
-  function collectTableColumnStats(visibleColumns, sample) {
-    var statsMap = new Map();
-    visibleColumns.forEach(function (column) {
-      var lineWidths = [];
-      var itemCounts = [];
-      var totalVisuals = [];
-      var formattedSamples = [];
-      for (var i = 0; i < sample.length; i += 1) {
-        var row = sample[i];
-        var raw = column === "车型名称"
-          ? formatTableModelDisplayName(row, visibleColumns)
-          : row[column];
-        if (raw == null || raw === "" || raw === "-") { continue; }
-        var formatted = String(column === "车型名称" ? raw : formatTableCellDisplayText(column, raw, row));
-        formattedSamples.push(formatted);
-        var parts = formatted.split("\n");
-        var maxLinePx = 0;
-        var totalPx = 0;
-        for (var j = 0; j < parts.length; j += 1) {
-          var partPx = visualTextWidthPx(parts[j]);
-          if (partPx > maxLinePx) { maxLinePx = partPx; }
-          totalPx += partPx;
-        }
-        var note = column !== "车型名称" && row[AUDIT] && row[AUDIT].notes && row[AUDIT].notes.get(column);
-        var itemCount = parts.length;
-        if (flagged(note)) {
-          var factLen = (note.presentation ? note.presentation.length : (note.facts ? note.facts.length : 0)) + 1;
-          if (factLen > itemCount) { itemCount = factLen; }
-        }
-        lineWidths.push(maxLinePx);
-        itemCounts.push(itemCount);
-        totalVisuals.push(totalPx);
-      }
-      statsMap.set(column, {
-        count: lineWidths.length,
-        p50LinePx: sortedQuantile(lineWidths, 0.5),
-        p85LinePx: sortedQuantile(lineWidths, 0.85),
-        p90LinePx: sortedQuantile(lineWidths, 0.9),
-        maxLinePx: lineWidths.length ? Math.max.apply(null, lineWidths) : 0,
-        p50Items: sortedQuantile(itemCounts, 0.5),
-        p90Items: sortedQuantile(itemCounts, 0.9),
-        maxItems: itemCounts.length ? Math.max.apply(null, itemCounts) : 0,
-        p85TotalPx: sortedQuantile(totalVisuals, 0.85),
-        p90TotalPx: sortedQuantile(totalVisuals, 0.9),
-        formattedSamples: formattedSamples
-      });
-    });
-    return statsMap;
+  function readLayoutCell(row,column,columns) {
+    var model=column==="车型名称";
+    var raw=model ? formatTableModelDisplayName(row,columns) : row[column];
+    if (raw==null || raw==="" || raw==="-") { return null; }
+    var note=!model && row[AUDIT]?.notes?.get(column);
+    return {text:String(model ? raw : formatTableCellDisplayText(column,raw,row)),
+      minLines:flagged(note) ? (note.presentation || note.facts || []).length+1 : 0};
   }
 
-  function measureColumnWidths(visibleColumns, statsMap, denseSet) {
-    var widths = {};
-    var hasGrid = {};
-    visibleColumns.forEach(function (column) {
-      var stats = statsMap.get(column);
-      var dense = denseSet.has(column);
-      var scale = dense ? DENSE_TABLE_VALUE_FONT_SCALE : 1;
-      var minPx = column === DRIVING_ASSIST_TOPS_COLUMN ? 116 : isNumericColumn(column) ? 50 : 52;
-      var maxPx = column === "车型名称" ? 250 : dense ? 168 : 185;
-      var contentPx = idealTwoLineHeaderPx(column);
-      if (stats && stats.count) {
-        var lineTarget = stats.p90LinePx * scale + (dense ? 18 : 14);
-        if (lineTarget > contentPx) { contentPx = lineTarget; }
-        var layoutWidths = [];
-        for (var i = 0; i < stats.formattedSamples.length; i += 1) {
-          var layout = compactList(column, stats.formattedSamples[i], { scale: scale, maxCols: 2 });
-          if (layout) { layoutWidths.push(layout.width); }
-        }
-        if (layoutWidths.length) {
-          hasGrid[column] = true;
-          var p90GridW = sortedQuantile(layoutWidths, 0.9);
-          if (p90GridW > contentPx) { contentPx = p90GridW; }
-          if (p90GridW > maxPx) { maxPx = p90GridW; }
-        }
-      }
-      widths[column] = Math.max(minPx, Math.min(maxPx, Math.ceil(contentPx)));
-    });
-    return { widths: widths, hasGrid: hasGrid };
+  function collectTableColumnStats(columns, sample) {
+    return CarsCore.columnSamples(columns,sample,(row,key)=>readLayoutCell(row,key,columns));
   }
 
   function currentTableViewportWidth() {
@@ -11224,129 +11311,14 @@ const CarsCore = (() => {
   }
 
   function planTableLayout(visibleColumns, rows, viewportWidth) {
-    var cols = visibleColumns || [];
-    var sample = (rows || []).slice(0, 120);
-    var detailsColumn = cols.indexOf("车型名称") !== -1 ? "车型名称" : cols[0];
-    var statsMap = collectTableColumnStats(cols, sample);
-    var denseSet = new Set();
-    cols.forEach(function (column) {
-      if (column !== detailsColumn && columnNeedsCompactFont(column, statsMap.get(column), false)) {
-        denseSet.add(column);
-      }
+    var columns=visibleColumns || [];
+    var viewport=typeof viewportWidth==="number" ? viewportWidth : currentTableViewportWidth();
+    return CarsCore.tablePlan(columns,rows || [],viewport,{
+      identity:"车型名称",numeric:isNumericColumn,smallScale:DENSE_TABLE_VALUE_FONT_SCALE,
+      read:(row,key)=>readLayoutCell(row,key,columns),headerWidth:idealTwoLineHeaderPx,
+      minWidth:key=>key===DRIVING_ASSIST_TOPS_COLUMN ? 116 : 0,
+      grid:(key,text,scale)=>compactList(key,text,{scale,maxCols:2})
     });
-    var measured = measureColumnWidths(cols, statsMap, denseSet);
-    var widths = measured.widths;
-    var hasGrid = measured.hasGrid;
-    var vp = typeof viewportWidth === "number" ? viewportWidth : currentTableViewportWidth();
-    var totalWidth = cols.reduce(function (sum, col) { return sum + (widths[col] || 0); }, 0);
-    var spacious = Boolean(vp > 720 && cols.length > 0 && totalWidth < vp - 8);
-    var fitContent = false;
-
-    if (spacious) {
-      var relaxedDense = new Set();
-      cols.forEach(function (column) {
-        if (column !== detailsColumn && columnNeedsCompactFont(column, statsMap.get(column), true)) {
-          relaxedDense.add(column);
-        }
-      });
-      var relaxed = measureColumnWidths(cols, statsMap, relaxedDense);
-      var relaxedTotal = cols.reduce(function (sum, col) { return sum + (relaxed.widths[col] || 0); }, 0);
-      if (relaxedTotal <= vp) {
-        denseSet = relaxedDense;
-        widths = relaxed.widths;
-        hasGrid = relaxed.hasGrid;
-        totalWidth = relaxedTotal;
-      }
-
-      var slack = Math.max(0, vp - totalWidth - Math.max(24, cols.length * 4));
-      if (slack > 8) {
-        var candidates = [];
-        cols.forEach(function (column) {
-          var stats = statsMap.get(column);
-          if (!stats || !stats.count) { return; }
-          var dense = denseSet.has(column);
-          var scale = dense ? DENSE_TABLE_VALUE_FONT_SCALE : 1;
-          var capExtra = 0;
-          var weight = 0;
-          if (column === "车型名称") {
-            capExtra = Math.min(170, Math.max(0, Math.ceil(stats.maxLinePx + 24) - widths[column]));
-            weight = capExtra > 0 ? 2 : 0;
-          } else if (!isNumericColumn(column)) {
-            if (stats.p90Items >= 3 || hasGrid[column]) {
-              var idealCols = Math.min(4, Math.max(2, Math.ceil(stats.p90Items / 2)));
-              var targetGridW = Math.min(440, Math.max(widths[column], Math.ceil(idealCols * (Math.min(stats.p90LinePx, 108) * scale + 10) + 28)));
-              capExtra = Math.max(0, targetGridW - widths[column]);
-              weight = capExtra > 0 ? Math.max(2, stats.p90Items * 1.6) : 0;
-            } else if (stats.maxLinePx * scale + 18 > widths[column] || stats.p85TotalPx * scale + 18 > widths[column]) {
-              var targetTextW = Math.min(360, Math.max(widths[column], Math.ceil(Math.max(stats.p90LinePx, stats.p85TotalPx) * scale + 24)));
-              capExtra = Math.max(0, targetTextW - widths[column]);
-              weight = capExtra > 0 ? Math.max(1.5, (stats.p90LinePx * scale) / 60) : 0;
-            }
-          }
-          if (capExtra > 0 && weight > 0) {
-            candidates.push({ column: column, capExtra: capExtra, added: 0, weight: weight });
-          }
-        });
-        for (var pass = 0; pass < 3 && slack >= 4; pass += 1) {
-          var active = candidates.filter(function (item) { return item.added < item.capExtra; });
-          if (!active.length) { break; }
-          var weightSum = active.reduce(function (sum, item) { return sum + item.weight; }, 0);
-          var used = 0;
-          active.forEach(function (item) {
-            var share = Math.min(item.capExtra - item.added, Math.floor((slack * item.weight) / weightSum));
-            if (share > 0) {
-              item.added += share;
-              widths[item.column] += share;
-              used += share;
-            }
-          });
-          if (!used) { break; }
-          slack -= used;
-        }
-        totalWidth = cols.reduce(function (sum, col) { return sum + (widths[col] || 0); }, 0);
-      }
-      fitContent = totalWidth <= vp;
-    }
-
-    var gridCols = {};
-    var isMobileVp = vp > 0 && vp <= 720;
-    cols.forEach(function (column) {
-      var w = widths[column] || 0;
-      gridCols[column] = isMobileVp ? 2 : (w >= 360 ? 4 : w >= 270 ? 3 : 2);
-    });
-
-    // Dynamic vertical scroll cap matched to anchor row height & current visible column mix
-    var anchorHeights = [];
-    var modelW = widths["车型名称"] || 250;
-    for (var r = 0; r < sample.length; r += 1) {
-      var rowH = 32;
-      if (widths["车型名称"]) {
-        var title = formatTableModelDisplayName(sample[r], cols);
-        var titleLines = Math.max(1, Math.ceil(visualTextWidthPx(title) / Math.max(80, modelW - 16)));
-        rowH = Math.max(rowH, titleLines * 18.5);
-      }
-      anchorHeights.push(rowH);
-    }
-    var anchorH = anchorHeights.length ? sortedQuantile(anchorHeights, 0.75) : 38;
-    var nonIdentityCount = Math.max(1, cols.length - (cols.indexOf("车型名称") !== -1 ? 1 : 0));
-    var denseRatio = denseSet.size / nonIdentityCount;
-    var scrollCapPx = spacious
-      ? Math.max(78, Math.min(108, Math.round(anchorH + 46)))
-      : denseRatio >= 0.45
-        ? Math.max(66, Math.min(82, Math.round(anchorH + 26)))
-        : Math.max(58, Math.min(70, Math.round(anchorH + 20)));
-
-    return {
-      widths: widths,
-      denseColumns: denseSet,
-      gridCols: gridCols,
-      hasGrid: hasGrid,
-      scrollCapPx: scrollCapPx,
-      scrollCapMobilePx: Math.max(72, scrollCapPx + 12),
-      spacious: spacious,
-      fitContent: fitContent,
-      viewportWidth: vp
-    };
   }
 
   function isDenseTableValueColumn(column, rows) {
@@ -11367,13 +11339,7 @@ const CarsCore = (() => {
     return planTableLayout(visibleColumns, rows, viewportWidth).widths;
   }
 
-  function applyColumnWidthStyle(cell, widthPx) {
-    if (!cell || !cell.style || !widthPx) { return; }
-    var px = widthPx + "px";
-    cell.style.width = px;
-    cell.style.minWidth = px;
-    cell.style.maxWidth = px;
-  }
+  var applyColumnWidthStyle=CarsCore.setCellWidth;
 
   function applyTableColumnWidthsToHead(visibleColumns, widthMap) {
     if (!els.tableHead || !els.tableHead.children || els.tableHead.children.length < 4) { return; }
@@ -12603,6 +12569,19 @@ const CarsCore = (() => {
 
   function reconcileDifferences(row) {
     var records=row[MANUFACTURER_REPORTS];
+    // Motor count and engine position are complementary descriptions. Require
+    // an unambiguous drive class and retain both descriptions for inspection.
+    var drive=row[AUDIT].notes.get("驱动方式");
+    if (flagged(drive) && !drive.official && !drive.alternatives && !drive.resolution) {
+      var texts=new Set(drive.facts.map(f=>f.text));
+      var motors=Array.from(texts).filter(v=>/^[双三四]电机四驱$/.test(v));
+      if (texts.size===2 && texts.has("前置四驱") && motors.length===1 &&
+          new Set(drive.facts.map(f=>f.source).filter(s=>FIELD_PROVIDERS.includes(s))).size>=2) {
+        drive.status="四驱一致，描述角度不同";
+        drive.comparison="厂商动力布置与电机数量分项保留，仅核对四驱这一筛选条件";
+        drive.driveScope=true;
+      }
+    }
     // A single provider can also be corroborated or contradicted by the OEM.
     for (var key of [RADIUS,"风阻系数(Cd)"]) {
       var report=row[AUDIT].notes.get(key), refs=records?.get(key);
@@ -13281,21 +13260,28 @@ const CarsCore = (() => {
       var edition=/(飞驰版|旅行版|闪充版)$/.exec(official);
       if (edition) {
         var tag=edition[1];
-        if (!name.startsWith(tag) && !name.startsWith("dm-i"+tag) && !name.startsWith("ev"+tag)) { return false; }
-        name=name.replace(tag,"");
+        if (recorded.endsWith(tag)) { recorded=recorded.slice(0,-tag.length); }
+        else {
+          if (!name.startsWith(tag) && !name.startsWith("dm-i"+tag) && !name.startsWith("ev"+tag)) { return false; }
+          name=name.replace(tag,"");
+        }
         official=official.slice(0,-tag.length);
       }
       if (base(recorded)!==base(official) || /dm-p/.test(name+recorded)) { return false; }
       if (/ev$/.test(official) && energy!=="bev" || /dm(?:-i)?$/.test(official) && energy!=="phev") { return false; }
       if (/^ev/.test(name) && energy!=="bev" || /^dm/.test(name) && energy!=="phev") { return false; }
+      if (/ev$/.test(official) && energy==="bev") { name=name.replace(/^纯电动?/,""); }
+      if (cleanText(doc.title).includes("智驾版")) { name=name.replace(/^(ev|dm-i)?智驾版/,"$1"); }
       name=name.replace(/^(?:ev|dm-i)/,"");
       if (/^1\.5[lt]/.test(name) && !/^1\.5/.test(expected)) {
         if (!/dm-i$/.test(official) || !/^\d{3}/.test(expected)) { return false; }
         name=name.slice(4);
       }
-      if (/^\d{3}km/.test(name) && !/^\d{3}/.test(expected) && trim.year===year && energy==="bev") {
+      if (/^\d{3}km/.test(name) && !/^\d{3}/.test(expected) && energy==="bev") {
         var distance=/^(\d{3})km/.exec(name)[1];
-        if (String(row["纯电续航(km)"])!=="CLTC:"+distance) { return false; }
+        if ((trim.year!==year && trim.electricKm!==distance) || (trim.electricKm && trim.electricKm!==distance) ||
+            flagged(row[AUDIT].notes.get("纯电续航(km)")) || flagged(row[AUDIT].notes.get("整备质量(kg)")) ||
+            String(row["纯电续航(km)"])!=="CLTC:"+distance) { return false; }
         name=name.slice(5);
       }
     } else if (make==="lexus") {
@@ -13438,6 +13424,65 @@ const CarsCore = (() => {
     var v=trim.values, distance=v["CLTC纯电续航(km)"];
     var rangeOK=distance && !flagged(notes.get("纯电续航(km)")) &&
       String(row["纯电续航(km)"]).split("|").includes("CLTC:"+distance);
+    if (id.startsWith("fawSpec")) {
+      var code=id.slice(7), parts=cleanText(trim.name).normalize("NFKC").split("/");
+      if (!/^[1-9]\d{0,5}$/.test(code) || parts.length!==2 || !trim.price ||
+          doc.url!=="https://vw.faw-vw.com/api/business/home/attr/new?vsid="+code ||
+          trim.sourceUrl!=="https://vw.faw-vw.com/#/CarParamDetails?vsid="+code ||
+          energy!==(parts[0].includes("phev") ? "phev" : "ice")) { return false; }
+      var model=parts[0].replace(/^全新/,"");
+      expected=parts[1];
+      for (var variantTag of ["3000万辆甄选款","猎装车"]) {
+        if (model.includes(variantTag)!==name.includes(variantTag)) { return false; }
+        model=model.replace(variantTag,"");
+        name=name.replace(variantTag,"");
+      }
+      var suffix=/^(?:探岳|速腾)(l|s)$/.exec(model);
+      if (suffix) {
+        if (name.startsWith(model)) { name=name.slice(model.length); }
+        else if (name.startsWith(suffix[1])) { name=name.slice(1); }
+        else { return false; }
+      }
+      if (trim.gear==="dsg") { name=name.replace(/dsg|双离合/,""); }
+      if (["auto","dsg"].includes(trim.gear)) {
+        name=name.replace("自动","");expected=expected.replace("自动","");
+      }
+      if (/^\d{3}tsi/.test(name) && /^\d{3}(?:两驱|四驱)/.test(expected)) { name=name.replace("tsi",""); }
+      if (id==="fawSpec26") { name=name.replace(/型$/,"版"); }
+    }
+    if (id==="saicA5") {
+      if (energy!=="ice" || !trim.year || !trim.price || !name.includes("焕新款") ||
+          /四驱/.test(row["驱动方式"])!==/四驱/.test(trim.drive)) { return false; }
+    }
+    if (id.startsWith("dfpv") || id.startsWith("haval")) {
+      if (!trim.price || (trim.fuel && energyClassOf(trim.fuel) && energyClassOf(trim.fuel)!==energy)) { return false; }
+      if (trim.year) { expected=expected.replace(/^20\d\d款|\(20\d\d款\)$/,""); }
+      if (id.startsWith("dfpv")) {
+        if (expected.endsWith("(马年款)")) { expected="马年款"+expected.slice(0,-5); }
+        if (energy==="bev") {
+          name=name.replace(/^纯电动?/,"");
+          if (rangeOK && name.startsWith(distance+"km") && !expected.startsWith(distance+"km")) {
+            name=name.slice(distance.length+2);
+          }
+        }
+        if (trim.engine && !expected.includes(cleanText(trim.engine)) && name.startsWith(cleanText(trim.engine))) {
+          name=name.slice(trim.engine.length);
+        }
+      } else {
+        const motor=/^(\d\.\d)t/.exec(name);
+        if (motor && trim.engineL===motor[1] && !expected.startsWith(motor[0])) { name=name.slice(motor[0].length); }
+        if (/四驱/.test(trim.drive) && /四驱/.test(row["驱动方式"]) && !expected.includes("四驱")) {
+          name=name.replace("四驱","");
+        }
+        if (/前驱|前轮驱动/.test(trim.drive) && /前驱|前轮驱动/.test(row["驱动方式"])) { name=name.replace("两驱",""); }
+        if (v["座位数(个)"]==="5" && String(row["座位数(个)"])==="5") { name=name.replace("5座",""); }
+        if (expected.startsWith("汽油") && name.endsWith("汽油")) { name="汽油"+name.slice(0,-2); }
+        if (expected.startsWith("柴油") && name.endsWith("柴油")) { name="柴油"+name.slice(0,-2); }
+        if (trim.battery && trim.battery===row["电池类型"] && trim.battery.startsWith("磷酸铁锂")) {
+          name=name.replace(/磷酸铁锂(?:电池)?$/,"");
+        }
+      }
+    }
     if (trim.highlights) {
       return id.startsWith("vw") && trim.year===modelYear(row) && !!trim.price && energy==="ice" &&
         !!expected && (expected===name || cleanText(trim.name)===name);
@@ -13600,7 +13645,7 @@ const CarsCore = (() => {
       var entries=CarsCore.sheetColumn(lines,index);
       if (!entries.length) { continue; }
       var url=doc.id.startsWith("kia:") ? doc.url.replace(/\d+\/$/,trim.modelId+"/") : doc.url;
-      if (doc.id.startsWith("cn:ford")) { url=trim.sourceUrl; }
+      if (doc.id.startsWith("cn:ford") || doc.id.startsWith("cn:fawSpec")) { url=trim.sourceUrl; }
       var panel={entries,url,doc,trim,checks:new Map()};
       row[OEM_PANEL]=panel;
       if (!trim.highlights) { compareManufacturerFields(row,panel,aliases,columns); }
@@ -13639,6 +13684,14 @@ const CarsCore = (() => {
     }
     for (var [key,value] of Object.entries(trim.values)) { add(key,value); }
     for (var [name,raw] of panel.entries) {
+      var claim=officialCapability(name,raw);
+      if (claim) {
+        addCapability(row[AUDIT].capabilities,claim[0],"车企",name,raw,claim[1],!claim[1]);
+        if (["remote_start","auto_headlight","bev_heat_pump","sentry_mode","rear_wheel_steering",
+             "front_seat_flat","mirror_memory"].includes(claim[0]) && /^(●|○|标配|标准配置|选配|选装|×|未配备|不支持)$/.test(raw)) {
+          add(FILTER_FEATURES[claim[0]],raw);
+        }
+      }
       var label=name.normalize("NFKC").trim(), compact=label.replace(/\s/g,"");
       if (compact==="轮胎规格") {
         var axes=/^(\d{3}\/\d{2}\s*Z?R\d{2})\(前轮\)\s*(\d{3}\/\d{2}\s*Z?R\d{2})\(后轮\)$/i.exec(raw);
@@ -13661,7 +13714,24 @@ const CarsCore = (() => {
     for (var [key,items] of observed) {
       if (items.size!==1) { continue; }
       var v=items.values().next().value, raw=row[key], prior=notes.get(key);
-      if (prior?.official || prior?.resolution || flagged(prior)) { continue; }
+      if (prior?.official || prior?.resolution) { continue; }
+      if (flagged(prior)) {
+        // Arbitrate only an unqualified exact reading corroborated by a named
+        // source. Preserve every conflicting observation and its original status.
+        if (SPEC_LIMITS.has(key) && (trim.year || doc.year)===modelYear(row) && trim.price &&
+            Object.hasOwn(trim.values,key) && officialScalar(key,v) &&
+            !/最大|快充|充电|满载|离地|功率|扭矩|加速|续航/.test(key) &&
+            prior.facts?.some(f=>METRIC_PROVIDERS.includes(f.source) && officialScalar(key,f.text)===officialScalar(key,v))) {
+          compareManufacturer(row,key,v,{trimVerified:true,digest:doc.sha256,url:panel.url,value:v,
+            date:new Date(doc.checked*1000).toISOString().slice(0,10)},true);
+          applyOfficialReading(row,key,prior);
+          if (prior.resolution?.kind==="official") {
+            prior.panelStatus="已核对分歧";
+            panel.checks.set(key,{status:"已核对分歧",value:v,outcome:"matched"});
+          }
+        }
+        continue;
+      }
       var fill=unreported(raw) && !prior?.facts?.length;
       var match=false, allow=false, comparable=false;
       if (SPEC_LIMITS.has(key) || SENSOR_TOTAL.test(key)) {
@@ -14200,7 +14270,7 @@ const CarsCore = (() => {
     var evidence = row[AUDIT];
     if (!evidence || !evidence.notes.size) { return; }
     evidence.notes.forEach(function (note, column) {
-      if (note.panelStatus && column!==RADIUS && !flagged(note)) { return; }
+      if (note.panelStatus && note.panelStatus!=="已核对分歧" && column!==RADIUS && !flagged(note)) { return; }
       var adopted=["official","official-backfill","series-reference","layers","trim","powertrain","cycle","cross-check"].includes(note.resolution?.kind);
       var verified=note.status==="车企核实" || note.supplements?.length || (note.checkLinks?.length && column===RADIUS);
       if (!flagged(note) && !adopted && !verified) { return; }
@@ -14301,36 +14371,10 @@ const CarsCore = (() => {
     if (items.length < 3 && column !== "导航辅助驾驶" && !(allowPairTwo && items.length === 2)) { return null; }
     var scale = typeof opts.scale === "number" ? opts.scale
       : (isDenseTableValueColumn(column) ? DENSE_TABLE_VALUE_FONT_SCALE : 1);
-    var maxCols = Math.max(2, Math.min(4, opts.maxCols || 2));
-    var maxWidth = opts.maxWidth || (maxCols === 2 ? 232 : maxCols === 3 ? 360 : 460);
-    var lines = [], width = 0, usedCols = 2;
-    function short(value) {
-      return value && visualTextWidthPx(value.replace(/^[○●？×]\s*/, "").replace(/[／/]/g, "")) * scale <= 78 && !/[（）()]/.test(value);
-    }
-    for (var i = 0; i < items.length; i += 1) {
-      if (!short(items[i])) {
-        lines.push([items[i]]);
-        continue;
-      }
-      var group = [items[i]];
-      var maxItemPx = visualTextWidthPx(items[i]);
-      while (group.length < maxCols && i + 1 < items.length && short(items[i + 1])) {
-        var nextMax = Math.max(maxItemPx, visualTextWidthPx(items[i + 1]));
-        var nextCols = group.length + 1;
-        var nextSize = Math.ceil(nextCols * nextMax * scale + 24 + (nextCols - 1) * 8);
-        if (nextSize > maxWidth) { break; }
-        group.push(items[i + 1]);
-        maxItemPx = nextMax;
-        i += 1;
-      }
-      if (group.length >= 2) {
-        var rowSize = Math.ceil(group.length * maxItemPx * scale + 24 + (group.length - 1) * 8);
-        width = Math.max(width, rowSize);
-        if (group.length > usedCols) { usedCols = group.length; }
-      }
-      lines.push(group);
-    }
-    return width ? { lines: lines, width: width, cols: usedCols } : null;
+    return CarsCore.packLines(items,{
+      scale,maxCols:opts.maxCols || 2,maxWidth:opts.maxWidth,
+      short:value=>value && visualTextWidthPx(value.replace(/^[○●？×]\s*/, "").replace(/[／/]/g, "")) * scale <= 78 && !/[（）()]/.test(value)
+    });
   }
 
   function renderCompactList(td, layout, column) {
@@ -14364,6 +14408,18 @@ const CarsCore = (() => {
   }
 
   function showFieldSource(td, note, row, column) {
+    var role={"远程启动":"remote_start","蓝牙/数字钥匙":"bluetooth_key","大灯功能":"auto_headlight",
+      "胎压监测系统":"tire_pressure_display","热泵空调":"bev_heat_pump","感应雨刷方式":"rain_sensor_wiper"}[column];
+    var signal=role && capabilityVerdict(row,role);
+    if (signal?.positive && signal.sources.size) {
+      var title=(state.config.conditions||[]).find(c=>c.id===role)?.label || column;
+      td.title=[td.title,title+"支持情况 · "+signal.status+" · "+Array.from(signal.sources).join("、")].filter(Boolean).join("\n");
+    }
+    if (note?.driveScope) {
+      td.title=[td.title,note.comparison,...note.facts.map(f=>f.source+" · "+f.text)].filter(Boolean).join("\n");
+      td.dataset.fieldSource="四驱一致";
+      return;
+    }
     var names=FIELD_PROVIDERS.filter((source,i)=>row[AUDIT]?.origins?.[i].includes(column));
     var measure=METRIC_FIELDS.has(column);
     if (measure && note?.facts?.length) {
@@ -14392,6 +14448,10 @@ const CarsCore = (() => {
     // Generated text stays outside clipboard, numeric sorting and CSV values.
     if ((measure || note?.panelStatus) && !flagged(note)) {
       td.dataset.fieldSource=status==="单源提供" ? names[0] : status;
+    }
+    if (signal?.positive && signal.status==="多源一致" && !flagged(note) &&
+        ["远程启动","热泵空调","感应雨刷方式"].includes(column)) {
+      td.dataset.fieldSource="支持情况一致";
     }
   }
 
@@ -14640,6 +14700,8 @@ const CarsCore = (() => {
       details.appendChild(list);
       batteryVariantReferences(details, row, links);
       manufacturerTable(details,row);
+      capabilityDetails(details,row);
+      capabilityDetails(details,row,true);
       evidenceDetails(details, row);
     });
     return details;
@@ -14664,50 +14726,7 @@ const CarsCore = (() => {
     });
   }
 
-  function syncRowScrollCaps(tbody, fromIndex, resetExisting) {
-    if (!tbody || !tbody.children || typeof tbody.getBoundingClientRect !== "function") { return; }
-    var rows = tbody.children;
-    var start = Math.max(0, fromIndex || 0);
-    if (resetExisting) {
-      for (var r = start; r < rows.length; r += 1) {
-        var rowEl = rows[r];
-        if (!rowEl || typeof rowEl.querySelectorAll !== "function") { continue; }
-        var clearBoxes = rowEl.querySelectorAll(".dense-cell-scroll");
-        for (var c = 0; c < clearBoxes.length; c += 1) {
-          if (clearBoxes[c].style && clearBoxes[c].style.maxHeight) {
-            clearBoxes[c].style.maxHeight = "";
-          }
-        }
-      }
-    }
-    var updates = [];
-    for (var i = start; i < rows.length; i += 1) {
-      var tr = rows[i];
-      if (!tr || typeof tr.querySelectorAll !== "function") { continue; }
-      var boxes = tr.querySelectorAll(".dense-cell-scroll");
-      if (!boxes.length) { continue; }
-      for (var j = 0; j < boxes.length; j += 1) {
-        var box = boxes[j];
-        var td = box.parentNode;
-        if (!td || typeof td.getBoundingClientRect !== "function") { continue; }
-        var tdRect = td.getBoundingClientRect();
-        var boxRect = box.getBoundingClientRect();
-        var hasSourceFooter = Boolean(td.dataset && td.dataset.fieldSource);
-        var denseCell = Boolean(td.classList && td.classList.contains("col-dense-value"));
-        var hasTopCoords = typeof boxRect.top === "number" && typeof tdRect.top === "number";
-        var topUsed = hasTopCoords ? Math.max(0, Math.ceil(boxRect.top - tdRect.top)) : (denseCell ? 4 : 5);
-        var padBottom = denseCell ? 5 : 6;
-        var footerH = hasSourceFooter ? 15 : 0;
-        var avail = Math.floor(tdRect.height - topUsed - padBottom - footerH);
-        if (avail > boxRect.height + 2 && box.scrollHeight > box.clientHeight + 1) {
-          updates.push({ box: box, maxH: avail });
-        }
-      }
-    }
-    for (var k = 0; k < updates.length; k += 1) {
-      updates[k].box.style.maxHeight = updates[k].maxH + "px";
-    }
-  }
+  var syncRowScrollCaps=CarsCore.fitScrollBoxes;
 
   function tableLayoutPlansEqual(a, b, columns) {
     if (!a || !b) { return false; }

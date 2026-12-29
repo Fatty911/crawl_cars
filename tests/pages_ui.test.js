@@ -459,7 +459,7 @@ function loadAppForTest(Clock = Date) {
       pairedCatalogue, renderEquipmentText, renderFactCell, gridBounds, gridText, skuProviderConflict: skuProviderConflict,
       skuDetails, marketKey: MARKET, restoreRangeCycles,
       atomicSources: typeof atomicSources === "function" ? atomicSources : undefined,
-      fieldNotes: row => row[AUDIT].notes, flagged, combineMakerFeeds, loadMakerFeed,
+      fieldNotes: row => row[AUDIT].notes, flagged, capabilityVerdict, officialCapability, combineMakerFeeds, loadMakerFeed,
       getFilteredRows: getFilteredRows,
       keepListingMonth, beijingMonth, refreshListingMonth, shortRangeBev,
       groupRowsBySeries: groupRowsBySeries,
@@ -3636,6 +3636,62 @@ test("native HTML colSpan zero clamping cannot add phantom columns to the three-
     if (descriptor) Object.defineProperty(FakeElement.prototype, "colSpan", descriptor);
     else delete FakeElement.prototype.colSpan;
   }
+});
+
+test("drive type keeps motor count and layout, without collapsing a conflicting driven axle",()=>{
+  const {hooks:h}=catalogueApp();
+  const make=(origin,drive)=>({...row(origin,2026,"示例四驱"),驱动方式:drive,能源类型:"插电式混合动力"});
+  for (const [term,ok] of [["三电机四驱",true],["后置后驱",false]]) {
+    h.initializeRows([make("汽车之家+懂车帝","汽车之家:前置四驱|懂车帝:"+term)]);
+    const note=h.fieldNotes(h.state.rows[0]).get("驱动方式");
+    assert.equal(!!note.driveScope,ok);
+    assert.ok(note.facts.some(f=>f.text===term));
+    assert.ok(note.facts.some(f=>f.text==="前置四驱"));
+    if (!ok) assert.ok(h.flagged(note));
+  }
+});
+
+test("independent core evidence survives named list members without inferring unrelated features",()=>{
+  const {hooks:h}=catalogueApp();
+  const car=(source,fields)=>({...rowWithoutStartup(source,2026,"同款"),能源类型:"纯电动",...fields});
+  const one=car("仅懂车帝",{远程启动:"标配",自动大灯:"标配",雨量感应式雨刷:"标配",胎压监测系统:"●",热泵空调:"是"});
+  const two=car("仅易车",{远程控制功能:"车辆启动 / 空调控制",大灯功能:"高度调节|自动开闭|延时关闭",
+    感应雨刷功能:"雨量感应式",胎压监测系统:"胎压显示",热泵空调:"●"});
+  for (const batch of [[one,two],[two,one]]) {
+    h.initializeRows(batch);
+    const r=h.state.rows[0];
+    assert.equal(h.state.rows.length,1);
+    for(const id of ['remote_start','auto_headlight','rain_sensor_wiper','bev_heat_pump']) {
+      const check=h.capabilityVerdict(r,id);
+      assert.deepEqual(Array.from(check.sources).sort(),["懂车帝","易车"].sort(),id);
+      assert.equal(check.status,"多源一致");
+    }
+    assert.equal(h.capabilityVerdict(r,"tire_pressure_display").sources.size,1);
+  }
+  const negative=car("仅易车",{自动头灯:"不支持"});
+  for (const batch of [[one,negative],[negative,one]]) {
+    h.initializeRows(batch);
+    const r=h.state.rows[0];
+    h.state.featureFilters.auto_headlight=true;
+    assert.equal(h.capabilityVerdict(r,"auto_headlight").status,"冲突");
+    assert.equal(h.conditionMatches(r,h.state.config.conditions.find(c=>c.id==="auto_headlight")),false);
+  }
+  const check=(field,value,id,expected)=>{
+    const ctx=strictFilterContext(id);
+    assert.equal(ctx.hooks.conditionMatches({[field]:value},ctx.condition),expected);
+  };
+  check("大灯功能","自动开闭|延时关闭","auto_headlight",true);
+  check("大灯功能","自适应远近光|延时关闭","auto_headlight",false);
+  check("手机App远程控制","车辆启动|不支持空调控制","remote_start",true);
+  check("蓝牙/数字钥匙","蓝牙钥匙|不支持NFC钥匙","bluetooth_key",true);
+  for(const [label,value] of [["钥匙远程启动空调","●"],["限制车辆启动的防盗模式","●"],
+    ["TPMS直接式胎压报警","●"],["选装包 · 热泵空调","●"],["手机钥匙","NFC"],
+    ["自动感应雨刷","●"],["大灯延迟关闭","●"],["手机APP远程控制","车窗控制"]]) {
+    assert.equal(h.officialCapability(label,value),undefined);
+  }
+  assert.equal(h.officialCapability("发动机远程启动系统","○")[0],"remote_start");
+  assert.equal(h.officialCapability("TPMS胎压监测","胎压显示")[0],"tire_pressure_display");
+  assert.equal(h.officialCapability("钥匙类型","NFC钥匙×1 蓝牙钥匙 机械钥匙x1")[0],"bluetooth_key");
 });
 
 test("known remote-operation parents prove startup only through explicit start actions", () => {
@@ -10778,13 +10834,12 @@ test("data-driven dynamic table layout adapts font size, multi-column grids, P90
   h.syncRowScrollCaps({ getBoundingClientRect: () => ({ height: 400 }), children: [{ querySelectorAll: () => [mockBoxNoOverflow] }] }, 0, true);
   assert.equal(mockBoxNoOverflow.style.maxHeight, "", "resetExisting must clear stale inline maxHeight when box no longer overflows");
 
-  // 5. Prior releases carry the layout locally. After the shared planner
-  // ships, check its pinned stylesheet before retiring the local override.
+  // The shared planner and the table rules ship in one version.
   const css = fs.readFileSync(path.join(__dirname, "..", "docs", "styles.css"), "utf8").replace(/\r\n?/g, "\n");
   const coreEnd = css.indexOf("/* END cars-data-core */");
   assert.notEqual(coreEnd, -1);
-  const customCss = css.slice(0,coreEnd).includes("#carTable.table-fit-content") ?
-    css.slice(0,coreEnd) : css.slice(coreEnd);
+  const customCss = css.slice(0,coreEnd);
+  assert.doesNotMatch(css.slice(coreEnd), /col-dense-value|dense-cell-scroll|table-fit-content/);
   assert.match(customCss, /#carTable\.table-fit-content\s*\{[^}]*min-width:\s*0/s);
   assert.match(customCss, /#tableBody td \.enum-cell-grid\[data-grid-cols="3"\]/);
   assert.match(customCss, /#tableBody td \.enum-cell-grid\[data-grid-cols="4"\]/);

@@ -139,13 +139,88 @@ function measure(hooks, rawRows, prior = null) {
 
 // Count the whole rendered CN catalogue. Missing, an explicit negative,
 // and a positive flag without a named item are different observations.
+// Score the actual filter criteria, rather than the number of source links on a trim.
+function conditionAudit(hooks) {
+  const {state}=hooks;
+  const rules=new Map(state.config.conditions.map(c=>[c.id,c]));
+  const ordered=hooks.conditionOrder();
+  const mapping={
+    exclude_hima:"品牌",exclude_non_plug:"能源类型",exclude_rear_torsion_beam:"后悬挂形式",
+    rear_wheel_steering:"后轮转向",remote_control:"远程控制",seat_memory:"座椅记忆",
+    mirror_memory:"外后视镜记忆",city_navigation:"NOA城市领航",sentry_mode:"哨兵模式/千里眼"
+  };
+  const ranking=hooks.filterPriority(ordered.core,ordered.common,id=>[id]);
+  const criteria=[];
+  for(const [id,{tier,index}] of ranking) {
+    const rule=rules.get(id);
+    if(!rule) continue;
+    const field=mapping[id] || rule.field || rule.fields?.[0];
+    if(!field) continue;
+    criteria.push({id,label:rule.label || id,tier,index,field,applicable:0,matched:0,single:0,conflict:0,
+      missing:0,unbound:0,unsupported:0,manufacturer:0});
+  }
+  const brandTotals=[new Map(),new Map()];
+  function observe(row,notes,rawOrigins) {
+    const unresolved=[false,false];
+    let first;
+    for (const c of criteria) {
+      if (c.id==="bev_heat_pump" && hooks.energyClass(row["能源类型"])!=="bev") continue;
+      if (c.id==="ev_range" && ["ice","hev"].includes(hooks.energyClass(row["能源类型"]))) continue;
+      const capability=hooks.capability(row,c.id);
+      const note=notes.get(c.field);
+      let status,sources=new Set();
+      if (capability!==undefined) {
+        if(!capability) status="missing";
+        else {
+          sources=capability.sources;
+          if(capability.negative) status=capability.positive ? "conflict" : "unsupported";
+        }
+      } else if (c.id==="exclude_hima") {
+        // A brand exclusion is a policy. Its evidence is the linked model identity.
+        sources=new Set(hooks.sources(row).map(link=>link.source).filter(s=>providers.has(s)));
+        if (!row["品牌"]) status="missing";
+      } else {
+        if (hooks.flagged(note)) status="conflict";
+        else if (row[c.field]==null || /^(?:[-－—]+|暂无|未知|待查|未提供|未公布|N\/A)?$/i.test(String(row[c.field]).trim())) status="missing";
+        if (!status) {
+          if (note?.facts?.length) {
+            for (const fact of note.facts) if(providers.has(fact.source)||fact.source==="太平洋汽车") sources.add(fact.source);
+          } else {
+            for (const [i,fields] of rawOrigins.entries()) if (fields.has(c.field)) sources.add(hooks.originNames[i]);
+          }
+          if (note?.official?.trimVerified && note.status==="车企核实") sources.add("车企");
+        }
+      }
+      if (sources.has("车企")) c.manufacturer++;
+      status ||= sources.size>1 ? "matched" : sources.size ? "single" : "unbound";
+      c.applicable++;
+      c[status]++;
+      if (status==="conflict" || status==="single" || status==="unbound") {
+        if (c.id==="exclude_hima") continue;
+        unresolved[c.tier]=true;
+        // A single platform report is a reason to check other suppliers first.
+        if (!first) first={tier:c.tier,index:c.index,source:status==="single" ? [...sources][0] : null};
+      }
+    }
+    for(const [tier,needed] of unresolved.entries()) {
+      if (needed && row["品牌"]) {
+        const map=brandTotals[tier];
+        map.set(row["品牌"],(map.get(row["品牌"])||0)+1);
+      }
+    }
+    return first;
+  }
+  return {criteria,brandTotals,observe};
+}
+
 function auditFields(hooks, cycle=0) {
   const rows=hooks.state.rows, pending=new Map();
+  const conditions=conditionAudit(hooks), priorityBySeries=new Map();
   const brands=new Map(), radiusBrands=new Map(), manufacturerFields={trims:0,highlights:0,entries:0,matched:0,filled:0,differences:0};
   const radiusReview={matches:0,disagreements:0,stillSingle:0,byPlatform:{}};
   const columns=new Map(hooks.state.columns.map(field=>[field,{field,observed:0,missing:0,
     flagOnly:0,unresolved:0,ungraded:0,conflict:0}]));
-  const schedule=(row, reason)=>{
+  const schedule=(row, reason, criterion)=>{
     const name=row["车系"],brand=row["品牌"];
     if (![brand,name].every(v=>typeof v==="string" && v.length>0 && v.length<=120 &&
           !/[\x00-\x1f]|:\/\//.test(v))) return;
@@ -155,10 +230,17 @@ function auditFields(hooks, cycle=0) {
       const key=JSON.stringify([source,brand,name]);
       if(!pending.has(key)) pending.set(key,[source,brand,name,0]);
       pending.get(key)[3]+=reason;
+      if (criterion) {
+        const weight=criterion.tier*100+criterion.index;
+        const rank=weight*2+Number(link.source===criterion.source);
+        priorityBySeries.set(key,Math.min(priorityBySeries.get(key)??Infinity,rank));
+      }
     }
   };
   for(const row of rows) {
     const notes=hooks.fieldNotes(row);
+    const first=conditions.observe(row,notes,(hooks.fieldOrigins(row)||[]).map(fields=>new Set(fields)));
+    if(first) schedule(row,1,first);
     // Count the trim once, regardless of how many of its attributes are
     // supported by a single non-DCD platform. Keep the radius cohort separate.
     const singles=new Map();
@@ -245,6 +327,11 @@ function auditFields(hooks, cycle=0) {
     }
     if(weight) schedule(row,Math.min(weight,4));
   }
+  for (const [key,entry] of pending) {
+    const rank=priorityBySeries.get(key);
+    const strength=Math.min(999,entry[3]);
+    entry[3]=rank===undefined ? strength : Math.max(1,900-rank)*1000+strength;
+  }
   const byRank=[...pending.values()].sort((a,b)=>b[3]-a[3] || a[2].localeCompare(b[2],"zh-Hans"));
   // The existing scheduler resolves names in each approved local catalog.
   // Bound the feedback independently of the number of empty cells.
@@ -254,6 +341,7 @@ function auditFields(hooks, cycle=0) {
   });
   const rank=counts=>Array.from(counts).sort((a,b)=>b[1]-a[1] || a[0].localeCompare(b[0],"zh-Hans"));
   return {schema:1,renderedRows:rows.length,fields,priorities,radiusReview,brandPriority:rank(brands),
+    filterConditions:conditions.criteria,filterBrands:conditions.brandTotals.map(rank),
     radiusBrandPriority:rank(radiusBrands),manufacturerFields};
 }
 
@@ -272,7 +360,9 @@ function publish(hooks, rawRows, site, priorSite) {
     if(Number.isSafeInteger(prior.cycle) && prior.cycle>=0) cycle=(prior.cycle+1)%1000000;
   }
   const audit={...auditFields(hooks,cycle),cycle,trimFeedSha256:hooks.state.trimFeedSha256 ?? null};
-  fs.writeFileSync(path.join(site,"data/field-coverage.json"), JSON.stringify(audit));
+  const fieldBytes=Buffer.from(JSON.stringify(audit));
+  assert.ok(fieldBytes.length<=MAX_BYTES,"配置覆盖率报告超过 8 MiB");
+  fs.writeFileSync(path.join(site,"data/field-coverage.json"),fieldBytes);
   report.fieldPriorities=audit.priorities;
   const payload = Buffer.from(JSON.stringify(report));
   assert.ok(payload.length <= MAX_BYTES, "参数覆盖率报告超过 8 MiB，不能截断缺口计划");
@@ -297,6 +387,15 @@ function publish(hooks, rawRows, site, priorSite) {
   const missing=audit.fields.reduce((n,c)=>n+c.unresolved,0);
   const review=audit.radiusReview;
   const book=audit.manufacturerFields;
+  for (const [i,label] of ["核心条件","常见条件"].entries()) {
+    lines.push("### "+label+"核验","","|筛选条件|多源一致|单源|冲突或待核|缺少直接证据|来源待核|明确不支持|车企支持|",
+      "|---|---:|---:|---:|---:|---:|---:|---:|");
+    for (const item of audit.filterConditions.filter(v=>v.tier===i)) {
+      lines.push("|"+[item.label,item.matched,item.single,item.conflict,item.missing,item.unbound,
+        item.unsupported,item.manufacturer].join("|")+"|");
+    }
+    lines.push("");
+  }
   lines.push("车企原表匹配 "+book.trims+" 款，原表 "+book.entries+" 项。新增比对一致 "+book.matched+
     " 项，补齐 "+book.filled+" 项，差异待核 "+book.differences+" 项。","");
   lines.push("单平台转弯半径与车企同款参数一致 "+review.matches+" 款，存在分歧 "+review.disagreements+

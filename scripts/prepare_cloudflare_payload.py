@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cars_data_core import stream_digest
 from prepare_cnb_pages import checked_assets, safe_path
 
 
@@ -97,13 +98,8 @@ def verify_chunks(root, descriptors, expected_rows, max_bytes):
 
 
 def digest_file(path, opener=open):
-    digest = hashlib.sha256()
-    size = 0
     with opener(path, "rb") as stream:
-        while block := stream.read(1024 * 1024):
-            digest.update(block)
-            size += len(block)
-    return digest.hexdigest(), size
+        return stream_digest(stream)
 
 
 def compress_exact_download(path, staging):

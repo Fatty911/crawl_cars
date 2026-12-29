@@ -91,6 +91,14 @@ function loadAppHooks() {
     `window.CARS_TEST_HOOKS = {
       initializeRows: initializeRows,
       manufacturerPanel: row=>row[OEM_PANEL],
+      conditionOrder() {
+        const core=centerLayout.order;
+        const available=state.config.conditions.map(c=>c.id);
+        const common=Array.from(new Set([...centerConditionIds(),...available])).filter(id=>!core.includes(id));
+        return {core,common};
+      },
+      capability:(row,id)=>Object.hasOwn(FILTER_FEATURES,id) ? capabilityVerdict(row,id) : undefined,
+      energyClass:energyClassOf, originNames:FIELD_PROVIDERS, filterPriority:CarsCore.filterPriority,
       rankedWindow: CarsCore.rankedWindow, countOutcomes: CarsCore.countOutcomes,
       fieldOrigins: row=>row[AUDIT].origins,
       groupRowsBySeries: groupRowsBySeries,

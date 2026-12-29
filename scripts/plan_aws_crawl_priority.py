@@ -392,7 +392,10 @@ def plan(document, today, trim_budget, *, max_budget=30, max_series=30, gap_orde
         if sku_gaps:
             def by_sku(row):
                 selected, total = sku_gaps[row["id"]]
-                return (not selected, *oldest(row)[:2], -selected, -total, int(row["id"]))
+                # Selected SKU link repairs take precedence. Sealed high bands
+                # rank core before common filters. Preserve age for ties and legacy gaps.
+                band = total // 1000 if total >= 500000 else 0
+                return (not selected, -band, *oldest(row)[:2], -selected, -total, int(row["id"]))
 
             # Reserve room for normal series catch-up. Reuse spare capacity
             # when either queue is short. Keep the same per-source limits.

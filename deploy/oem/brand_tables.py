@@ -12,10 +12,12 @@ from urllib.parse import urljoin, urlsplit
 from bs4 import BeautifulSoup
 
 if __package__:
-    from . import brand_specs
+    from . import brand_specs, other_specs, vw_specs
     from .field_book import text
 else:
     import brand_specs
+    import other_specs
+    import vw_specs
     from field_book import text
 
 
@@ -231,11 +233,13 @@ def aion_columns(key, series, raw, price, compact):
 
 
 def dynamic(key):
-    return key in VW_MENU or key.startswith("aion")
+    return key in VW_MENU or key.startswith("aion") or other_specs.dynamic(key)
 
 
 def render(browser, key, url, hold):
     """Read the public model chooser, never persist its per-visit navigation token."""
+    if other_specs.dynamic(key):
+        return other_specs.render(browser, key, url, hold)
     page = browser.new_page(locale="zh-CN", viewport={"width": 1920, "height": 1080}, service_workers="block")
     hosts = {"m.svw-volkswagen.com", "static.svw-volkswagen.com", "www.svw-volkswagen.com"} if url == SVW else {
         "www.aion.com.cn"}
@@ -289,7 +293,11 @@ def parse(key, url, brand, series, raw, fields, price, compact, *, fetch=None, d
     if not series:
         return None
     metadata = {}
-    if key in {"bmw6", "bmwi", "bmwg", "benznew"}:
+    if key.startswith("fawSpec"):
+        parsed, metadata = vw_specs.faw_columns(key, url, series, raw, price, compact)
+    elif other_specs.handles(key):
+        parsed, metadata = other_specs.columns(key, raw, series, price, compact)
+    elif key in {"bmw6", "bmwi", "bmwg", "benznew"}:
         data = brand_specs.brochure(key, raw, series, price, compact)
         parsed = [(n, amount, lines) for n, amount, lines, _, _ in data]
         metadata = {n: dict(year=y, validFrom=start) for n, _, _, y, start in data}
@@ -313,6 +321,8 @@ def parse(key, url, brand, series, raw, fields, price, compact, *, fetch=None, d
             continue
         def label(k):
             k = compact(k)
+            if key == "dfpvYX" and k == "外形尺寸(mm)":
+                return "长×宽×高(mm)"
             if re.fullmatch(r"长\(mm\)[×*x]宽\(mm\)[×*x]高\(mm\)", k, re.I):
                 return "长×宽×高(mm)"
             if key.startswith(("bmw", "benz")):
@@ -326,6 +336,19 @@ def parse(key, url, brand, series, raw, fields, price, compact, *, fetch=None, d
             continue
         trim = dict(name=name, price=msrp, values=facts, year="")
         trim.update(metadata.get(name, {}))
+        if key in other_specs.DFPV:
+            years = set(re.findall(r"(20\d\d)款", name))
+            if len(years) == 1:
+                trim["year"] = years.pop()
+            engines = set(re.findall(r"(\d\.\d[TtLl])", " ".join(
+                v for k, v in pairs if compact(k) in {"发动机类型", "发动机型号", "发动机"})))
+            if len(engines) == 1:
+                trim["engine"] = engines.pop()
+            distances = {compact(v) for k, v in pairs if re.fullmatch(
+                r"CLTC(?:综合工况|工况)?(?:纯电)?续航(?:里程)?\(km\)", label(k), re.I)
+                and re.fullmatch(r"\d{2,4}", compact(v)) and ("纯电" in k or trim.get("fuel") == "纯电动")}
+            if len(distances) == 1:
+                facts["CLTC纯电续航(km)"] = distances.pop()
         if key in {"ensCfg", "civicCfg", "civicHEV", "ghac", "lingxi"}:
             diameter = set()
             for field, v in pairs:
@@ -375,8 +398,19 @@ def priority_counts(site):
     if (len(entries) != 1 or len(raw) > 8388608 or entries[0]["size"] != len(raw)
             or sha256(raw).hexdigest() != entries[0]["sha256"]):
         raise ValueError("invalid coverage inventory")
-    ranking = json.loads(raw).get("brandPriority", [])
-    return {brand: n for brand, n in ranking if isinstance(brand, str) and type(n) is int and 0 <= n <= 100000}
+    coverage = json.loads(raw)
+    def totals(ranking):
+        return {brand: n for brand, n in ranking if isinstance(brand, str) and type(n) is int and 0 <= n <= 100000}
+    remaining = totals(coverage.get("brandPriority", []))
+    tiers = coverage.get("filterBrands")
+    if not isinstance(tiers, list) or len(tiers) != 2:
+        return remaining
+    core, common = map(totals, tiers)
+    # First all brands with a core condition gap, then common, then the long tail.
+    # Zero-count brands still take their turn. Counts are bounded above.
+    return {brand: (200002 + core[brand] if core.get(brand) else
+                    100001 + common[brand] if common.get(brand) else remaining.get(brand, 0))
+            for brand in remaining.keys() | core.keys() | common.keys()}
 
 
 def registry():
@@ -388,7 +422,7 @@ def registry():
     if len(set(ids)) != len(ids):
         raise ValueError("duplicate manufacturer route")
     for item in entries:
-        if not item["brand"] or len(item["sources"]) > 12 or type(item["single"]) is not int:
+        if not item["brand"] or len(item["sources"]) > 30 or type(item["single"]) is not int:
             raise ValueError("invalid manufacturer")
         for key, url, series in item["sources"]:
             u = urlsplit(url)
@@ -496,7 +530,7 @@ def scan(entries, previous, fetch, fields, price, compact, deadline, now, *, wor
         scans = map(scan_brand, entries) if renderer else executor.map(scan_brand, entries)
         for item, (found, state) in zip(entries, scans, strict=True):
             docs.extend(found)
-            results[item["brand"]] = state
+            results.setdefault(item["brand"], {}).update(state)
     # Use only a previously measured table for the exact same origin, without
     # renewing its observation date. Do not fall back on an access refusal.
     for doc in previous.get("documents", []):

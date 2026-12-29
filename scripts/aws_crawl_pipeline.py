@@ -15,13 +15,13 @@ import re
 import secrets
 import subprocess
 import sys
-import tempfile
 import urllib.request
 import urllib.error
 from urllib.parse import quote, urlencode, urlsplit
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from scripts.cars_data_core import atomic_write_bytes, stream_digest
 from scripts import aws_raw_bundle as raw
 from scripts import aws_raw_platforms as platforms
 from scripts import plan_aws_crawl_priority as priority
@@ -109,21 +109,8 @@ def private_json(path, expected=_NO_DIGEST):
 
 
 def atomic_json(path, value):
-    fd, temporary = tempfile.mkstemp(prefix=".pipeline-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(value, stream, ensure_ascii=False, sort_keys=True, indent=2)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+    data = json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+    atomic_write_bytes(path, data.encode("utf8"), prefix=".pipeline-")
 
 
 def git(repo, *args):
@@ -362,15 +349,11 @@ class PageReader:
 
     def asset_digest(self, url, size):
         def checksum(response):
-            remaining = size
-            result = hashlib.sha256()
-            while remaining:
-                block = response.read(min(1024 * 1024, remaining))
-                if not block or len(block) > remaining:
-                    return None
-                result.update(block)
-                remaining -= len(block)
-            return None if response.read(1) else result.hexdigest()
+            try:
+                digest, received = stream_digest(response, max_bytes=size)
+            except ValueError:
+                return None
+            return digest if received == size else None
 
         return self.fetch(url, checksum)
 
@@ -1263,20 +1246,7 @@ def frozen_target_payload(selection):
 
 
 def write_target_snapshot(path, payload):
-    fd, temporary = tempfile.mkstemp(prefix=".target-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+    atomic_write_bytes(path, payload, prefix=".target-")
 
 
 def accepted_priority_history(state, run_dir, history):
