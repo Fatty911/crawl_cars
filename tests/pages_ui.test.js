@@ -11395,3 +11395,209 @@ test("canonical profile matching connects verified alias trims without merging d
   assert.equal(h.capabilityVerdict(byId.get("90024"),"remote_start").status,"单源提供");
   assert.equal(h.capabilityVerdict(byId.get("90025"),"remote_start").status,"单源提供");
 });
+
+test("general numeric precision downgrade reconciles finer OEM and multi-source readings while guarding same-precision and price conflicts", () => {
+  const {hooks:h} = catalogueApp();
+  const now = Math.floor(Date.now() / 1000);
+  const sha = "a".repeat(64);
+  const trims = [
+    { name: "103度后驱Max版", price: "22.99", year: "2026",
+      values: { "长(mm)": "4858", "宽(mm)": "1900", "高(mm)": "1450", "轴距(mm)": "2928", "百公里加速(s)": "4.62", "电池能量(kWh)": "103.05", "最小转弯半径(m)": "5.42" } },
+    { name: "75度后驱Max版", price: "20.39", year: "2026",
+      values: { "长(mm)": "4858", "宽(mm)": "1900", "高(mm)": "1450", "轴距(mm)": "2928", "百公里加速(s)": "5.42" } },
+    { name: "103度四驱Max版", price: "24.99", year: "2026",
+      values: { "长(mm)": "4858", "宽(mm)": "1900", "高(mm)": "1450", "轴距(mm)": "2928", "百公里加速(s)": "2.95" } },
+    { name: "75度四驱Max版", price: "22.39", year: "2026",
+      values: { "长(mm)": "4858", "宽(mm)": "1900", "高(mm)": "1450", "轴距(mm)": "2928", "百公里加速(s)": "4.60" } },
+    { name: "75度运动版", price: "21.99", year: "2026",
+      values: { "长(mm)": "4858", "宽(mm)": "1900", "高(mm)": "1450", "轴距(mm)": "2928", "百公里加速(s)": "5.10" } },
+    { name: "75度越野版", price: "23.99", year: "2026",
+      values: { "长(mm)": "4858", "宽(mm)": "1900", "高(mm)": "1450", "轴距(mm)": "2928", "接近角(°)": "18.51", "液晶仪表尺寸(in)": "10.24", "综合油耗(L/100km)": "7.91" } },
+    { name: "75度探索版", price: "24.39", year: "2026",
+      values: { "长(mm)": "4858", "宽(mm)": "1900", "高(mm)": "1450", "轴距(mm)": "2928", "接近角(°)": "18.51", "综合油耗(L/100km)": "WLTC:7.904" } },
+    { name: "75度基准版", price: "24.89", year: "2026",
+      values: { "长(mm)": "4858", "宽(mm)": "1900", "高(mm)": "1450", "轴距(mm)": "2928", "百公里加速(s)": "4.6", "电池能量(kWh)": "103" } },
+  ];
+  h.state.trimFeeds = [{
+    version: 1,
+    documents: [{
+      id: "zeekr:GMY_007__03", checked: now, sha256: sha, series: "极氪007", title: "焕新极氪007", year: "",
+      url: "https://www.zeekrlife.com/config?modelYearCode=GMY_007__03&modelInfoId=5",
+      trims,
+    }],
+    sheets: {
+      "zeekr:GMY_007__03": [
+        sha,
+        trims.map(t => [t.name, t.price, t.year]),
+        [
+          ["百公里加速(s)", ["4.62", "5.42", "2.95", "4.60", "5.10", "4.62", "4.62", "4.6"]],
+          ["电池能量(kWh)", ["103.05", "75", "103.05", "75", "103", "75", "75", "103"]],
+          ["最小转弯半径(m)", ["5.42", "5.42", "5.42", "5.42", "5.42", "5.42", "5.42", "5.42"]],
+          ["中控屏幕尺寸", ["15.4英寸", "15.4英寸", "15.4英寸", "15.4英寸", "15.6英寸", "15.4英寸", "15.4英寸", "15.4英寸"]],
+          ["接近角(°)", ["18", "18", "18", "18", "18", "18.51", "18.51", "18"]],
+          ["液晶仪表尺寸(in)", ["10.25", "10.25", "10.25", "10.25", "10.25", "10.24", "10.25", "10.25"]],
+          ["综合油耗(L/100km)", ["", "", "", "", "WLTC:7.8", "7.91", "WLTC:7.904", ""]],
+        ],
+      ],
+    },
+  }];
+  h.initializeRows([
+    // 1. Official 4.62 vs sources 4.6 & labeled multi-source prior facts ("最小转弯半径(m) · 5.4") vs official 5.42
+    { ...row("汽车之家+易车", 2026, "2026款 103度后驱Max版"), 品牌: "极氪", 车系: "极氪007", 能源类型: "纯电动",
+      官方指导价: "22.99万", "长(mm)": "4858", "宽(mm)": "1900", "高(mm)": "1450", "轴距(mm)": "2928",
+      "百公里加速(s)": "4.6", "电池能量(kWh)": "103.1", "最小转弯半径(m)": "汽车之家:5.4|易车:5.4m" },
+    // 2. Official 5.42 vs single-source 5.40 (explicit 2-decimal trailing zero preserved -> real conflict!)
+    { ...row("仅汽车之家", 2026, "2026款 75度后驱Max版"), 品牌: "极氪", 车系: "极氪007", 能源类型: "纯电动",
+      官方指导价: "20.39万", "长(mm)": "4858", "宽(mm)": "1900", "高(mm)": "1450", "轴距(mm)": "2928",
+      "百公里加速(s)": "5.40" },
+    // 3. Official 2.95 vs source 2.9 (half-up rounds to 3.0 != 2.9 -> real conflict!)
+    { ...row("仅汽车之家", 2026, "2026款 103度四驱Max版"), 品牌: "极氪", 车系: "极氪007", 能源类型: "纯电动",
+      官方指导价: "24.99万", "长(mm)": "4858", "宽(mm)": "1900", "高(mm)": "1450", "轴距(mm)": "2928",
+      "百公里加速(s)": "2.9" },
+    // 3b. Official 4.60 (explicit 2 decimals!) vs source 4.62 -> same precision conflict, must stay flagged!
+    { ...row("仅汽车之家", 2026, "2026款 75度四驱Max版"), 品牌: "极氪", 车系: "极氪007", 能源类型: "纯电动",
+      官方指导价: "22.39万", "长(mm)": "4858", "宽(mm)": "1900", "高(mm)": "1450", "轴距(mm)": "2928",
+      "百公里加速(s)": "4.62" },
+    // 3c. Multi-source precision merge (15.4 vs 15 -> 15.4) must STILL compare against conflicting OEM 15.6, and coarser OEM 103 must keep finest 103.14 regardless of source order!
+    { ...row("汽车之家+易车", 2026, "2026款 75度运动版"), 品牌: "极氪", 车系: "极氪007", 能源类型: "纯电动",
+      官方指导价: "21.99万", "长(mm)": "4858", "宽(mm)": "1900", "高(mm)": "1450", "轴距(mm)": "2928",
+      "百公里加速(s)": "汽车之家:4.6|易车:4.62", "中控屏幕尺寸": "汽车之家:15.4英寸|易车:15英寸",
+      "电池能量(kWh)": "汽车之家:103.1|易车:103.14", "最小转弯半径(m)": "汽车之家:5.42|易车:5.4",
+      "综合油耗(L/100km)": "WLTC:7.90/7.904" },
+    // 3d. Aliased single-source trailing zeros and cycle-less OEM reading (7.91 vs WLTC:7.9) must stay protected!
+    { ...row("仅汽车之家", 2026, "2026款 75度越野版"), 品牌: "极氪", 车系: "极氪007", 能源类型: "纯电动",
+      官方指导价: "23.99万", "长(mm)": "4858", "宽(mm)": "1900", "高(mm)": "1450", "轴距(mm)": "2928",
+      approach_angle: "18.50", "仪表屏幕尺寸(英寸)": "10.20", "综合油耗(L/100km)": "WLTC:7.9" },
+    // 3e. Aliased single-source genuine 1-decimal value and cycle-aliased trailing-zero field (WLTC综合油耗(L/100km): "7.90") reconcile cleanly with WLTC:7.904 without untagged cycle pollution!
+    { ...row("仅汽车之家", 2026, "2026款 75度探索版"), 品牌: "极氪", 车系: "极氪007", 能源类型: "纯电动",
+      官方指导价: "24.39万", "长(mm)": "4858", "宽(mm)": "1900", "高(mm)": "1450", "轴距(mm)": "2928",
+      approach_angle: "18.5", "WLTC综合油耗(L/100km)": "7.90" },
+    // 3f. Coarser OEM reading (4.6 / 103) via applyOfficialReading must retain unique finest multi-source value (4.62 / 103.14)!
+    { ...row("汽车之家+易车", 2026, "2026款 75度基准版"), 品牌: "极氪", 车系: "极氪007", 能源类型: "纯电动",
+      官方指导价: "24.89万", "长(mm)": "4858", "宽(mm)": "1900", "高(mm)": "1450", "轴距(mm)": "2928",
+      "百公里加速(s)": "汽车之家:4.6|易车:4.62", "电池能量(kWh)": "汽车之家:103.1|易车:103.14" },
+    // 4. General multi-source precision downgrade across accel, battery, cycle consumption, and arbitrary numeric columns
+    { ...row("懂车帝+汽车之家+易车", 2026, "通用精度核对款"), 品牌: "测试牌", 车系: "测试车", 能源类型: "插电式混合动力",
+      官方指导价: "15.00万",
+      "百公里加速(s)": "汽车之家:4.6|易车:4.62",
+      "最小转弯半径(m)": "懂车帝:5.4|汽车之家:5.42m",
+      "中控屏幕尺寸": "汽车之家:15.4英寸|易车:15英寸",
+      "综合油耗(L/100km)": "WLTC:7.9|WLTC:7.91" },
+    // 5. Price rounding below 2 decimals, unwindowed fast-charge minutes, wrong column units, cycle trailing-zero conflicts, and aliased multi-source trailing-zero conflicts MUST stay flagged
+    { ...row("懂车帝+汽车之家", 2026, "价格边界守卫款"), 品牌: "测试牌", 车系: "测试车B", 能源类型: "插电式混合动力",
+      "官方指导价": "懂车帝:14.99万|汽车之家:15万",
+      "快充时间[min]": "汽车之家:12|易车:11.7",
+      "电池能量(kWh)": "懂车帝:103|汽车之家:103.4km",
+      "综合油耗(L/100km)": "WLTC:7.90|WLTC:7.91",
+      "纯电续航(km)": "CLTC:500.0/500.4",
+      "百公里耗电量(kWh/100km)": "汽车之家:14.0|易车:CLTC:14.01",
+      "实测平均电耗(kWh/100km)": "汽车之家:14|易车:14.4",
+      "气缸数(个)": "汽车之家:4|易车:4.4",
+      "驱动电机数": "汽车之家:2|易车:2.4" },
+    { ...row("仅汽车之家", 2026, "别名尾零跨源款"), 品牌: "测试牌", 车系: "测试车C", 能源类型: "纯电动",
+      官方指导价: "16.00万", "跨源归并ID": "visible-f-v5:bbbbccccddddeeeeffff1111",
+      approach_angle: "18.50", "CLTC百公里耗电量(kWh/100km)": "14.0" },
+    { ...row("仅易车", 2026, "别名尾零跨源款"), 品牌: "测试牌", 车系: "测试车C", 能源类型: "纯电动",
+      官方指导价: "16.00万", "跨源归并ID": "visible-f-v5:bbbbccccddddeeeeffff1111",
+      "接近角(°)": "18.51", "百公里耗电量(kWh/100km)": "14.01" },
+  ]);
+  const z103 = h.state.rows.find(r => r["车型名称"].includes("103度后驱Max版"));
+  assert.equal(z103["百公里加速(s)"], "4.62");
+  assert.equal(z103["电池能量(kWh)"], "103.05");
+  assert.ok(!h.flagged(h.fieldNotes(z103).get("百公里加速(s)")));
+  assert.equal(h.fieldNotes(z103).get("百公里加速(s)").status, "车企核实");
+  assert.ok(!h.flagged(h.fieldNotes(z103).get("电池能量(kWh)")));
+  assert.equal(z103["最小转弯半径(m)"], "5.42");
+  assert.ok(!h.flagged(h.fieldNotes(z103).get("最小转弯半径(m)")));
+
+  const z75 = h.state.rows.find(r => r["车型名称"].includes("75度后驱Max版"));
+  assert.ok(h.flagged(h.fieldNotes(z75).get("百公里加速(s)")), "5.40 vs 5.42 has same 2-decimal precision and must stay flagged");
+
+  const zAwd = h.state.rows.find(r => r["车型名称"].includes("103度四驱Max版"));
+  assert.ok(h.flagged(h.fieldNotes(zAwd).get("百公里加速(s)")), "2.95 rounds to 3.0 != 2.9 and must stay flagged");
+  const zTrail = h.state.rows.find(r => r["车型名称"].includes("75度四驱Max版"));
+  assert.ok(h.flagged(h.fieldNotes(zTrail).get("百公里加速(s)")), "official 4.60 preserves 2-decimal precision and conflicts with 4.62");
+  const zSport = h.state.rows.find(r => r["车型名称"].includes("75度运动版"));
+  assert.equal(zSport["百公里加速(s)"], "5.1");
+  assert.equal(zSport["电池能量(kWh)"], "103.14", "coarser OEM 103 must retain unique finest observation 103.14 instead of 103.1");
+  assert.ok(!h.flagged(h.fieldNotes(zSport).get("电池能量(kWh)")));
+  assert.equal(zSport["最小转弯半径(m)"], "5.42", "reversed finer-first observation order also retains unique finest 5.42");
+  assert.ok(!h.flagged(h.fieldNotes(zSport).get("最小转弯半径(m)")));
+  assert.ok(h.flagged(h.fieldNotes(zSport).get("中控屏幕尺寸")), "precision-merged 15.4 must still surface conflicting OEM 15.6");
+  assert.ok(h.flagged(h.fieldNotes(zSport).get("综合油耗(L/100km)")), "slash-joined WLTC:7.90/7.904 merged to WLTC:7.904 must still surface conflicting OEM WLTC:7.8");
+  const zOffroad = h.state.rows.find(r => r["车型名称"].includes("75度越野版"));
+  assert.ok(h.flagged(h.fieldNotes(zOffroad).get("接近角(°)")), "aliased approach_angle 18.50 preserves 2 decimals and conflicts with OEM 18.51");
+  assert.ok(h.flagged(h.fieldNotes(zOffroad).get("液晶仪表尺寸(in)")), "aliased 仪表屏幕尺寸(英寸) 10.20 preserves 2 decimals and conflicts with OEM 10.24");
+  assert.equal(zOffroad["综合油耗(L/100km)"], "WLTC:7.9", "unqualified OEM 7.91 must not overwrite or strip WLTC cycle");
+  assert.equal(h.fieldNotes(zOffroad).get("综合油耗(L/100km)"), undefined, "unqualified OEM 7.91 must not cross-cycle verify WLTC:7.9");
+  const zExplore = h.state.rows.find(r => r["车型名称"].includes("75度探索版"));
+  assert.equal(zExplore["接近角(°)"], "18.51");
+  assert.ok(!h.flagged(h.fieldNotes(zExplore).get("接近角(°)")), "aliased 1-decimal approach_angle 18.5 reconciles with OEM 18.51");
+  assert.equal(zExplore["综合油耗(L/100km)"], "WLTC:7.904", "cycle-aliased WLTC综合油耗 7.90 tags WLTC:7.90 cleanly without empty-cycle pollution and reconciles with WLTC:7.904");
+  assert.equal(h.fieldNotes(zExplore).get("综合油耗(L/100km)")?.status, "车企核实");
+  const zBase = h.state.rows.find(r => r["车型名称"].includes("75度基准版"));
+  assert.equal(zBase["百公里加速(s)"], "4.62", "coarser OEM 4.6 via applyOfficialReading must retain finest 4.62");
+  assert.equal(zBase["电池能量(kWh)"], "103.14", "coarser OEM 103 via applyOfficialReading must retain finest 103.14");
+
+  const gen = h.state.rows.find(r => r["车型名称"].includes("通用精度核对款"));
+  assert.equal(gen["百公里加速(s)"], "4.62");
+  assert.ok(!h.flagged(h.fieldNotes(gen).get("百公里加速(s)")));
+  assert.equal(gen["最小转弯半径(m)"], "5.42");
+  assert.ok(!h.flagged(h.fieldNotes(gen).get("最小转弯半径(m)")));
+  assert.equal(gen["中控屏幕尺寸"], "15.4");
+  assert.ok(!h.flagged(h.fieldNotes(gen).get("中控屏幕尺寸")));
+  assert.equal(gen["综合油耗(L/100km)"], "WLTC:7.91");
+  assert.ok(!h.flagged(h.fieldNotes(gen).get("综合油耗(L/100km)")));
+
+  const priceGuard = h.state.rows.find(r => r["车型名称"].includes("价格边界守卫款"));
+  assert.ok(h.flagged(h.fieldNotes(priceGuard).get("官方指导价")), "14.99万 vs 15万 must remain a real price conflict");
+  assert.ok(h.flagged(h.fieldNotes(priceGuard).get("快充时间[min]")), "unwindowed fast-charge minutes must stay guarded by reconcileChargeWindows");
+  assert.ok(h.flagged(h.fieldNotes(priceGuard).get("电池能量(kWh)")), "mismatched explicit unit (km in kWh column) must stay flagged");
+  assert.ok(h.flagged(h.fieldNotes(priceGuard).get("综合油耗(L/100km)")), "multi-observation WLTC:7.90|WLTC:7.91 preserves trailing zero and must stay flagged");
+  assert.ok(h.flagged(h.fieldNotes(priceGuard).get("纯电续航(km)")), "multi-observation CLTC:500.0/500.4 preserves trailing zero and must stay flagged");
+  assert.ok(h.flagged(h.fieldNotes(priceGuard).get("百公里耗电量(kWh/100km)")), "unqualified 14.0 must not merge with cycle-tagged CLTC:14.01");
+  assert.ok(h.flagged(h.fieldNotes(priceGuard).get("实测平均电耗(kWh/100km)")), "integer road-test consumption 14 must not merge with 14.4");
+  assert.ok(h.flagged(h.fieldNotes(priceGuard).get("气缸数(个)")), "integer count column 气缸数(个) must never reconcile 4 vs 4.4");
+  assert.ok(h.flagged(h.fieldNotes(priceGuard).get("驱动电机数")), "integer count column 驱动电机数 must never reconcile 2 vs 2.4");
+  const aliasCross = h.state.rows.find(r => r["车型名称"].includes("别名尾零跨源款"));
+  assert.ok(h.flagged(h.fieldNotes(aliasCross).get("接近角(°)")), "aliased multi-source 18.50 vs 18.51 must remain flagged");
+  assert.ok(h.flagged(h.fieldNotes(aliasCross).get("百公里耗电量(kWh/100km)")), "field-named CLTC百公里耗电量 14.0 must not merge with unqualified 14.01");
+});
+
+test("panelBooks trusts dynamically discovered official BMW/FAW-VW/Haval routes only on exact verified origins", () => {
+  const {hooks:h} = catalogueApp();
+  const now = Math.floor(Date.now() / 1000);
+  const sha = "b".repeat(64);
+  h.state.officialBrands = {
+    version: 1,
+    brands: [
+      { brand: "宝马", adapter: "", sources: [["bmwMap", "https://www.bmw.com.cn/sitemap.xml", ""]], single: 10 },
+    ],
+  };
+  const goodTrim = { name: "M3 雷霆版", price: "86.39", year: "2026", validFrom: "2026-11",
+    modelCode: "G80", variantCode: "G80_M3", values: { "长(mm)": "4803", "宽(mm)": "1903", "轴距(mm)": "2857" } };
+  h.state.trimFeeds = [{
+    version: 1,
+    documents: [
+      { id: "cn:bmwWebG80", brand: "宝马", series: "宝马M3", checked: now, sha256: sha,
+        url: "https://www.bmw.com.cn/zh/all-models/m-series/m3/2024/specsheet.html", trims: [goodTrim] },
+      { id: "cn:bmwWebG99", brand: "宝马", series: "宝马M5", checked: now, sha256: sha,
+        url: "https://evil.invalid/zh/all-models/m-series/m5/2024/specsheet.html",
+        trims: [{ ...goodTrim, name: "M5", price: "146.89", modelCode: "G99", variantCode: "G99_M5" }] },
+    ],
+    sheets: {
+      "cn:bmwWebG80": [sha, [[goodTrim.name, goodTrim.price, goodTrim.year]], [["远程发动机启动", ["●"]]]],
+      "cn:bmwWebG99": [sha, [["M5", "146.89", "2026"]], [["远程发动机启动", ["●"]]]],
+    },
+  }];
+  h.initializeRows([
+    { ...row("仅汽车之家", 2026, "2026款 M3 雷霆版"), 品牌: "宝马", 车系: "宝马M3", 能源类型: "汽油",
+      官方指导价: "86.39万", 上市时间: "2026-11", "长(mm)": "4803", "宽(mm)": "1903", "轴距(mm)": "2857", "远程启动": "●" },
+    { ...row("仅汽车之家", 2026, "2026款 M5"), 品牌: "宝马", 车系: "宝马M5", 能源类型: "插电式混合动力",
+      官方指导价: "146.89万", 上市时间: "2026-11", "长(mm)": "4803", "宽(mm)": "1903", "轴距(mm)": "2857", "远程启动": "●" },
+  ]);
+  const m3 = h.state.rows.find(r => r["车系"] === "宝马M3");
+  const m5 = h.state.rows.find(r => r["车系"] === "宝马M5");
+  assert.equal(h.capabilityVerdict(m3, "remote_start").status, "多源一致");
+  assert.equal(h.capabilityVerdict(m5, "remote_start").status, "单源提供");
+});
