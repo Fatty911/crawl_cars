@@ -12,10 +12,11 @@ from urllib.parse import urljoin, urlsplit
 from bs4 import BeautifulSoup
 
 if __package__:
-    from . import benz_specs, brand_specs, other_specs, vw_specs
+    from . import benz_specs, bmw_specs, brand_specs, other_specs, vw_specs
     from .field_book import text
 else:
     import benz_specs
+    import bmw_specs
     import brand_specs
     import other_specs
     import vw_specs
@@ -298,6 +299,10 @@ def parse(key, url, brand, series, raw, fields, price, compact, *, fetch=None, d
         if not benz_specs.trusted_url(url) or brand != "奔驰":
             return None
         parsed, metadata = benz_specs.columns(key, raw, series, price, compact)
+    elif key.startswith("bmwWeb"):
+        if brand != "宝马":
+            return None
+        parsed, metadata = bmw_specs.columns(key, url, series, raw, price, compact)
     elif key.startswith("fawSpec"):
         parsed, metadata = vw_specs.faw_columns(key, url, series, raw, price, compact)
     elif other_specs.handles(key):
@@ -505,7 +510,7 @@ def scan(entries, previous, fetch, fields, price, compact, deadline, now, *, wor
         try:
             guides = benz_specs.menu(fetch(benz_specs.MENU))
             sources = [list(ref) for ref in guides if benz_specs.handles(ref[0]) and benz_specs.trusted_url(ref[1])]
-            if len(sources) > 3 or len({s[0] for s in sources}) != len(sources):
+            if len(sources) > len(benz_specs.PROFILES) or len({s[0] for s in sources}) != len(sources):
                 raise ValueError("ambiguous brochure links")
             entries[i] = dict(item, sources=item["sources"] + sources)
             menu_status["benzMenu"] = "catalogue" if sources else "no_verified_columns"
@@ -518,6 +523,7 @@ def scan(entries, previous, fetch, fields, price, compact, deadline, now, *, wor
     gates = {urlsplit(url).netloc: Lock() for e in entries for _, url, _ in e["sources"]}
     def scan_brand(item):
         docs, logs = [], {}
+        bmw_pages = {}
         for key, url, series in item["sources"]:
             host = urlsplit(url).netloc
             with gates[host]:
@@ -531,7 +537,12 @@ def scan(entries, previous, fetch, fields, price, compact, deadline, now, *, wor
                     logs[key] = "budget"
                     continue
                 try:
-                    data = renderer(key, url) if renderer and dynamic(key) else fetch(url)
+                    if key.startswith("bmwWeb"):
+                        if url not in bmw_pages:
+                            bmw_pages[url] = fetch(url)
+                        data = bmw_pages[url]
+                    else:
+                        data = renderer(key, url) if renderer and dynamic(key) else fetch(url)
                     if key in pinned and (not data or sha256(data).hexdigest() != pinned[key]):
                         logs[key] = "document_changed"
                         continue

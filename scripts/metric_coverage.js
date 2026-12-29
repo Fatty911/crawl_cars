@@ -189,6 +189,9 @@ function conditionAudit(hooks) {
             for (const [i,fields] of rawOrigins.entries()) if (fields.has(c.field)) sources.add(hooks.originNames[i]);
           }
           if (note?.official?.trimVerified && note.status==="车企核实") sources.add("车企");
+          for (const source of hooks.profileMatches?.(row,c.field)?.keys() || []) {
+            if (providers.has(source) || source==="太平洋汽车") sources.add(source);
+          }
         }
       }
       if (sources.has("车企")) c.manufacturer++;

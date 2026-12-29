@@ -125,3 +125,87 @@ def test_boolean_markers_and_conflicting_duplicates_stay_scoped_to_one_platform(
         for item in [badge(), badge(), badge(optional=True), DASH]:
             features.read_cell(record, label, cell(label, number, group, item))
         assert record["features"][key] == "●|○|×"
+
+
+def technical(label, key, text, *, icon="", energy=False):
+    if energy:
+        box = f'<div class="energy-type-item-container">{icon}<span>{text}</span></div>'
+    else:
+        box = f'<div class="cell-text-item-container">{text} {icon}<span></span></div>'
+    block = (f'<div class="table-row" data-key="{key}"><div class="table-cell table-is-label">{label}</div>'
+             f'<div class="table-cell"><div class="cell-text">{box}</div></div></div>')
+    return html.fromstring(block)[1]
+
+
+def test_profile_reads_only_the_named_scope_and_preserves_feature_grades():
+    import json
+    record = {}
+    features.read_profile(record, "远程启动", cell("远程启动", 751, 42, badge(optional=True)))
+    for label, key, value in [
+        ("上市时间", "productYear", "2024-02-29"),
+        ("车重(kg)", "wcCszl", "1670"), ("最大满载质量(kg)", "gcZdmzzl", "2150"),
+        ("座位数(个)", "rjBzzw", "5"), ("驱动方式", "zxQdfs", "前置前驱"),
+        ("发动机最大功率(kW)", "yqGl#1", "114.0"),
+        ("电动机总功率(kW)", "ddZdgl#1", "124"), ("电动机总功率(kW)", "ddZdgl", "124.00"),
+        ("系统综合功率(kW)", "ddZdXtgl", "200"), ("前电动机最大功率(kW)", "ddZdglQ", "108"),
+        ("最高车速(km/h)", "yqZgss", "189"), ("官方0-100km/h加速(s)", "yqJssj", "7.9"),
+        ("CLTC纯电续航里程(km)", "ddCltc#1", "122"), ("CLTC纯电续航里程(km)", "ddCltc", "122"),
+        ("WLTC纯电续航里程(km)", "ddCltc", "84"), ("CLTC综合续航里程(km)", "ddCltc", "1100"),
+    ]:
+        features.read_profile(record, label, technical(label, key, value))
+    features.read_profile(record, "能源类型", technical("能源类型", "nylx", "插电混动",
+                          energy=True, icon='<img class="new-power-tag">'))
+    features.read_profile(record, "后悬挂类型", technical("后悬挂类型", "zxHxg", "多连杆式独立悬挂",
+                          icon='<img class="photo-tag" title="点击查看大图">'))
+    assert json.loads(json.dumps(record)) == {"features": {"远程启动": "○"}, "profile": {
+        "上市时间": "2024-02", "整备质量(kg)": "1670", "座位数(个)": "5", "驱动方式": "前置前驱",
+        "能源类型": "插电混动", "发动机最大功率(kW)": "114", "电动机总功率(kW)": "124",
+        "最高车速(km/h)": "189", "官方0-100km/h加速(s)": "7.9", "CLTC纯电续航(km)": "122",
+        "后悬挂形式": "多连杆式独立悬挂"}}
+    assert set(record["profile"]) == features.PROFILE_FIELDS
+    features.validate_profile(json.loads(json.dumps(record["profile"])))
+
+
+@pytest.mark.parametrize("bad", [
+    {}, None, [], {"上市时间": "2026-00"}, {"上市时间": "2026-12-15"},
+    {"生产时间": "2025-07"}, {"整备质量(kg)": 1550}, {"整备质量(kg)": "0"},
+    {"能源类型": "汽油|纯电动"}, {"驱动方式": "四驱<script>"}, {"座位数(个)": "5/7"},
+    {"发动机最大功率(kW)": "115(156Ps)"}, {"电动机总功率(kW)": "44.20"},
+    {"系统综合功率(kW)": "135"}, {"最高车速(km/h)": True}, {"官方0-100km/h加速(s)": "6s"},
+    {"CLTC纯电续航(km)": "CLTC:500"}, {"后悬挂形式": "https://example.org"},
+])
+def test_profile_validator_requires_canonical_wire_values(bad):
+    with pytest.raises(ValueError, match="profile"):
+        features.validate_profile(bad)
+
+
+@pytest.mark.parametrize("label,key,text", [
+    ("上市时间", "productYear", "2023-02-29"), ("上市时间", "productYear", "2025款"),
+    ("上市时间", "factoryDate", "2024-01-01"), ("车重(kg)", "gcZdmzzl", "2100"),
+    ("车重(kg)", "wcCszl", "1380/1420"), ("座位数(个)", "rjBzzw", "5/7"),
+    ("驱动方式", "zxQdfs", "前置前驱(可选四驱)"), ("能源类型", "nylx", "汽油/插混"),
+    ("电动机总功率(kW)", "ddZdXtgl", "180"), ("发动机最大功率(kW)", "yqGl#1", "114(155Ps)"),
+    ("最高车速(km/h)", "yqZgss", "550"), ("官方0-100km/h加速(s)", "yqJssj", "约7"),
+    ("CLTC纯电续航里程(km)", "ddCltc", "120(长续航模式)"),
+    ("后悬挂类型", "zxHxg", "扭力梁式非独立悬挂/多连杆式独立悬挂"),
+])
+def test_profile_rejects_key_drift_qualifiers_and_ranges(label, key, text):
+    record = {}
+    features.read_profile(record, label, technical(label, key, text, energy=label == "能源类型"))
+    assert not record.get("profile")
+
+
+def test_profile_repeated_conflicts_stay_excluded():
+    record = {}
+    for label, key, value in [
+        ("上市时间", "productYear", "2025-03-10"), ("上市时间", "productYear", "2025-03-20"),
+        ("电动机总功率(kW)", "ddZdgl#1", "44"), ("电动机总功率(kW)", "ddZdgl", "44.2"),
+        ("电动机总功率(kW)", "ddZdgl#1", "44"),
+        ("CLTC纯电续航里程(km)", "ddCltc#1", "550"), ("CLTC纯电续航里程(km)", "ddCltc", "550/610"),
+    ]:
+        features.read_profile(record, label, technical(label, key, value))
+    assert not record["profile"]
+    for extra in ['<img class="unknown">', '<span hidden>555</span>', '<i>○</i>']:
+        item = technical("车重(kg)", "wcCszl", "1410", icon=extra)
+        features.read_profile(record, "车重(kg)", item)
+        assert not record["profile"]

@@ -101,6 +101,7 @@ function loadAppHooks() {
       energyClass:energyClassOf, originNames:FIELD_PROVIDERS, filterPriority:CarsCore.filterPriority,
       rankedWindow: CarsCore.rankedWindow, countOutcomes: CarsCore.countOutcomes,
       fieldOrigins: row=>row[AUDIT].origins,
+      profileMatches:(row,field)=>row[AUDIT].profileMatches?.get(field),
       groupRowsBySeries: groupRowsBySeries,
       getFilteredRows: getFilteredRows,
       normEnumValue: normEnumValue,
@@ -182,10 +183,14 @@ hooks.state.trimFeeds=[readConfig("oem-trims.json",null),auditTrimFeed()];
 hooks.state.energyLabels=readConfig("energy-labels.json",null);
 hooks.state.trimObservations=readConfig("trim-observations.json",null);
 hooks.state.catalogueFeed=readConfig("catalogue-observations.json",null);
-const conditions=readConfig("condition-observations.json",
-  process.argv[4]==="--sku-links" && site===path.resolve("site") && !fs.existsSync(path.join(site,"data/manifest.json"))
-    ? require("../docs/condition-observations.json") : null);
-hooks.state.conditionFeed=conditions ? unpackBook(conditions) : null;
+function conditionBook(file) {
+  const inBuild=process.argv[4]==="--sku-links" && site===path.resolve("site") &&
+    !fs.existsSync(path.join(site,"data/manifest.json"));
+  const packed=readConfig(file,inBuild ? require("../docs/"+file) : null);
+  return packed ? unpackBook(packed) : null;
+}
+hooks.state.conditionFeed=conditionBook("condition-observations.json");
+hooks.state.conditionProfiles=conditionBook("condition-profiles.json");
 hooks.state.radiusFeed=readConfig("oem-radius.json",null);
 hooks.state.officialBrands=readConfig("oem-brands.json",
   process.argv[4]==="--sku-links" && site===path.resolve("site") && !fs.existsSync(path.join(site,"data/manifest.json"))

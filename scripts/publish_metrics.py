@@ -25,7 +25,7 @@ def previous(site, *, include_features=False):
     [feed] = json.loads(data)
     if (not isinstance(feed, dict) or feed.get("schema") != 1 or not isinstance(feed.get("records"), list)
             or not isinstance(feed.get("featureRecords", []), list)
-            or any(not isinstance(r, dict) or "features" in r for r in feed["records"])):
+            or any(not isinstance(r, dict) or "features" in r or "profile" in r for r in feed["records"])):
         raise ValueError("invalid metric archive")
     return (feed["records"], feed.get("featureRecords", [])) if include_features else feed["records"]
 
@@ -33,7 +33,8 @@ def previous(site, *, include_features=False):
 def validate(item):
     expected = {"source", "series", "seriesId", "id", "price", "year", "name", "sha256",
                 "values", "url", "observedOn", "dimensions"}
-    if (not isinstance(item, dict) or set(item) not in (expected, expected | {"features"})
+    if (not isinstance(item, dict) or set(item) not in (
+            expected, expected | {"features"}, expected | {"features", "profile"})
             or item["source"] not in me.SOURCES
             or not all(isinstance(item[k], str) and 0 < len(item[k]) <= 512
                        and not re.search(r"[\x00-\x1f<>|]", item[k]) for k in expected - {"values", "dimensions"})
@@ -62,6 +63,8 @@ def validate(item):
         if item["source"] != "太平洋汽车":
             raise ValueError("unexpected feature source")
         pcauto_features.validate(item["features"])
+        if "profile" in item:
+            pcauto_features.validate_profile(item["profile"])
     if (not isinstance(values, dict) or (not values and "features" not in item)
             or not values.keys() <= me.BOUNDS.keys()
             or any(me._scalar(k, v) != v or not isinstance(v, str) for k, v in values.items())
@@ -113,7 +116,7 @@ def assemble(seed, history, current, tag, *, comparisons=(), feature_history=())
                 # re-label an old number with a newer URL, date and digest.
                 if not prior["values"].keys() <= item["values"].keys():
                     continue
-            records[key] = {k: v for k, v in item.items() if k != "features"}
+            records[key] = {k: v for k, v in item.items() if k not in ("features", "profile")}
     # A captured comparison is a page observation, never a successful request
     # by this AWS batch. Do not replace a previous record or re-date its fields.
     captured = {}
@@ -185,7 +188,9 @@ def main():
                       f"解析到半径 {c.get('pageRadii',0)} 款\n")
             out.write(f"- 太平洋汽车有效配置表 {c.get('pcValidTables',0)}，有补充读数 {c.get('pcTrims',0)} 款\n")
             out.write(f"- 太平洋汽车本批功能观测 {c.get('pcFeatureTrims',0)} 款、{c.get('pcFeatureFields',0)} 项，"
-                      f"含历史共 {len(result['featureRecords'])} 款\n\n")
+                      f"含历史共 {len(result['featureRecords'])} 款\n")
+            out.write(f"- 同一配置表车款核对字段 {c.get('pcProfileTrims',0)} 款、"
+                      f"{c.get('pcProfileFields',0)} 项\n\n")
 
 
 if __name__ == "__main__":

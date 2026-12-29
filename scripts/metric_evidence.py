@@ -151,12 +151,18 @@ def restrict(records, needs):
         if key not in needs or len(owners[key]) != 1:
             continue
         values = {k: v for k, v in r["values"].items() if k in needs[key]}
+        # Numeric-only records keep their original schema. A profile can
+        # accompany feature evidence, never create a record on its own.
+        entry = {k: v for k, v in r.items() if k != "profile"}
         if "features" in r:
             if r["source"] != "太平洋汽车":
                 raise ValueError("unexpected feature source")
             pcauto_features.validate(r["features"])
+            if r.get("profile"):
+                pcauto_features.validate_profile(r["profile"])
+                entry["profile"] = dict(r["profile"])
         if values or r.get("features"):
-            accepted.append({**r, "values": values})
+            accepted.append({**entry, "values": values})
     return accepted
 
 
@@ -203,7 +209,7 @@ def active_supplement(rows, batches, *, fetch=fetch_public, deadline=None):
             try:
                 series_id = directory[name]
                 body = fetch(f"{pc.ROOT}sg{series_id}/config.html")
-                parsed = pc.parse_series(body, series_id, read_cell=pcauto_features.read_cell)
+                parsed = pc.parse_series(body, series_id, read_cell=pcauto_features.read_profile)
                 counts["pcValidTables"] += 1
                 wanted = {k: v for k, v in approved.items() if k[0] == name}
                 evidence.extend(restrict(parsed, wanted))
@@ -229,7 +235,7 @@ def active_supplement(rows, batches, *, fetch=fetch_public, deadline=None):
                 break
             counts["pcAttempts"] += 1
             try:
-                past = pc.fetch_year(fetch, series_id, ref, year, read_cell=pcauto_features.read_cell)
+                past = pc.fetch_year(fetch, series_id, ref, year, read_cell=pcauto_features.read_profile)
                 counts["pcValidTables"] += 1
                 counts["pcYearTables"] += 1
                 evidence.extend(restrict(past, {k: v for k, v in approved.items() if k[:2] == (name, year)}))
@@ -240,5 +246,7 @@ def active_supplement(rows, batches, *, fetch=fetch_public, deadline=None):
     counts["pcTrims"] = sum(x["source"] == "太平洋汽车" and bool(x["values"]) for x in evidence)
     counts["pcFeatureTrims"] = sum(bool(x.get("features")) for x in evidence)
     counts["pcFeatureFields"] = sum(len(x.get("features", {})) for x in evidence)
+    counts["pcProfileTrims"] = sum(bool(x.get("profile")) for x in evidence)
+    counts["pcProfileFields"] = sum(len(x.get("profile", {})) for x in evidence)
     return {"schema": 1, "records": [dict(x, observedOn=now) for x in evidence],
             "collection": dict(counts)}

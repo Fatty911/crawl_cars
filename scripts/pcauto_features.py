@@ -5,6 +5,8 @@ model ID, price, page digest and URL. No inference from other trim columns.
 """
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
 import re
 import unicodedata
 
@@ -143,3 +145,139 @@ def read_cell(record, label, cell):
         if previous:
             reading = "|".join(dict.fromkeys(previous.split("|") + reading.split("|")))
         features[field] = reading
+
+
+# Independent identity checks for an offline replay. A technical value cannot
+# change the grade of a feature or request another page. PCauto labels wcCszl
+# only as vehicle weight, separately from payload and gross weight. Treat it
+# as corroboration only, not authority to repair a missing curb mass.
+_PROFILE = {
+    ("上市时间", "productYear"): "上市时间",
+    ("车重(kg)", "wcCszl"): "整备质量(kg)",
+    ("座位数(个)", "rjBzzw"): "座位数(个)",
+    ("驱动方式", "zxQdfs"): "驱动方式",
+    ("能源类型", "nylx"): "能源类型",
+    ("发动机最大功率(kW)", "yqGl#1"): "发动机最大功率(kW)",
+    ("电动机总功率(kW)", "ddZdgl#1"): "电动机总功率(kW)",
+    ("电动机总功率(kW)", "ddZdgl"): "电动机总功率(kW)",
+    ("最高车速(km/h)", "yqZgss"): "最高车速(km/h)",
+    ("官方0-100km/h加速(s)", "yqJssj"): "官方0-100km/h加速(s)",
+    ("CLTC纯电续航里程(km)", "ddCltc#1"): "CLTC纯电续航(km)",
+    ("CLTC纯电续航里程(km)", "ddCltc"): "CLTC纯电续航(km)",
+    ("后悬挂类型", "zxHxg"): "后悬挂形式",
+}
+PROFILE_FIELDS = frozenset(_PROFILE.values())
+_PROFILE_LABELS = frozenset(label for label, _ in _PROFILE)
+_RANGES = {
+    "整备质量(kg)": (400, 6000), "座位数(个)": (1, 12),
+    "发动机最大功率(kW)": (1, 1500), "电动机总功率(kW)": (1, 2000),
+    "最高车速(km/h)": (60, 500), "官方0-100km/h加速(s)": (1, 60),
+    "CLTC纯电续航(km)": (1, 2000),
+}
+
+
+class _Profile(dict):
+    """Remember conflicts across the repeated summary/detail rows, without exporting state."""
+
+    def __init__(self, values):
+        super().__init__(values)
+        self.blocked = set()
+        self.listed_day = None
+
+
+def _scalar_text(cell, energy):
+    """Accept one visible text run. Media jump icons are not measurements."""
+    if (cell.tag != "div" or "table-cell" not in cell.get("class", "").split()
+            or "table-is-label" in cell.get("class", "").split() or len(cell) != 1
+            or cell[0].tag != "div" or cell[0].get("class") != "cell-text" or len(cell[0]) != 1):
+        return None
+    box = cell[0][0]
+    expected = "energy-type-item-container" if energy else "cell-text-item-container"
+    if (box.tag != "div" or box.get("class") != expected or len(box) not in (1, 2)
+            or box[-1].tag != "span" or box[-1].get("class") or len(box[-1])):
+        return None
+    if len(box) == 2:
+        icon = box[0]
+        allowed = {"new-power-tag"} if energy else {"photo-tag", "video-tag"}
+        if (icon.tag != "img" or icon.get("class") not in allowed or icon.get("alt")
+                or icon.get("title") not in (None, "", "点击查看大图", "点击查看视频")):
+            return None
+    text = ((box[-1].text if energy else box.text) or "").strip()
+    if not text or [v.strip() for v in cell.itertext() if v.strip()] != [text]:
+        return None
+    for node in cell.iter():
+        style = "".join(node.get("style", "").lower().split())
+        if ("hidden" in node.attrib or "hidden" in node.get("class", "").split()
+                or node.get("aria-hidden") == "true" or "display:none" in style or "visibility:hidden" in style):
+            return None
+    return text
+
+
+def _profile_value(field, text):
+    if not text:
+        return None
+    if field == "上市时间":
+        if re.fullmatch(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}", text):
+            try:
+                return date.fromisoformat(text).isoformat()[:7]
+            except ValueError:
+                return None
+        return None
+    if field == "能源类型":
+        return text if text in {"汽油", "柴油", "纯电动", "插电混动", "油电混合", "增程式"} else None
+    if field == "驱动方式":
+        return text if re.fullmatch(r"(?:[前中后]置[前后四]驱|[双两三四]电机四驱)", text) else None
+    if field == "后悬挂形式":
+        return text if re.fullmatch(
+            r"(?:[多三四五六]连杆|双叉臂|双横臂|麦弗逊|扭力梁|整体桥|拖曳臂)式?(?:非?独立)?悬挂", text) else None
+    if not re.fullmatch(r"[1-9][0-9]{0,3}(?:\.[0-9]{1,4})?", text):
+        return None
+    if field == "座位数(个)" and "." in text:
+        return None
+    low, high = _RANGES[field]
+    number = Decimal(text)
+    return format(number.normalize(), "f") if low <= number <= high else None
+
+
+def validate_profile(profile):
+    """Only the normalized, scalar fields emitted by the public table reader."""
+    if not isinstance(profile, dict) or not profile or not profile.keys() <= PROFILE_FIELDS:
+        raise ValueError("invalid PCauto profile fields")
+    for field, value in profile.items():
+        if not isinstance(value, str) or not 0 < len(value) <= 64:
+            raise ValueError("invalid PCauto profile value")
+        # productYear is a calendar date at the source but only a month on
+        # the wire. Never treat it as a production date or the model year.
+        source = value + "-01" if field == "上市时间" else value
+        if _profile_value(field, source) != value:
+            raise ValueError("invalid PCauto profile value")
+
+
+def read_profile(record, label, cell):
+    """Read the equipment and the same trim's qualified identity anchors."""
+    read_cell(record, label, cell)
+    if label not in _PROFILE_LABELS:
+        return
+    row = cell.getparent()
+    if (row is None or not len(row) or cell is row[0] or "table-is-label" not in row[0].get("class", "").split()
+            or " ".join(row[0].text_content().split()) != label):
+        return
+    field = _PROFILE.get((label, row.get("data-key")))
+    if not field:
+        return
+    values = record.get("profile")
+    if not isinstance(values, _Profile):
+        values = record["profile"] = _Profile(values or {})
+    if field in values.blocked:
+        return
+    text = _scalar_text(cell, field == "能源类型")
+    value = _profile_value(field, text)
+    if field == "上市时间" and value is not None:
+        if values.listed_day and text != values.listed_day:
+            value = None
+        values.listed_day = text
+    if value is None or (field in values and value != values[field]):
+        values.pop(field, None)
+        values.blocked.add(field)
+    else:
+        values[field] = value

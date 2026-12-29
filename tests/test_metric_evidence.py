@@ -156,7 +156,7 @@ def test_equivalent_prices_enable_only_the_requested_historical_year():
 
 
 def test_approved_feature_columns_do_not_create_series_or_year_requests():
-    from scripts.pcauto_features import read_cell
+    from scripts.pcauto_features import read_profile
 
     filled = {m.COST: "1000", m.RADIUS: "5.3", m.DRAG: "0.26", m.BOOT: "8"}
     complete = car(**filled, 车型名称="500 Max", 懂车帝车型ID="126")
@@ -168,37 +168,60 @@ def test_approved_feature_columns_do_not_create_series_or_year_requests():
     assert not m.active_supplement([complete, other], [], fetch=fetch)["records"]
     assert not called
     features = {"远程启动": "○", "胎压监测系统": "●胎压报警|○胎压显示"}
-    trims = [record(features=features), record(id="1002", name="500 Max", features=features),
+    profile = {"上市时间": "2025-04", "座位数(个)": "5"}
+    trims = [record(features=features, profile=profile), record(id="1002", name="500 Max", features=features),
              record(id="1003", name="Unapproved", features=features)]
     with patch("scripts.pcauto_specs.catalog", return_value={"示例5": "321"}), \
             patch("scripts.pcauto_specs.parse_series", return_value=trims) as parse, \
             patch("scripts.pcauto_specs.year_pages") as archive:
         feed = m.active_supplement([car(), complete, other], [], fetch=fetch)
     assert called == ["https://price.pcauto.com.cn/sg321/config.html"]
-    assert parse.call_args.kwargs["read_cell"] is read_cell
+    assert parse.call_args.kwargs["read_cell"] is read_profile
     archive.assert_not_called()
     first, second = feed["records"]
     assert first["id"] == "1001" and first["values"] == {m.RADIUS: "5.17"}
     assert second["id"] == "1002" and second["values"] == {}
     assert first["features"] == second["features"] == features
+    assert first["profile"] == profile and "profile" not in second
     assert feed["collection"]["pcTrims"] == 1
     assert feed["collection"]["pcFeatureTrims"] == 2
     assert feed["collection"]["pcFeatureFields"] == 4
+    assert feed["collection"]["pcProfileTrims"] == 1
+    assert feed["collection"]["pcProfileFields"] == 2
 
 
 def test_historical_edition_uses_the_same_feature_reader_and_approved_scope():
-    from scripts.pcauto_features import read_cell
+    from scripts.pcauto_features import read_profile
 
-    historical = record(values={}, features={"热泵空调": "×"}, url="https://price.pcauto.com.cn/s1234/config.html")
+    historical = record(values={}, features={"热泵空调": "×"}, profile={"能源类型": "纯电动"},
+                        url="https://price.pcauto.com.cn/s1234/config.html")
     with patch("scripts.pcauto_specs.catalog", return_value={"示例5": "321"}), \
             patch("scripts.pcauto_specs.parse_series", return_value=[]), \
             patch("scripts.pcauto_specs.year_pages", return_value={"2027": "1234", "2024": "4567"}), \
             patch("scripts.pcauto_specs.fetch_year", return_value=[historical]) as past:
         batch = m.active_supplement([car()], [], fetch=lambda url: b"test")
-    assert past.call_args.kwargs["read_cell"] is read_cell
+    assert past.call_args.kwargs["read_cell"] is read_profile
     assert past.call_count == 1 and batch["collection"]["pcAttempts"] == 2
     assert batch["collection"]["pcFeatureTrims"] == 1 and not batch["collection"]["pcTrims"]
     assert batch["records"][0]["features"] == historical["features"]
+    assert batch["records"][0]["profile"] == historical["profile"]
+
+
+def test_profile_never_creates_a_trim_or_changes_numeric_only_records():
+    needs = m.gap_index([car()])
+    profile = {"上市时间": "2025-04", "座位数(个)": "5"}
+    assert m.restrict([record(profile=profile)], needs) == [record()]
+    assert m.restrict([record(values={}, profile=profile)], needs) == []
+    assert m.restrict([record(features={"热泵空调": "○"}, profile={})], needs) == [
+        record(features={"热泵空调": "○"})]
+    with pytest.raises(ValueError):
+        pub.validate(record(profile=profile))
+    with pytest.raises(ValueError):
+        pub.validate(record(features={}, profile=profile))
+    with pytest.raises(ValueError):
+        pub.validate(record(source="懂车帝", url=m.PAGE+"1001", features={"热泵空调": "○"}, profile=profile))
+    with pytest.raises(ValueError):
+        pub.validate(record(features={"热泵空调": "○"}, profile={"上市时间": "2026-13"}))
 
 
 def test_entity_only_trusts_exact_requested_cars_and_named_fields():
@@ -252,7 +275,7 @@ def test_independent_feature_and_numeric_dates_survive_republication(tmp_path):
     def batch(*rows):
         return {"schema": 1, "records": list(rows), "collection": {}}
     one = record(observedOn="2025-06-03", sha256="f"*64, url="https://price.pcauto.com.cn/s1234/config.html",
-                 values={}, features={"远程启动": "●", "热泵空调": "×"})
+                 values={}, features={"远程启动": "●", "热泵空调": "×"}, profile={"上市时间": "2025-05"})
     first = pub.assemble(seed, [], batch(one), "test")
     assert first["records"] == [numeric] and first["featureRecords"] == [one]
     path = tmp_path / m.ASSET
@@ -273,6 +296,12 @@ def test_independent_feature_and_numeric_dates_survive_republication(tmp_path):
     newer = pub.assemble(seed, history, batch(changed), "test", feature_history=features)
     assert newer["records"] == [two]
     assert newer["featureRecords"] == [dict(changed, values={})]
+    assert "profile" not in newer["featureRecords"][0]
+    enhanced = dict(changed, profile={"驱动方式": "后置后驱"})
+    enriched = pub.assemble(seed, history, batch(enhanced), "test", feature_history=features)
+    assert enriched["records"] == [two]
+    assert enriched["featureRecords"] == [dict(enhanced, values={})]
+    assert enriched["featureRecords"][0]["profile"] == {"驱动方式": "后置后驱"}
     older = pub.assemble(seed, [two], batch(one), "test", feature_history=newer["featureRecords"])
     assert older == newer
     with pytest.raises(ValueError, match="reassigned"):

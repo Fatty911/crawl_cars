@@ -458,6 +458,7 @@ function loadAppForTest(Clock = Date) {
     `window.CARS_TEST_HOOKS = {
       pairedCatalogue, renderEquipmentText, renderFactCell, gridBounds, gridText, skuProviderConflict: skuProviderConflict,
       skuDetails, marketKey: MARKET, restoreRangeCycles,
+      modelPanel, profileMatches: (row,key)=>row[AUDIT].profileMatches?.get(key),
       atomicSources: typeof atomicSources === "function" ? atomicSources : undefined,
       fieldNotes: row => row[AUDIT].notes, flagged, capabilityVerdict, officialCapability, combineMakerFeeds, loadMakerFeed,
       publishedGuidePrice, officialCycleRange,
@@ -3669,6 +3670,138 @@ test("drive type keeps motor count and layout, without collapsing a conflicting 
     assert.ok(note.facts.some(f=>f.text==="前置四驱"));
     if (!ok) assert.ok(h.flagged(note));
   }
+});
+
+test("a stale sibling annotation is repaired only with three exact and independent native records",()=>{
+  const {hooks:h}=catalogueApp();
+  const body={"长(mm)":"4600","宽(mm)":"1800","高(mm)":"1520","轴距(mm)":"2660","整备质量(kg)":"1630"};
+  const make=(provider,id,name,date,group)=>({...rowWithoutStartup("仅"+provider,2026,name),
+    ["车款ID_"+provider]:id,能源类型:"纯电动",上市时间:date,跨源归并ID:group,...body,
+    ...(provider==="易车" ? {易车车型链接:"https://car.yiche.com/series/m"+id+"/peizhi/"} : {})});
+  const original=make("易车","123","2026款 卓越型","2026.03","visible-f-v1:old");
+  const other=make("汽车之家","422","2026款 运动型","2026-08-18","visible-f-v1:old");
+  const correct=make("易车","124","运动型","2026.08","");
+  const archive=[original,other,correct].map(r=>{
+    const source=r.数据来源.slice(1);
+    return {source,id:r["车款ID_"+source],seriesId:"12",name:r.车型名称,price:"20",series:r.车系,year:r.年款,
+      values:body,sha256:"a".repeat(64)};
+  });
+  const run=(records,input)=>{
+    h.state.conditionFeed={version:1,observedOn:"2026-10-02",records};
+    h.initializeRows(input);
+    const row=h.state.rows.find(r=>r["车款ID_汽车之家"]==="422");
+    return row["车款ID_易车"];
+  };
+  const inputs=[original,other,correct].map(Object.freeze);
+  assert.equal(run(archive,inputs),"124");
+  assert.equal(run([...archive].reverse(),[...inputs].reverse()),"124");
+  assert.equal(run(archive.slice(0,2),inputs),"123");
+  assert.equal(run(archive,[original,other,{...correct,上市时间:"2026.09"}]),"123");
+  assert.equal(run(archive,[original,other,{...correct,"长(mm)":"4680"}]),"123");
+  assert.equal(other.跨源归并ID,"visible-f-v1:old");
+  const echo={...other,数据来源:"汽车之家+易车",车款ID:"422",车款ID_汽车之家:"",跨源归并ID:""};
+  assert.equal(run(archive,[...inputs,echo]),"124");
+  assert.equal(h.state.rows.length,2);
+  assert.equal(run(archive,[...inputs,{...echo,官方指导价:"21万"}]),"124");
+  assert.equal(h.state.rows.length,3);
+});
+
+test("dated profiles use the correct grade, channel and edition without folding source IDs",()=>{
+  const {hooks:h}=catalogueApp();
+  const body={"长(mm)":"4600","宽(mm)":"1800","高(mm)":"1520","轴距(mm)":"2660"};
+  const car={...rowWithoutStartup("仅汽车之家",2026,"测试车系 2026款 甲"),...body,车款ID_汽车之家:"3412",
+    上市时间:"2026-05",能源类型:"纯电动",驱动方式:"前置前驱","整备质量(kg)":"1650","座位数(个)":"5",
+    "百公里加速(s)":"7.2","最高车速(km/h)":"171",手机App远程控制:"○车辆启动"};
+  const profile={上市时间:"2026-05",能源类型:"纯电动",驱动方式:"前置前驱","整备质量(kg)":"1650",
+    "官方0-100km/h加速(s)":"7.20","座位数(个)":"5","最高车速(km/h)":"172"};
+  const ref={id:"77",name:"甲",series:"测试车系",seriesId:"42",year:"2026",price:"20",day:"2026-09-10",
+    sha256:"a".repeat(64),features:{远程启动:"×",手机App远程控制:"●车门控制",自动大灯:"○"},profile,dimensions:body,values:{}};
+  const load=(patch={},change={})=>{
+    h.state.conditionProfiles={version:1,records:[{...ref,...patch}]};
+    h.initializeRows([{...car,...change}]);
+    return h.state.rows[0];
+  };
+  const row=load();
+  const c=h.capabilityVerdict(row,"remote_start");
+  assert.equal(c.status,"单源提供");
+  assert.equal(c.negative,false);
+  assert.ok(c.facts.find(f=>f.proof?.switchOnly));
+  assert.equal(h.profileMatches(row,"百公里加速(s)").get("太平洋汽车").id,"77");
+  assert.equal(h.profileMatches(row,"最高车速(km/h)"),undefined);
+  assert.equal(h.profileMatches(row,"官方指导价").size,1);
+  assert.equal(h.capabilityVerdict(load({features:{远程启动:"×",手机App远程控制:"×"}}),"remote_start").status,"冲突");
+  assert.equal(h.capabilityVerdict(load({},{远程启动:"●"}),"remote_start").status,"冲突");
+  for(const patch of [{profile:{...profile,上市时间:"2026-04"}},{dimensions:{...body,"宽(mm)":"1810"}},
+      {name:"甲运动"},{seriesId:"031"},{day:"2039-12-01"},{editionId:"other/4"},{price:"20.01"}]) {
+    assert.equal(h.capabilityVerdict(load(patch),"auto_headlight"),null,JSON.stringify(patch));
+  }
+  const alias={series:"海豹06",name:"DM-i 230智享型",profile:{...profile,能源类型:"插电式混合动力","CLTC纯电续航(km)":"230"}};
+  const alt={品牌:"比亚迪",车系:"海豹06DM",车型名称:"海豹06 2026款 DM-i 230KM 智享型",
+    能源类型:"插电式混合动力","纯电续航(km)":"CLTC:230"};
+  assert.equal(h.capabilityVerdict(load(alias,alt),"auto_headlight").status,"单源提供");
+  for(const change of [{品牌:"其它"},{驱动方式:"前置四驱"},{"座位数(个)":"7"},{"整备质量(kg)":"1630"},
+      {车型名称:"海豹06 2026款 DM-i 230KM 舒享型"},{"纯电续航(km)":"WLTC:230"}]) {
+    assert.equal(h.capabilityVerdict(load(alias,{...alt,...change}),"auto_headlight"),null);
+  }
+});
+
+test("an EV at the same price cannot hide a plug-in edition in the factory catalogue",()=>{
+  const {hooks:h}=catalogueApp();
+  const shape={"长(mm)":"5100","宽(mm)":"1999","高(mm)":"1505","轴距(mm)":"3030","整备质量(kg)":"2145"};
+  const input={...rowWithoutStartup("仅汽车之家",2026,"2026款 DM-i 1.5T 400km 前驱尊贵型"),
+    品牌:"比亚迪",车系:"测试DM",能源类型:"插电式混合动力",驱动方式:"前置前驱","纯电续航(km)":"CLTC:400 · WLTC:300",
+    ...shape,远程启动:"●"};
+  const booth=(id,series,name,code)=>({id:"byd:"+id,series,title:series,year:"",sha256:code.repeat(64),
+    url:"https://www.byd.com/cn/parameter-comparison?goodsId="+id,checked:Math.floor(Date.now()/1000),
+    trims:[{name,price:"20",year:"",values:shape,electricKm:"400"}]});
+  const ev=booth("21","测试EV","700KM尊贵型","a"), hybrid=booth("22","测试DM-i","400KM尊贵型","b");
+  const load=(change={},drive="前驱",engine="插混专用1.5T高效发动机")=>{
+    const sheet=[hybrid.sha256,[["400KM尊贵型","20",""]],[["发动机型号",engine],["驱动形式",drive],["钥匙遥控启动","●"]]];
+    h.state.trimFeeds=[{version:1,documents:[ev,hybrid],sheets:{[hybrid.id]:sheet}}];
+    h.initializeRows([{...input,...change}]);
+    return h.capabilityVerdict(h.state.rows[0],"remote_start").status;
+  };
+  assert.equal(load(),"多源一致");
+  assert.equal(load({},"四驱"),"单源提供");
+  assert.equal(load({},"前驱","插混专用1.5L发动机"),"单源提供");
+  assert.equal(load({"纯电续航(km)":"WLTC:400"}),"单源提供");
+  assert.equal(load({能源类型:"纯电动"}),"单源提供");
+});
+
+test("model-specific official guides require the advertised version, date, MSRP and seats",()=>{
+  const {hooks:h}=catalogueApp();
+  const shape={"长(mm)":"5170","宽(mm)":"2000","高(mm)":"1835","轴距(mm)":"3105"};
+  const car={...rowWithoutStartup("仅汽车之家",2026,"2026款 xDrive40i 领先型 豪华套装 7座"),
+    品牌:"宝马",车系:"宝马X7",能源类型:"汽油+48V轻混系统",驱动方式:"前置四驱",上市时间:"2026-03",
+    ...shape,"座位数(个)":"7",官方指导价:"92.8万",远程启动:"●"};
+  const sheet={id:"cn:bmwWebG07",brand:"宝马",series:"宝马X7",url:"https://www.bmw.com.cn/zh_CN/all-models/x-series/X7/2022/specsheet.html"};
+  const trim={name:"xDrive40i 领先型 豪华套装 (7座)",year:"",price:"92.8",modelCode:"G07",variantCode:"G071",
+    validFrom:"2026-03",values:shape};
+  function check(vehicle,doc,t){
+    h.initializeRows([vehicle]);
+    return h.modelPanel(h.state.rows[0],doc,t);
+  }
+  assert.equal(check(car,sheet,trim),true);
+  for(const changed of [{上市时间:"2026-02"},{上市时间:"-"},{"座位数(个)":"6"},{官方指导价:"97.8万"},
+    {车型名称:"2026款 xDrive40i 尊享型 M运动套装 7座"}]) assert.equal(check({...car,...changed},sheet,trim),false);
+  for(const patch of [{modelCode:"G08"},{price:""},{year:"2025"},{validFrom:"2026-13"},{variantCode:""}])
+    assert.equal(check(car,sheet,{...trim,...patch}),false);
+  const c={...car,品牌:"奔驰",车系:"奔驰C级",车型名称:"2026款 C 260 L 运动经典版"};
+  const d={id:"cn:benzCL",series:c.车系,brand:c.品牌};
+  const t={name:"C260L运动轿车经典版",values:shape,price:"92.8"};
+  for (const name of ["C260L运动经典版","C260L运动轿车经典版"]) assert.equal(check({...c,车型名称:name},d,t),true);
+  for (const name of ["C260L经典版","C260L运动特别版","C260L"]) assert.equal(check({...c,车型名称:name},d,t),false);
+});
+
+test("explicit remote vehicle commands remain distinct from climate or Bluetooth commands",()=>{
+  const {hooks:h}=catalogueApp();
+  const extra=[];
+  const app="车辆控制·APP智能远程控制(主要包括远程启动车辆/控制车门/空调/近光灯等)";
+  assert.deepEqual([...h.officialCapability(app,"○",extra)],["remote_start",true]);
+  assert.deepEqual([...extra[0]],["remote_control",true]);
+  assert.equal(h.officialCapability(app.replace("启动车辆","启动空调"),"○"),undefined);
+  assert.equal(h.officialCapability("车辆控制·APP智能蓝牙钥匙(主要包括钥匙分享、车门解锁、车门闭锁、车辆启动等)","●")[0],"bluetooth_key");
+  assert.equal(h.officialCapability("钥匙远程启动空调","●"),undefined);
 });
 
 test("dated condition tables require a unique matching edition, guide price and three matching dimensions",()=>{

@@ -117,3 +117,54 @@ def test_frozen_documents_respect_each_origins_hold_and_require_exact_bytes(monk
     assert not calls and states["奔驰"]["benzEL"] == "access_on_hold"
     _, states, _ = run(held, payload)
     assert states["奔驰"]["benzEL"] == "no_verified_columns"
+
+
+@pytest.mark.parametrize("key,cover,headers", [
+    ("benzGLS", "梅赛德斯-奔驰 GLS SUV", "GLS 100 4MATIC 经典版\nGLS 100 4MATIC 乙型"),
+    ("benzGLEL", "全新梅赛德斯-奔驰长轴距 GLE SUV", "GLE 100 L 4MATIC 甲版\nGLE 200 L 4MATIC 100周年纪念版"),
+    ("benzMayGLS", "梅赛德斯-迈巴赫 GLS SUV", "梅赛德斯-迈巴赫 GLS 100 甲版\n梅赛德斯-迈巴赫 GLS 200 乙版"),
+    ("benzMayS", "新一代梅赛德斯-迈巴赫 S级轿车", "梅赛德斯-迈巴赫 S 100\n梅赛德斯-迈巴赫 S 200 特别版"),
+])
+def test_new_body_families_preserve_exact_identity_and_remote_service_scope(key, cover, headers):
+    pages = _pages("", headers)
+    pages[0] = "具体车型配置以经销商店内实车为准\n" + cover
+    pages[2] = pages[2].replace("远程车控（含发动机启动）（有效期3年） ● -", "远程服务增强版（有效期3年） ● －")
+    records, _ = _read(pages, key)
+    assert [row[0] for row in records] == [
+        tables.compact(line).removeprefix("梅赛德斯-迈巴赫") for line in headers.splitlines()]
+    first, second = (dict(row[2]) for row in records)
+    assert first["远程服务增强版(有效期3年)"] == "●"
+    assert second["远程服务增强版(有效期3年)"] == "×"
+    assert not any("启动" in k for k in first)
+    assert _read(["梅赛德斯-AMG GLS SUV", *pages[1:]], key) == ([], {})
+    if key == "benzGLEL":
+        bad = [pages[0], pages[1].replace(" L 4MATIC", " 4MATIC"), pages[2]]
+        assert _read(bad, key) == ([], {})
+    else:
+        assert _read(pages, "benzGLEL") == ([], {})
+
+
+def test_wrapped_label_and_fullwidth_marks_keep_options_and_price_footnotes_separate():
+    pages = _pages("长轴距 E 级车", "E 100 L 测试甲版轿车\nE 100 L 测试乙版轿车")
+    pages[2] += ("\n定速巡航 ● －\n车门\n照明组件\n● √\n自动空调\n（双温区）\n－ ●\n"
+                 "方向盘 ¥ 0 1 ●\n娱乐系统 ● ¥ 13,5001\n1包含在增强组件内")
+    records, _ = _read(pages, "benzEL")
+    first, second = (dict(row[2]) for row in records)
+    assert first["方向盘"] == "¥0※1" and second["娱乐系统"] == "¥13,500※1"
+    assert first["车门照明组件"] == "●" and second["车门照明组件"] == "○"
+    assert first["自动空调(双温区)"] == "×" and second["自动空调(双温区)"] == "●"
+    assert "娱乐系统" not in dict(_read([*pages[:2], pages[2].split("\n1包含")[0]], "benzEL")[0][1][2])
+
+
+def test_new_menu_profiles_do_not_mix_namesakes_or_other_divisions():
+    sub = _entry("梅赛德斯-迈巴赫GLS SUV")
+    sub["brand"] = ["MAYBACH"]
+    assert _menu(_body("SUV", "GLS", sub)) == [("benzMayGLS", URL, "迈巴赫GLS")]
+    assert not _menu(_body("SUV", "GLS", {**sub, "brand": ["AMG"]}))
+    assert not _menu(_body("SUV", "GLS", _entry("GLS SUV"), sub))
+    assert not _menu(_body("SUV", "GLE", _entry("GLE SUV")))
+    assert _menu(_body("SUV", "长轴距GLE", _entry("全新梅赛德斯-奔驰长轴距GLE SUV"))) == [
+        ("benzGLEL", URL, "奔驰GLE")]
+    pinned = list(benz.known_guides())
+    assert {ref[0] for ref, _ in pinned} == set(benz.ARCHIVED_GUIDES)
+    assert len({ref[1] for ref, _ in pinned}) == len(pinned)
