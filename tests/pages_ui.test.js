@@ -11208,3 +11208,190 @@ test("one manufacturer cell can corroborate two controls while keeping the raw s
     assert.ok(verdict(id).facts.some(f=>f.source==="车企" && f.label==="手机APP远程控制" && f.text===controls));
   }
 });
+
+test("expanded OEM capability labels preserve exact wording boundaries",()=>{
+  const {hooks:h}=catalogueApp();
+  for(const [label,value,id] of [
+    ["手机APP及钥匙远程启动","●","remote_start"],
+    ["远程控制","●车门 ●鸣笛 ●闪灯 ●引擎 ●空调 ●天窗","remote_start"],
+    ["手机APP远程控制及蓝牙钥匙","●","bluetooth_key"],
+    ["APP智能蓝牙钥匙(主要包括车门解锁、车门闭锁、车辆启动、后备箱开锁等)","●(5年)","bluetooth_key"],
+    ["大灯自动感应开启/关闭","●","auto_headlight"],
+    ["大灯自动启闭及未关提醒","●","auto_headlight"],
+    ["SeasonFree高压热泵空调系统","双温区","bev_heat_pump"],
+    ["宽温域热泵空调","〇","bev_heat_pump"]
+  ]) assert.deepEqual(Array.from(h.officialCapability(label,value)),[id,true],label);
+  const extra=[];
+  assert.deepEqual(Array.from(h.officialCapability("远程控制","●车门 ●引擎 ●空调",extra)),["remote_start",true]);
+  assert.deepEqual(extra.map(x=>Array.from(x)),[["remote_control",true]]);
+  const extra2=[];
+  assert.deepEqual(Array.from(h.officialCapability("手机APP远程控制及蓝牙钥匙","●",extra2)),["bluetooth_key",true]);
+  assert.deepEqual(extra2.map(x=>Array.from(x)),[["remote_control",true]]);
+  for(const [label,value] of [
+    ["远程控制","●车门 ●鸣笛 ●闪灯 ●空调"],
+    ["远程控制","×引擎 ●车门"],
+    ["双温区自动空调系统","双温区"],
+    ["智能数字胎压监测","●"]
+  ]) assert.notEqual(h.officialCapability(label,value)?.[0],"remote_start",label);
+  assert.equal(h.officialCapability("双温区自动空调系统","双温区"),undefined);
+  assert.equal(h.officialCapability("智能数字胎压监测","●"),undefined);
+});
+
+test("canonical profile matching connects verified alias trims without merging distinct editions",()=>{
+  const {hooks:h}=catalogueApp();
+  const base={
+    数据来源:"仅汽车之家",品牌:"捷途山海",车系:"山海L7 PLUS",年款:"2026",上市时间:"2025-08",
+    官方指导价:"14.59万",能源类型:"插电式混合动力",驱动方式:"前置前驱",
+    "长(mm)":"4810","宽(mm)":"1930","高(mm)":"1705","轴距(mm)":"2820",
+    "整备质量(kg)":"1957","座位数(个)":"5","发动机最大功率(kW)":"115",
+    "纯电续航(km)":"CLTC:220",远程启动:"●",车款ID_汽车之家:"90001"
+  };
+  const rowMatch={...base,车型名称:"捷途山海L7 PLUS 2026款 220km 精英版 5座"};
+  const rowDistinct={...base,车型名称:"捷途山海L7 PLUS 2026款 220km 卓越版 5座",车款ID_汽车之家:"90002"};
+  const rowManual={...base,品牌:"捷途",车系:"捷途旅行者",车型名称:"捷途旅行者 2026款 2.0TD 手动征服",
+    能源类型:"汽油",驱动方式:"前置四驱",变速箱:"手动",车款ID_汽车之家:"90003"};
+  const rowAuto={...rowManual,车型名称:"捷途旅行者 2026款 2.0TD XWD 自动征服",变速箱:"手自一体",车款ID_汽车之家:"90004"};
+  const rowDispMismatch={...base,品牌:"本田",车系:"皓影",车型名称:"2026款 e:HEV 1.5T 两驱锐·豪华版",
+    能源类型:"油电混合",车款ID_汽车之家:"90005"};
+  const rowDispOk={...rowDispMismatch,车型名称:"2026款 e:HEV 2.0L 两驱锐·豪华版",车款ID_汽车之家:"90006"};
+  const row4matic={...base,品牌:"奔驰",车系:"奔驰GLE",车型名称:"2026款 GLE 450 L 4MATIC 时尚型",
+    能源类型:"汽油",驱动方式:"前置四驱",车款ID_汽车之家:"90007"};
+  const row6mt={...rowManual,车系:"瑞虎7L",车型名称:"瑞虎7L 2026款 1.5T 风尚型",
+    变速箱:"",变速箱类型:"6MT",驱动方式:"前置前驱",车款ID_汽车之家:"90008"};
+  const row20tdct={...rowManual,车系:"瑞虎8",车型名称:"瑞虎8 2026款 2.0T DCT 尊贵版",
+    变速箱:"7挡湿式双离合",驱动方式:"前置前驱",车款ID_汽车之家:"90009"};
+  const rowGearConflict={...row20tdct,车系:"瑞虎9",车型名称:"瑞虎9 2026款 2.0T 7DCT 尊贵版",
+    车款ID_汽车之家:"90010"};
+  const rowFieldGearConflict={...row20tdct,车系:"瑞虎9X",车型名称:"瑞虎9X 2026款 2.0T 尊贵版",
+    变速箱:"8挡手自一体",车款ID_汽车之家:"90011"};
+  const rowGroup6mt={...row6mt,车系:"瑞虎7M",车型名称:"瑞虎7M 2026款 1.5T 风尚型",
+    变速箱类型:"",变速箱类型分组:"6MT",车款ID_汽车之家:"90012"};
+  const rowAmt={...row20tdct,车系:"瑞虎7A",车型名称:"瑞虎7A 2026款 1.5T 风尚型",
+    变速箱:"机械式自动变速箱(AMT)",车款ID_汽车之家:"90013"};
+  const rowTdi={...row20tdct,车系:"途锐T",车型名称:"途锐T 2026款 2.0TDI 豪华版",
+    变速箱:"8挡手自一体",车款ID_汽车之家:"90014"};
+  const rowGasVsDiesel={...row20tdct,车系:"哈弗H9D",车型名称:"哈弗H9D 2026款 2.0T 探境版",
+    能源类型:"汽油",变速箱:"8挡手自一体",车款ID_汽车之家:"90015"};
+  const rowMild48v={...row4matic,车系:"奔驰GLC48",车型名称:"2026款 GLC 300 L 4MATIC 时尚型",
+    能源类型:"48V轻混系统",车款ID_汽车之家:"90016"};
+  const rowFwdVsRwd={...row20tdct,车系:"瑞虎F",车型名称:"瑞虎F 2026款 1.5T 后驱 风尚版",
+    驱动方式:"前置前驱",车款ID_汽车之家:"90017"};
+  const rowAutoPark={...row20tdct,车系:"瑞虎P",车型名称:"瑞虎P 2026款 1.5T 自动泊车版",
+    车款ID_汽车之家:"90018"};
+  const rowTciVsL={...row20tdct,车系:"瑞虎L",车型名称:"瑞虎L 2026款 1.5L 豪华版",
+    变速箱:"",车款ID_汽车之家:"90019"};
+  const row7dctVs8dct={...row20tdct,车系:"瑞虎G",车型名称:"瑞虎G 2026款 2.0T 7DCT 尊贵版",
+    变速箱:"7挡湿式双离合",车款ID_汽车之家:"90020"};
+  const row6dsgVs7dsg={...row20tdct,车系:"途观D",车型名称:"途观D 2026款 2.0T 6DSG 尊贵版",
+    变速箱:"",车款ID_汽车之家:"90021"};
+  const row6atVs8at={...row20tdct,车系:"红旗A",车型名称:"红旗A 2026款 2.0T 6AT 尊贵版",
+    变速箱:"6挡手自一体",车款ID_汽车之家:"90022"};
+  const rowField7Vs8dct={...row20tdct,车系:"瑞虎H",车型名称:"瑞虎H 2026款 2.0T 尊贵版",
+    变速箱:"7挡湿式双离合",车款ID_汽车之家:"90023"};
+  const row20tdctVs15tdct={...row20tdct,车系:"瑞虎E",车型名称:"瑞虎E 2026款 2.0T DCT 尊贵版",
+    车款ID_汽车之家:"90024"};
+  const rowDispFieldConflict={...row20tdct,车系:"瑞虎V",车型名称:"瑞虎V 2026款 尊贵版",
+    "排量(L)":"1.5",车款ID_汽车之家:"90025"};
+  const prof=(overrides)=>({
+    id:"80001",seriesId:"30953",series:"捷途山海L7 PLUS",year:"2026",name:"220km 五座精英版",price:"14.59",
+    day:"2026-12-29",sha256:"c".repeat(64),
+    dimensions:{"长(mm)":"4810","宽(mm)":"1930","高(mm)":"1705","轴距(mm)":"2820"},
+    features:{"远程启动":"●"},values:{},
+    profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"插电混动",
+      "驱动方式":"前置前驱","发动机最大功率(kW)":"115","CLTC纯电续航(km)":"220"},
+    ...overrides
+  });
+  h.state.conditionProfiles={version:1,records:[
+    prof(),
+    prof({id:"80002",seriesId:"30100",series:"捷途旅行者",name:"2.0TD AT XWD征服",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "驱动方式":"前置四驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80003",seriesId:"25152",series:"皓影",name:"e:HEV 2.0L 两驱锐·豪华版",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"油电混合",
+        "驱动方式":"前置前驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80004",seriesId:"12975",series:"奔驰GLE",name:"450 L 4MATIC 时尚型",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "驱动方式":"前置四驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80005",seriesId:"30201",series:"瑞虎7L",name:"1.5TCI-6DCT 风尚型",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "驱动方式":"前置前驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80006",seriesId:"30202",series:"瑞虎8",name:"2.0T 7DCT 尊贵版",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "驱动方式":"前置前驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80007",seriesId:"30203",series:"瑞虎9",name:"2.0T 8AT 尊贵版",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "驱动方式":"前置前驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80008",seriesId:"30204",series:"瑞虎9X",name:"2.0T 7DCT 尊贵版",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "驱动方式":"前置前驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80009",seriesId:"30205",series:"瑞虎7M",name:"1.5TCI-6DCT 风尚型",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "驱动方式":"前置前驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80010",seriesId:"30206",series:"瑞虎7A",name:"1.5TCI-6DCT 风尚型",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "驱动方式":"前置前驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80011",seriesId:"30207",series:"途锐T",name:"2.0TI 豪华版",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "驱动方式":"前置前驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80012",seriesId:"30208",series:"哈弗H9D",name:"2.0TD 探境版",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"柴油",
+        "驱动方式":"前置前驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80013",seriesId:"30209",series:"奔驰GLC48",name:"GLC 300 L 4MATIC 时尚型",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "发动机特有技术":"48V+启发电机","驱动方式":"前置四驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80014",seriesId:"30210",series:"瑞虎F",name:"1.5T 前驱 风尚版",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "驱动方式":"前置前驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80015",seriesId:"30211",series:"瑞虎P",name:"1.5T 泊车版",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "驱动方式":"前置前驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80016",seriesId:"30212",series:"瑞虎L",name:"1.5TCI 豪华版",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "驱动方式":"前置前驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80017",seriesId:"30213",series:"瑞虎G",name:"2.0T 8DCT 尊贵版",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "驱动方式":"前置前驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80018",seriesId:"30214",series:"途观D",name:"2.0T 7DSG 尊贵版",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "驱动方式":"前置前驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80019",seriesId:"30215",series:"红旗A",name:"2.0T 8AT 尊贵版",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "驱动方式":"前置前驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80020",seriesId:"30216",series:"瑞虎H",name:"2.0T 8DCT 尊贵版",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "驱动方式":"前置前驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80021",seriesId:"30217",series:"瑞虎E",name:"1.5T DCT 尊贵版",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "驱动方式":"前置前驱","发动机最大功率(kW)":"115"}}),
+    prof({id:"80022",seriesId:"30218",series:"瑞虎V",name:"2.0T DCT 尊贵版",
+      profile:{"上市时间":"2025-08","整备质量(kg)":"1957","座位数(个)":"5","能源类型":"汽油",
+        "驱动方式":"前置前驱","发动机最大功率(kW)":"115"}})
+  ]};
+  h.initializeRows([rowMatch,rowDistinct,rowManual,rowAuto,rowDispMismatch,rowDispOk,row4matic,row6mt,row20tdct,rowGearConflict,rowFieldGearConflict,rowGroup6mt,rowAmt,rowTdi,rowGasVsDiesel,rowMild48v,rowFwdVsRwd,rowAutoPark,rowTciVsL,row7dctVs8dct,row6dsgVs7dsg,row6atVs8at,rowField7Vs8dct,row20tdctVs15tdct,rowDispFieldConflict]);
+  const byId=new Map(h.state.rows.map(r=>[r["车款ID_汽车之家"],r]));
+  assert.equal(h.capabilityVerdict(byId.get("90001"),"remote_start").status,"多源一致");
+  assert.equal(h.capabilityVerdict(byId.get("90002"),"remote_start").status,"单源提供");
+  assert.equal(h.capabilityVerdict(byId.get("90003"),"remote_start").status,"单源提供");
+  assert.equal(h.capabilityVerdict(byId.get("90004"),"remote_start").status,"多源一致");
+  assert.equal(h.capabilityVerdict(byId.get("90005"),"remote_start").status,"单源提供");
+  assert.equal(h.capabilityVerdict(byId.get("90006"),"remote_start").status,"多源一致");
+  assert.equal(h.capabilityVerdict(byId.get("90007"),"remote_start").status,"多源一致");
+  assert.equal(h.capabilityVerdict(byId.get("90008"),"remote_start").status,"单源提供");
+  assert.equal(h.capabilityVerdict(byId.get("90009"),"remote_start").status,"多源一致");
+  assert.equal(h.capabilityVerdict(byId.get("90010"),"remote_start").status,"单源提供");
+  assert.equal(h.capabilityVerdict(byId.get("90011"),"remote_start").status,"单源提供");
+  assert.equal(h.capabilityVerdict(byId.get("90012"),"remote_start").status,"单源提供");
+  assert.equal(h.capabilityVerdict(byId.get("90013"),"remote_start").status,"单源提供");
+  assert.equal(h.capabilityVerdict(byId.get("90014"),"remote_start").status,"单源提供");
+  assert.equal(h.capabilityVerdict(byId.get("90015"),"remote_start").status,"单源提供");
+  assert.equal(h.capabilityVerdict(byId.get("90016"),"remote_start").status,"多源一致");
+  assert.equal(h.capabilityVerdict(byId.get("90017"),"remote_start").status,"单源提供");
+  assert.equal(h.capabilityVerdict(byId.get("90018"),"remote_start").status,"单源提供");
+  assert.equal(h.capabilityVerdict(byId.get("90019"),"remote_start").status,"单源提供");
+  assert.equal(h.capabilityVerdict(byId.get("90020"),"remote_start").status,"单源提供");
+  assert.equal(h.capabilityVerdict(byId.get("90021"),"remote_start").status,"单源提供");
+  assert.equal(h.capabilityVerdict(byId.get("90022"),"remote_start").status,"单源提供");
+  assert.equal(h.capabilityVerdict(byId.get("90023"),"remote_start").status,"单源提供");
+  assert.equal(h.capabilityVerdict(byId.get("90024"),"remote_start").status,"单源提供");
+  assert.equal(h.capabilityVerdict(byId.get("90025"),"remote_start").status,"单源提供");
+});

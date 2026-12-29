@@ -32,11 +32,14 @@ MODELS = {
     "G48": ("宝马X3", "BMWX3", "zh/all-models/x-series/X3/2024"),
     "U12BEV": ("宝马iX1", "纯电动BMWiX1", "zh_CN/all-models/bmw-i/ix1/2023"),
     "U10": ("宝马X2(进口)", "全新BMWX2", "zh_CN/all-models/x-series/X2/2023"),
+    "G26BEV": ("宝马i4", "纯电动BMWi4", "zh/all-models/bmw-i/i4/2024"),
+    "G82": ("宝马M4", "BMWM4双门轿跑车", "zh_CN/all-models/m-series/m4-coupe/2024"),
+    "G83": ("宝马M4", "BMWM4敞篷轿跑车", "zh_CN/all-models/m-series/m4-convertible/2024"),
 }
 _GRADES = {"Y": "●", "N": "×", "OPT": "○"}
 _PERIOD = re.compile(
     r"(?:确认)?生产月为(20\d\d)年(1[0-2]|[1-9])月后\(含\2月\)的(?:(20\d\d)款)?"
-    r"(?:纯电动)?BMW([A-Za-z0-9]+系?)(长轴距版|标准轴距版|[双四]门轿跑车|敞篷轿跑车)?(.*?)(?:车型)?$")
+    r"(?:纯电动)?BMW([A-Za-z0-9]+系?)(长轴距版|标准轴距版|[双四]门轿跑车?(?!型)|敞篷轿跑车?(?!型))?(.*?)(?:车型)?$")
 
 
 def routes():
@@ -88,7 +91,10 @@ def _periods(page, model, compact):
         match = _PERIOD.fullmatch(part)
         if not match or family != match[4]:
             return {}
-        if match[5] and match[4] + match[5] != title and (title != family or not match[6]):
+        body = match[5] or ""
+        if body and body.endswith("轿跑"):
+            body += "车"
+        if body and match[4] + body != title and (title != family or not match[6]):
             continue
         if match[6] in result or (match[6] and not match[6].endswith("版")):
             return {}

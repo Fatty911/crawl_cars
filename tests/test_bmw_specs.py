@@ -114,3 +114,17 @@ def test_reject_mismatched_route_headers_ambiguous_columns_and_hidden_list_price
     assert len(remaining) == 1 and remaining[0]["name"] == "马年版"
     data["spec_sheet"]["G48"][0]["name_cn"] = "马年版"
     assert _parse(_html(data, dates)) is None
+
+
+def test_coupe_convertible_and_i4_production_scopes_parse_cleanly():
+    raw_i4 = _html(_document("G26BEV"), "生产月为2026年9月后（含9月）的纯电动BMW i4车型")
+    doc_i4 = _parse(raw_i4, code="G26BEV")
+    assert doc_i4 and doc_i4["series"] == "宝马i4" and doc_i4["trims"][0]["validFrom"] == "2026-09"
+    raw_m4 = _html(_document("G82"), "生产月为2026年11月后（含11月）的BMW M4双门轿跑车型")
+    doc_m4 = _parse(raw_m4, code="G82")
+    assert doc_m4 and doc_m4["series"] == "宝马M4" and doc_m4["trims"][0]["validFrom"] == "2026-11"
+    raw_m4c = _html(_document("G83"), "生产月为2026年11月后（含11月）的BMW M4敞篷轿跑车型")
+    doc_m4c = _parse(raw_m4c, code="G83")
+    assert doc_m4c and doc_m4c["series"] == "宝马M4" and doc_m4c["trims"][0]["validFrom"] == "2026-11"
+    # Cross-body scope must not bind G82 to a convertible-only notice.
+    assert _parse(_html(_document("G82"), "生产月为2026年11月后（含11月）的BMW M4敞篷轿跑车型"), code="G82") is None
