@@ -8,7 +8,7 @@ import hashlib
 import json
 
 import merge_data
-from cars_data_core import check_partition
+from cars_data_core import merge_with_origins
 
 
 def dedupe_with_origins(rows: list[dict]) -> tuple[list[dict], list[frozenset[int]]]:
@@ -19,34 +19,11 @@ def dedupe_with_origins(rows: list[dict]) -> tuple[list[dict], list[frozenset[in
     are retained until completion so Python object-id reuse cannot invent links.
     Input facts remain untouched, including nested values.
     """
-    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-        raise ValueError("lineage requires a list of JSON object observations")
-    copied = [deepcopy(row) for row in rows]
-    registry = {id(row): (row, frozenset([index])) for index, row in enumerate(copied)}
+    def merge(copied, accept):
+        return merge_data.dedupe_merged_rows(copied, _observe_merge=accept,
+                                             declared_conflict_strict=True)
 
-    def observed(group, keeper):
-        if not group or not isinstance(keeper, dict):
-            raise ValueError("merger supplied an invalid accepted group")
-        origins = set()
-        for row in group:
-            saved = registry.get(id(row))
-            if saved is None or saved[0] is not row:
-                raise ValueError("accepted group has an unobserved contributor")
-            origins.update(saved[1])
-        registry[id(keeper)] = (keeper, frozenset(origins))
-
-    merged = merge_data.dedupe_merged_rows(copied, _observe_merge=observed,
-                                           declared_conflict_strict=True)
-    if not isinstance(merged, list):
-        raise ValueError("merger did not return a row list")
-    origins = []
-    for row in merged:
-        saved = registry.get(id(row))
-        if saved is None or saved[0] is not row:
-            raise ValueError("surviving row has no actual merge lineage")
-        origins.append(saved[1])
-    check_partition(origins, len(rows))
-    return merged, origins
+    return merge_with_origins(rows, merge)
 
 
 DERIVED_COMPONENT_FIELDS = frozenset({"跨源归并ID", "跨源归并证据"})

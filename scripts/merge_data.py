@@ -67,7 +67,7 @@ import functools
 
 from datetime import date
 
-from cars_data_core import match_unique_rows
+from cars_data_core import field_readings, match_unique_rows, resolve_readings
 
 
 
@@ -11284,294 +11284,33 @@ def merge_source_rows(source_rows):
 
 
 
+    def read_field(row, field):
+        if field == "年款":
+            row = dict(row)
+            backfill_year_from_model_name(row)
+        return str(row.get(field, "") or "")
+
+    def longest(values):
+        return max((item.raw for item in values), key=len, default="-")
+
+    def attributed(values):
+        return "|".join(f"{item.source}:{item.raw}" for item in values)
+
     merged = {}
-
-
-
-
-
-
-    all_keys = set()
-
-
-
-
-
-
-    for _, row in source_rows:
-
-
-
-
-
-
-        all_keys.update(row.keys())
-
-
-
-
-
-
-
-
-
-
-
-
-
-    for key in all_keys:
-
-
-
-
-
-
-        values = []
-
-
-
-
-
-
-        for source_name, row in source_rows:
-
-
-
-
-
-
-            raw_val = str(row.get(key, "") or "")
-
-
-
-
-
-
-            if key == "年款":
-
-
-
-
-
-
-                candidate = dict(row)
-
-
-
-
-
-
-                backfill_year_from_model_name(candidate)
-
-
-
-
-
-
-                raw_val = str(candidate.get(key, "") or "")
-
-
-
-
-
-
-            norm_val = canonical_value(raw_val)
-
-
-
-
-
-
-            if norm_val != "-":
-
-
-
-
-
-
-                values.append((source_name, raw_val, norm_val))
-
-
-
-
-
-
+    for key, values in field_readings(source_rows, read=read_field, normalize=canonical_value,
+                                      missing=lambda value: value == "-"):
         if key in IDENTITY_FIELDS:
-
-
-
-
-
-
-            merged[key] = max((raw for _, raw, _ in values), key=len, default="-")
-
-
-
-
-
-
+            merged[key] = longest(values)
         elif not values:
-
-
-
-
-
-
             merged[key] = "-"
-
-
-
-
-
-
         elif key in _PAGE_MEASUREMENTS and len(source_rows) > 1:
-            merged[key] = _measurement_reports((source, raw) for source, raw, _ in values)
-        elif len({norm_val for _, _, norm_val in values}) == 1:
-
-
-
-
-
-
-            merged[key] = values[0][2]
-
-
-
-
-
-
+            merged[key] = _measurement_reports((item.source, item.raw) for item in values)
         else:
-
-
-
-
-
-
-            if key in _DATE_FIELDS:
-
-
-
-
-
-
-                date_folded = True
-
-
-
-
-
-
-                for _di in range(len(values)):
-
-
-
-
-
-
-                    for _dj in range(_di + 1, len(values)):
-
-
-
-
-
-
-                        if not _date_conflict_foldable(values[_di][1], values[_dj][1]):
-
-
-
-
-
-
-                            date_folded = False
-
-
-
-
-
-
-                            break
-
-
-
-
-
-
-                    if not date_folded:
-
-
-
-
-
-
-                        break
-
-
-
-
-
-
-                if date_folded:
-
-
-
-
-
-
-                    merged[key] = max((raw for _, raw, _ in values), key=len)
-
-
-
-
-
-
-                    continue
-
-
-
-
-
-
-            compare_keys = {canonical_compare(raw_val, key) for _, raw_val, _ in values}
-
-
-
-
-
-
-            if len(compare_keys) == 1:
-
-
-
-
-
-
-                merged[key] = max((raw for _, raw, _ in values), key=len)
-
-
-
-
-
-
-            else:
-
-
-
-
-
-
-                merged[key] = "|".join(f"{source_name}:{raw_val}" for source_name, raw_val, _ in values)
-
-
-
-
-
-
-
-
-
-
-
-
+            merged[key] = resolve_readings(
+                values, compare=lambda raw: canonical_compare(raw, key),
+                preferred=longest, disputed=attributed,
+                equivalent=_date_conflict_foldable if key in _DATE_FIELDS else None,
+            )
 
     # The trim name and series ID form one published identity. Choosing the
     # longest value independently for each can invent a cross-provider key.

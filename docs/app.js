@@ -2137,6 +2137,23 @@ const CarsCore = (() => {
     histories: []
   };
 
+  const catalogueLabels={
+    centerMode:"筛选中心",tableMode:"数据表/高级模式",search:"搜索",toggleSidePanel:"收起右侧工具栏 »",
+    saveHistory:"保存筛选",exportCsv:"导出当前CSV",exportJson:"导出当前JSON",loadMoreCards:"加载更多",
+    sortTitle:"自定义排序",sortHint:"添加多个排序级别，可为每级填写按逗号或换行分隔的关键字顺序。",
+    addSortLevel:"增加排序级别",clearSortLevels:"清空排序"
+  };
+  CarsCore.catalogueShell(document,{
+    modeLabel:"模式切换",search:"车型名称、功能与配置项...",reset:"恢复默认筛选",cards:"匹配车系结果",
+    label(node,key){node.textContent=catalogueLabels[key];},
+    empty(node){
+      const title=document.createElement("h2"), note=document.createElement("p");
+      title.textContent="没有匹配的数据";
+      note.textContent="恢复默认筛选或等待合并工作流生成最新数据。";
+      node.append(title,note);
+    }
+  });
+
   var els = {
     dataMeta: document.getElementById("dataMeta"),
     globalSearch: document.getElementById("globalSearch"),
@@ -17609,10 +17626,48 @@ const CarsCore = (() => {
     });
   }
 
-  function renderResultsOnly(refreshHeader) {
-    syncSeriesViewState();
-    var filtered = getFilteredRows();
-    var seriesGroups = sortSeriesGroups(groupRowsBySeries(filtered));
+  const marketEvidenceFields={
+      length_mm:"长(mm)",width_mm:"宽(mm)",height_mm:"高(mm)",wheelbase_mm:"轴距(mm)",
+      seats:"座位数(个)",doors:"车门数(个)",kerb_kg:"整备质量(kg)",accel_s:"百公里加速(s)",
+      top_kmh:"最高车速(km/h)",drag_cd:"风阻系数(Cd)",turn_radius_m:"最小转弯半径(m)",boot_l:"行李舱容积(L)",
+      city_noa:"NOA城市领航",phone_key:"蓝牙/数字钥匙",sentry:"哨兵模式/千里眼"
+  };
+  const marketEvidence=CarsCore.evidenceCatalogue({
+    market:"CN",fields:marketEvidenceFields,
+    identify(row){
+      return {make:row["品牌"],model:row["车系"],year:row["年款"],trim:row["车型名称"],
+        sources:(row[SKU_SOURCE_LINKS]||[]).map(link=>({source:link.source,id:link.id}))};
+    },
+    read(row,field,key){
+      const note=row[AUDIT]?.notes.get(field);
+      const values=CarsCore.vehicleFields[key]===null ?
+        splitDisplaySegments(row[field]).map(value=>stripSourceSegmentPrefix(value).trim())
+          .filter(value=>value && (value==="×" || !isMissingColumnObservation(value))) :
+        (numericObservations(field,row[field])||[]).filter(Number.isFinite);
+      return {values,conflict:note?.status==="冲突",pending:!!note && flagged(note)};
+    },
+    reports(row,field){
+      const note=row[AUDIT]?.notes.get(field);
+      const reports=(note?.facts||[]).map(fact=>{
+        const links=(row[SKU_SOURCE_LINKS]||[]).filter(link=>link.source===fact.source);
+        const link=links.length===1 ? links[0] : null;
+        return {source:fact.source,sourceId:link?.id,value:fact.text||fact.raw,scope:field,
+          date:fact.date,reference:link?.url,status:note.status};
+      });
+      for (const official of [note?.official,...(note?.alternatives||[])]) {
+        if (official?.value!=null) reports.push({source:"官网",value:official.value,scope:field,
+          date:official.date,reference:official.url,status:note.status});
+      }
+      return reports;
+    }
+  });
+  const updateEvidence=CarsCore.evidencePanel(document,marketEvidence,{
+    labels:()=>({title:"在售参数覆盖 · 15 个共用字段",download:"下载逐款依据（JSON）",
+      headings:["参数","已知","缺失","冲突","待核","覆盖率"]}),
+    caption:key=>marketEvidenceFields[key],fileName:"cn-evidence.json"
+  });
+
+  function renderOverview(filtered,seriesGroups,displayed) {
     var signature = currentSeriesViewSignature();
     if (state.lastResultSignature !== signature) { state.page = 1; state.lastResultSignature = signature; }
     var allRows = state.tableDisplayMode === "all";
@@ -17622,43 +17677,44 @@ const CarsCore = (() => {
     els.totalCount.textContent = String(state.rows.length);
     var stats = document.getElementById("factStats");
     if (stats) { stats.textContent = state.auditStats || ""; }
-    var displayed = visibleResultColumns(filtered);
     els.columnCount.textContent = String(displayed.length);
     var hiddenCount = state.visibleColumns.size - displayed.length;
     els.columnCount.title = hiddenCount > 0 ? "当前结果中有 " + hiddenCount + " 个已勾选列全为空，已暂时隐藏" : "";
-    els.verifiedCount.textContent = String(state.rows.filter(function (row) { return row["交叉核验"] === "双源核验"; }).length);
-    if (els.tripleVerifiedCount) {
-      els.tripleVerifiedCount.textContent = String(state.rows.filter(function (row) { return row["交叉核验"] === "三源核验"; }).length);
-    }
-    els.dongchediCount.textContent = String(state.rows.filter(function (row) { return rowHasSource(row, "懂车帝"); }).length);
-    els.autohomeCount.textContent = String(state.rows.filter(function (row) { return rowHasSource(row, "汽车之家"); }).length);
-    els.yicheCount.textContent = String(state.rows.filter(function (row) { return rowHasSource(row, "易车"); }).length);
+    const sources=["懂车帝","汽车之家","易车"];
+    const counts=CarsCore.sourceCoverage(state.rows,sources,
+      row=>sources.filter(source=>rowHasSource(row,source)),
+      row=>row["交叉核验"]==="双源核验" ? 2 : row["交叉核验"]==="三源核验" ? 3 : 0);
+    els.verifiedCount.textContent=String(counts.twoSource);
+    if (els.tripleVerifiedCount) els.tripleVerifiedCount.textContent=String(counts.threeSource);
+    els.dongchediCount.textContent=String(counts.perSource["懂车帝"]);
+    els.autohomeCount.textContent=String(counts.perSource["汽车之家"]);
+    els.yicheCount.textContent=String(counts.perSource["易车"]);
     CarsCore.renderPager(els,pager,allRows,allRows ? "单页全部 · " + filtered.length + " 条 SKU" :
       "第 " + pager.page + " / " + pager.count + " 页");
     if (state.pageSizeDraft == null) { els.pageSize.value = String(state.pageSize); }
     els.centerVisibleCount.textContent = String(seriesGroups.length);
     if (els.mobileResultCount) { els.mobileResultCount.textContent = String(seriesGroups.length); }
-    renderCards(seriesGroups);
-    renderSelectedTags();
-    renderTableBody(filtered, displayed, refreshHeader);
-    renderActiveFilters();
   }
 
-  function renderEverything() {
-    if (lockedInCenter("remote_start") && (state.config.conditions || []).some(item => item.id === "remote_start")) {
-      state.featureFilters.remote_start = true;
-    }
-    applySaleScopeButtons();
-    renderMode();
-    renderFilters();
-    renderCenterFilters();
-    renderConditions();
-    renderColumnList();
-    renderDownloads();
-    renderHistory();
-    renderCustomSortPanel();
-    renderResultsOnly(true);
-  }
+  const catalogueApp=CarsCore.catalogueApp({
+    configure(){
+      if (lockedInCenter("remote_start") && (state.config.conditions || []).some(item => item.id === "remote_start")) {
+        state.featureFilters.remote_start=true;
+      }
+    },
+    layout(){applySaleScopeButtons();renderMode();},
+    filters(){renderFilters();renderCenterFilters();renderConditions();renderDownloads();},
+    columnsPanel:renderColumnList,history:renderHistory,sort:renderCustomSortPanel,
+    prepare:syncSeriesViewState,query:()=>({exact:getFilteredRows()}),
+    group:filtered=>sortSeriesGroups(groupRowsBySeries(filtered)),
+    columns:(filtered,keepHeader)=>({columns:visibleResultColumns(filtered),keepHeader}),
+    overview:renderOverview,bothViews:true,tableMode:()=>state.mode==="table",
+    cards(groups){renderCards(groups);renderSelectedTags();},
+    table:(filtered,displayed,keepHeader)=>renderTableBody(filtered,displayed,!keepHeader),
+    finish:renderActiveFilters
+  });
+  function renderResultsOnly(refreshHeader) { catalogueApp.render(!refreshHeader); }
+  function renderEverything() { catalogueApp.redraw(); }
 
   function csvEscape(value) {
     return CarsCore.delimitedCell(value,{protect:false});
@@ -18219,12 +18275,20 @@ const CarsCore = (() => {
 
   function bindEvents() {
 
-    els.centerMode.addEventListener("click", function () { state.mode = "center"; renderEverything(); });
-    els.tableMode.addEventListener("click", function () {
-      // 不清 expandedSeries：车系卡片的展开态属于筛选现场，切到数据表再切回来应当还在
-      // （负责人 10-16："切换到 SKU 页也应保留这些筛选条件，也应保留筛选栏"）
-      state.mode = "table";
-      renderEverything();
+    CarsCore.bindCatalogue(document,{
+      mode(value){state.mode=value;renderEverything();},
+      scope(value){state.saleScope=value;renderEverything();},
+      search(value){state.search=value;state.page=1;renderResultsOnly();},
+      reset:restoreDefaultFilters,save:saveRemoteHistory,refresh:syncFiltersFromDomAndRefresh,
+      clearCommon:clearCommonFilters,resetCommon:restoreCommonDefaults,
+      more(){state.cardLimit+=24;renderResultsOnly();},
+      order(raw){
+        const separator=raw.lastIndexOf(":");
+        state.cardSort=!raw || raw==="default" ? null :
+          {field:raw.slice(0,separator),dir:raw.slice(separator+1)==="desc" ? "desc" : "asc"};
+        renderResultsOnly();
+      },
+      csv:exportCurrentCsv,json:exportCurrentJson
     });
     bindPanelToggle(els.toggleFieldFilterPanel, els.fieldFilterBody);
     bindPanelToggle(els.toggleHistoryPanel, els.historyBody);
@@ -18236,10 +18300,6 @@ const CarsCore = (() => {
         applySidePanelState();
         if (state.mode === "table") { refreshTableLayoutForViewport(); }
       });
-    }
-    if (els.saleScopeOnSale && els.saleScopeAll) {
-      els.saleScopeOnSale.addEventListener("click", function () { state.saleScope = "onSale"; applySaleScopeButtons(); renderEverything(); });
-      els.saleScopeAll.addEventListener("click", function () { state.saleScope = "all"; applySaleScopeButtons(); renderEverything(); });
     }
     if (els.centerBrandFilter && els.centerSeriesFilter) {
       els.centerBrandFilter.addEventListener("change", function (event) { state.brand = event.target.value; state.series = ""; state.page = 1; state.cardLimit = 24; renderEverything(); });
@@ -18328,9 +18388,6 @@ const CarsCore = (() => {
       state.page = 1; state.cardLimit = 24; renderConditions(); renderMobileCategoryBadges(); renderResultsOnly(true);
     }
 
-    if (els.applyFilterRefresh) { els.applyFilterRefresh.addEventListener("click", syncFiltersFromDomAndRefresh); }
-    if (els.clearCoreFilters) { els.clearCoreFilters.addEventListener("click", clearCommonFilters); }
-    if (els.restoreCoreDefaults) { els.restoreCoreDefaults.addEventListener("click", restoreCommonDefaults); }
 
     function handleConditionChange(event) {
       if (event.target && event.target.dataset && event.target.dataset.side) {
@@ -18368,25 +18425,6 @@ const CarsCore = (() => {
       container.addEventListener("input", handleConditionInput);
       container.addEventListener("keydown", handleConditionKeydown);
     });
-    els.loadMoreCards.addEventListener("click", function () { state.cardLimit += 24; renderResultsOnly(); });
-    if (els.cardSortSelect) {
-      els.cardSortSelect.addEventListener("change", function () {
-        var raw = els.cardSortSelect.value;
-        if (!raw || raw === "default") {
-          state.cardSort = null;
-        } else {
-          var separator = raw.lastIndexOf(":");
-          state.cardSort = { field: raw.slice(0, separator), dir: raw.slice(separator + 1) === "desc" ? "desc" : "asc" };
-        }
-        renderResultsOnly();
-      });
-    }
-    CarsCore.bindSearch(els.globalSearch, function (value) {
-      state.search = value;
-      state.page = 1;
-      renderResultsOnly();
-    });
-
     if (els.brandFilter && els.seriesFilter) {
       els.brandFilter.addEventListener("change", function (event) {
         state.brand = event.target.value;
@@ -18626,10 +18664,6 @@ const CarsCore = (() => {
       renderResultsOnly(true);
     });
 
-    els.resetFilters.addEventListener("click", restoreDefaultFilters);
-    if (els.mobileRestoreDefaults) {
-      els.mobileRestoreDefaults.addEventListener("click", restoreDefaultFilters);
-    }
     if (els.mobileViewResults) {
       els.mobileViewResults.addEventListener("click", function () {
         if (els.cardList && typeof els.cardList.scrollIntoView === "function") {
@@ -18641,7 +18675,6 @@ const CarsCore = (() => {
       });
     }
 
-    els.saveHistory.addEventListener("click", saveRemoteHistory);
     els.copySyncId.addEventListener("click", function () {
       navigator.clipboard.writeText(state.syncId).catch(function () {});
       els.historyStatus.textContent = "同步码已复制";
@@ -18681,8 +18714,6 @@ const CarsCore = (() => {
       }
     });
 
-    els.exportCsv.addEventListener("click", exportCurrentCsv);
-    els.exportJson.addEventListener("click", exportCurrentJson);
   }
 
   function removeIncorrectSkuAssociation(row) {
@@ -19005,6 +19036,8 @@ const CarsCore = (() => {
     if (!state.visibleColumns.size) {
       state.visibleColumns = new Set(state.columns.slice(0, Math.min(18, state.columns.length)));
     }
+    const cutoff=currentYearMonthKey();
+    updateEvidence(state.rows.filter(row=>rowIsOnSale(row,cutoff)));
     if (els.saleScopeSection) { els.saleScopeSection.hidden = false; }
     applySaleScopeButtons();
   }

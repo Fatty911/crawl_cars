@@ -456,7 +456,7 @@ function loadAppForTest(Clock = Date) {
   const source = fs.readFileSync(appPath, "utf8").replace(
     /\}\(\)\);\s*$/,
     `window.CARS_TEST_HOOKS = {
-      pairedCatalogue, renderEquipmentText, renderFactCell, gridBounds, gridText, skuProviderConflict: skuProviderConflict,
+      marketEvidence, pairedCatalogue, renderEquipmentText, renderFactCell, gridBounds, gridText, skuProviderConflict: skuProviderConflict,
       skuDetails, disputeBlock, capabilityFacts: row=>row[AUDIT].capabilities, marketKey: MARKET, restoreRangeCycles,
       modelPanel, profileMatches: (row,key)=>row[AUDIT].profileMatches?.get(key),
       atomicSources: typeof atomicSources === "function" ? atomicSources : undefined,
@@ -11725,4 +11725,23 @@ test("panelBooks trusts dynamically discovered official BMW/FAW-VW/Haval routes 
   const m5 = h.state.rows.find(r => r["车系"] === "宝马M5");
   assert.equal(h.capabilityVerdict(m3, "remote_start").status, "多源一致");
   assert.equal(h.capabilityVerdict(m5, "remote_start").status, "单源提供");
+});
+
+test("shared evidence uses projected numeric readings without modifying filters or losing local keys", () => {
+  const {hooks} = loadAppForTest();
+  hooks.state.config = {conditions: [], defaultVisibleColumns: ["长(mm)"]};
+  hooks.initializeRows([{...row("汽车之家",2026,"样本"),"长(mm)":"4650","车门数(个)":"5","风阻系数(Cd)":"未知"}]);
+  const rows = hooks.state.rows;
+  const before = JSON.stringify(rows);
+  const report = hooks.marketEvidence.snapshot(rows);
+  assert.equal(report.market,"CN");
+  assert.equal(report.fields.phone_key,"蓝牙/数字钥匙");
+  assert.equal(report.variants.length,1);
+  const cells = report.variants[0].cells;
+  assert.equal(Object.keys(cells).length,15);
+  assert.deepEqual(Array.from(cells.length_mm.values),[4650]);
+  assert.equal(cells.doors.observed,true);
+  assert.equal(cells.drag_cd.observed,false);
+  assert.equal(hooks.marketEvidence.coverage(rows).find(x=>x.field==="length_mm").observed,1);
+  assert.equal(JSON.stringify(rows),before);
 });

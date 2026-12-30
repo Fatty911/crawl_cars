@@ -16,22 +16,7 @@
           <div class="data-meta" id="dataMeta">正在加载最新数据...</div>
         </div>
         <div class="toolbar" aria-label="页面工具栏">
-          <div class="segmented" role="tablist" aria-label="模式切换">
-            <button class="segment active" id="centerMode" type="button">筛选中心</button>
-            <button class="segment" id="tableMode" type="button">数据表/高级模式</button>
-          </div>
-          <label class="search-control">
-            <span>搜索</span>
-            <input id="globalSearch" type="search" placeholder="车型名称、功能与配置项...">
-          </label>
-          <button class="icon-button" id="resetFilters" type="button" title="恢复默认筛选" aria-label="恢复默认筛选">
-            <span aria-hidden="true">↺</span>
-          </button>
-          <button class="text-button side-panel-toggle" id="toggleSidePanel" type="button"
-                  aria-expanded="true" aria-controls="sidePanel">收起右侧工具栏 »</button>
-          <button class="text-button" id="saveHistory" type="button">保存筛选</button>
-          <button class="text-button" id="exportCsv" type="button">导出当前CSV</button>
-          <button class="text-button" id="exportJson" type="button">导出当前JSON</button>
+          <template id="catalogueTools"></template>
         </div>
       </header>
 
@@ -65,6 +50,7 @@
 
         <small class="scope-note" id="catalogueScope">按北京时间滚动保留近36个月上市的车型。纯电车型最高有效续航须超过300 km，续航未知不据此剔除。筛选中心排除燃油手动挡车型，仅保留有远程启动支持记录的车型（含选装）。</small>
         <div id="factStats" title="按车款属性统计；来源链接数量不代表每项一致。展开车型查看依据。"></div>
+        <details id="catalogueEvidence" hidden></details>
         <section class="center-region" id="filterCenter" aria-label="车型筛选中心">
           <div class="center-filters">
             <section id="coreConditionSection">
@@ -115,7 +101,7 @@
               <span><strong id="centerVisibleCount">0</strong> 个车系</span>
             </div>
           </div>
-          <div class="card-toolbar" id="cardToolbar">
+          <div class="card-toolbar" id="cardToolbar" role="group" aria-label="匹配车系排序">
             <label for="cardSortSelect">卡片排序</label>
             <select id="cardSortSelect" aria-label="卡片排序">
               <option value="default">跟随结果排序</option>
@@ -128,8 +114,7 @@
               <option value="车系:asc">车系名 A-Z</option>
             </select>
           </div>
-          <div class="card-list" id="cardList" tabindex="-1" aria-label="匹配车系结果"></div>
-          <div class="center-actions" id="centerActions"><button class="text-button" id="loadMoreCards" type="button">加载更多</button></div>
+          <template id="catalogueCards"></template>
         </section>
 
         <section class="table-region" id="tableRegion" aria-label="车型配置数据表">
@@ -150,27 +135,7 @@
             <span id="tableRenderStatus" role="status" aria-live="polite"></span>
           </div>
 
-          <div class="custom-sort-panel" id="customSortPanel">
-            <h2>自定义排序</h2>
-            <p>添加多个排序级别，可为每级填写按逗号或换行分隔的关键字顺序。</p>
-            <div id="customSortLevels"></div>
-            <div class="custom-sort-actions">
-              <button class="text-button" id="addSortLevel" type="button">增加排序级别</button>
-              <button class="text-button" id="clearSortLevels" type="button">清空排序</button>
-            </div>
-          </div>
-
-          <div class="table-wrap" id="tableWrap">
-            <table id="carTable">
-              <thead id="tableHead"></thead>
-              <tbody id="tableBody"></tbody>
-            </table>
-            <div class="empty-state" id="emptyState" hidden>
-              <h2>没有匹配的数据</h2>
-              <p>恢复默认筛选或等待合并工作流生成最新数据。</p>
-            </div>
-          </div>
-
+          <template id="catalogueTable"></template>
           <footer class="pager" id="tablePager" aria-label="数据表分页" hidden>
             <button id="prevPage" type="button">上一页</button>
             <span id="pageInfo">第 1 / 1 页</span>
@@ -274,6 +239,6 @@
       </main>
     </div>
     <script src="config.js"></script>
-    <script src="app.js"></script>
+    <script src="app.js?v=121"></script>
   </body>
 </html>
