@@ -1,8 +1,8 @@
 {
-  "version": "1.19.0",
+  "version": "1.20.0",
   "sha256": {
     "cars_data_core.py": "608bace81dee2625c45b0055f0ca70661c111eaecdd8035d1f2b821cd2afa322",
-    "catalogue.js": "61a9975a5ee7c7fd7b0fe4ca2b962972db240301a6fa00e5a3e1e777aa61d2aa",
-    "catalogue.css": "e500c1c13ecf0311a4e746a707efe1163508054dcbfff437c438109791baf84b"
+    "catalogue.js": "2c6ff4f4f98bf14a51c2a436417f0805ccb7fbc9e0475fc9eb7a10c5441d3bcd",
+    "catalogue.css": "9dfdc04080cd5faee2dc9b45acc2028d06a702061190a70a103d514bfb524ff5"
   }
 }
