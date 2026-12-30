@@ -5544,16 +5544,34 @@ const CarsCore = (() => {
       fuel+"+48V轻混系统" : fuel;
   }
 
+  // Profiles are checked before the display layer reconciles energy labels.
+  // Match the two 48V spellings only when each side independently names
+  // the same base fuel. Keep the raw row and any unresolved split intact.
+  function profileFuelReading(row, info) {
+    var raw=row["能源类型"];
+    if (typeof raw!=="string" || !raw.includes("|") || !/48\s*v/i.test(raw)) return raw;
+    var fuel=cleanText(profileEnergy(info));
+    if (!/^(?:汽油|柴油)\+48v轻混(?:系统)?$/.test(fuel)) return raw;
+    var names=new Map();
+    for (var part of splitDisplaySegments(raw)) {
+      var label=stripSourceSegmentPrefix(part);
+      names.set(cleanText(label),label);
+    }
+    var explicit=qualifiedReport("能源类型",names,row);
+    return explicit && cleanText(explicit).slice(0,2)===fuel.slice(0,2) ? explicit : raw;
+  }
+
   function contraryProfile(row,info) {
     if (!info) return false;
     for (var [key,classify] of [["能源类型",energyClassOf],["驱动方式",driveClassOf]]) {
       if (!info[key] || unreported(row[key])) continue;
       var target=key==="能源类型" ? profileEnergy(info) : info[key];
-      var expected=classify(target), present=classify(row[key]);
+      var reading=key==="能源类型" ? profileFuelReading(row,info) : row[key];
+      var expected=classify(target), present=classify(reading);
       if (key==="能源类型" && /48V/i.test(target) &&
-          (!/48V/i.test(row[key]) || (/柴油/.test(row[key]) && target.startsWith("汽油")) ||
-           (/汽油/.test(row[key]) && target.startsWith("柴油")))) return true;
-      if (/[|/]/.test(row[key]) || (expected && present && expected!==present)) return true;
+          (!/48V/i.test(reading) || (/柴油/.test(reading) && target.startsWith("汽油")) ||
+           (/汽油/.test(reading) && target.startsWith("柴油")))) return true;
+      if (/[|/]/.test(reading) || (expected && present && expected!==present)) return true;
     }
     if (info["座位数(个)"] && !unreported(row["座位数(个)"]) &&
         Number(info["座位数(个)"])!==Number(row["座位数(个)"])) return true;
@@ -5576,8 +5594,12 @@ const CarsCore = (() => {
       if (!expected && field==="轴距(mm)") continue;
       if (!(Number(expected)>0) || Number(row[field])!==Number(expected)) return false;
     }
-    var energy=energyClassOf(row["能源类型"]), drive=driveClassOf(row["驱动方式"]);
-    var profFuel=profileEnergy(info), rowFuel=String(row["能源类型"]||"");
+    // Resolve a compound label in the canonical pass, after exact owners.
+    var rowFuel=profileFuelReading(row,info);
+    if (!allowCanonical && rowFuel!==row["能源类型"]) return false;
+    rowFuel=String(rowFuel||"");
+    var energy=energyClassOf(rowFuel), drive=driveClassOf(row["驱动方式"]);
+    var profFuel=profileEnergy(info);
     if (!energy || energy!==energyClassOf(profFuel) || !drive || drive!==driveClassOf(info["驱动方式"]) ||
         /[|/]/.test(rowFuel+row["驱动方式"]) ||
         (/柴油/.test(rowFuel) && /汽油/.test(profFuel)) || (/汽油/.test(rowFuel) && /柴油/.test(profFuel))) return false;
@@ -5746,7 +5768,10 @@ const CarsCore = (() => {
       }
       for (var [row,refs] of hits) for (var ref of refs) {
         var month=ref.profile?.["上市时间"];
-        if (contraryProfile(row,ref.profile) ||
+        // The ordinary exact-title path checks fewer dimensions. A combined
+        // 48V label must bind to this specific full profile before use.
+        var resolvedFuel=ref.profile && profileFuelReading(row,ref.profile)!==row["能源类型"];
+        if ((resolvedFuel && precise.get(row)!==ref) || contraryProfile(row,ref.profile) ||
             (month && /^\d{4}-\d{2}$/.test(row["上市时间"]) && month!==row["上市时间"])) {
           // The same edition can also enter through archived measurements.
           // A contradiction belongs to the row and this PCauto ID only.

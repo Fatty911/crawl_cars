@@ -3798,6 +3798,52 @@ test("bound independent PCauto editions may reconcile grade aliases but not revi
   assert.ok(!check([a,b,{...a,车款ID_汽车之家:"402"}])?.sources.has("汽车之家"));
 });
 
+test("48V model profile matching reconciles only the independently confirmed fuel spelling",()=>{
+  const {hooks:h}=catalogueApp();
+  const dimensions={"长(mm)":"4780","宽(mm)":"1870","高(mm)":"1610","轴距(mm)":"2880"};
+  const spec={上市时间:"2026-04",驱动方式:"后置后驱","整备质量(kg)":"1820","座位数(个)":"5"};
+  const car={...row("仅汽车之家",2026,"2026款 豪华型"),...dimensions,...spec,车款ID_汽车之家:"7001"};
+  const ref={id:"5002",seriesId:"806",series:"测试车系",name:"豪华型",year:"2026",day:"2026-10-20",
+    sha256:"d".repeat(64),price:"20",features:{远程启动:"○"},values:{},dimensions,
+    profile:{...spec,能源类型:"汽油",发动机特有技术:"48V+启发电机"}};
+  function read(fuel,patch={},profile={}){
+    h.state.conditionProfiles={version:1,records:[{...ref,profile:{...ref.profile,...profile}}]};
+    h.initializeRows([{...car,能源类型:fuel,...patch}]);
+    return h.capabilityVerdict(h.state.rows[0],"remote_start").status;
+  }
+  const dual="48V轻混系统|汽油+48V轻混系统";
+  for(const val of [dual,"懂车帝:48V轻混系统|汽车之家:汽油+48V轻混系统","汽油+48V轻混系统|48V轻混"]) {
+    assert.equal(read(val),"多源一致",val);
+  }
+  for(const val of ["汽油|汽油+48V轻混系统","轻混|汽油+48V轻混系统","48V轻混系统|柴油+48V轻混系统",dual+"|柴油+48V轻混系统",
+    dual+"|纯电动",dual+"|增程式"]) assert.equal(read(val),"单源提供",val);
+  const diesel={能源类型:"柴油"};
+  assert.equal(read("柴油+48V轻混系统|48V轻混",{},diesel),"多源一致");
+  assert.equal(read("柴油+48V轻混系统|48V轻混",{燃油标号:"95号汽油"},diesel),"单源提供");
+  assert.equal(read(dual,{上市时间:"2026-05"}),"单源提供");
+  assert.equal(read(dual,{"整备质量(kg)":"1830"}),"单源提供");
+  assert.equal(read(dual,{驱动方式:"前置前驱"}),"单源提供");
+  assert.equal(read(dual,{车型名称:"2026款 运动型"}),"单源提供");
+  assert.equal(read(dual+"|来源待核"),"单源提供");
+  assert.equal(read(dual,{},{能源类型:"油电混合动力"}),"单源提供");
+  assert.equal(read(dual,{燃料形式:"柴油"}),"单源提供");
+  assert.equal(read(dual,{},{发动机特有技术:""}),"单源提供");
+  assert.equal(read(dual,{},{能源类型:"柴油"}),"单源提供");
+  const original=Object.freeze({...car,能源类型:"48V轻混系统"});
+  const compound=Object.freeze({...car,车款ID_汽车之家:"7002",能源类型:dual});
+  for (const input of [[original,compound],[compound,original]]) {
+    h.state.conditionProfiles={version:1,records:[ref]};
+    h.initializeRows(input);
+    const checks=new Map(h.state.rows.map(r=>[r.车款ID_汽车之家,h.capabilityVerdict(r,"remote_start")]));
+    assert.equal(checks.size,2);
+    assert.equal(checks.get("7001").status,"多源一致");
+    assert.equal(checks.get("7002").status,"单源提供");
+  }
+  h.state.conditionProfiles={version:1,records:[ref,{...ref,id:"5003"}]};
+  h.initializeRows([compound]);
+  assert.equal(h.capabilityVerdict(h.state.rows[0],"remote_start").status,"单源提供");
+});
+
 test("dated profiles use the correct grade, channel and edition without folding source IDs",()=>{
   const {hooks:h}=catalogueApp();
   const body={"长(mm)":"4600","宽(mm)":"1800","高(mm)":"1520","轴距(mm)":"2660"};
