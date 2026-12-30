@@ -348,7 +348,7 @@ def check_ai_monitor(path: Path, errors: list[str]) -> None:
     text = resolve_workflow_file(path).read_text(encoding="utf-8")
     workflow_run = data.get(True, {}).get("workflow_run", {})
     workflows = set(workflow_run.get("workflows", []))
-    expected = {"重合并并发布（不爬取）", "Deploy verified CNB Pages", "Deploy verified Codeberg Pages",
+    expected = {"重合并并发布（不爬取）", "Deploy verified CNB Pages",
                 "部署前端展示", "Pages 跨平台巡检与自动对齐", "Markdown privacy (candidate)",
                 "Runtime proxy cache guard", "AWS 原始批次自动补处理", "CI"}
 

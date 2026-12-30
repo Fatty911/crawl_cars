@@ -17,15 +17,15 @@ MONITOR = ROOT / ".github/workflows/AI_Auto_Fix_Monitor.yml"
 # 刷新：gh api 'repos/Fatty911/crawl_cars/actions/workflows?per_page=50'。
 # 更新 read_at 和完整状态表，保留停用项来验证双向覆盖。
 PLATFORM_READING = {
-    "read_at": "2026-12-27T03:17:21+00:00",
-    "source": "gh workflow list -R Fatty911/crawl_cars --all --json name,state",
+    "read_at": "2026-12-30T04:11:17+00:00",
+    "source": "gh api repos/Fatty911/crawl_cars/actions/workflows?per_page=50",
     "total_count": 17,
     "states": {
         "AI Auto Fix Monitor": "active",
         "CI": "active",
         "部署前端展示": "active",
         "Deploy verified CNB Pages": "active",
-        "Deploy verified Codeberg Pages": "active",
+        "Deploy verified Codeberg Pages": "disabled_manually",
         "Pages 跨平台巡检与自动对齐": "active",
         "重合并并发布（不爬取）": "active",
         "Markdown privacy (candidate)": "active",
