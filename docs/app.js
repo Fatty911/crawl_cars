@@ -5745,6 +5745,25 @@ const CarsCore = (() => {
     return matches;
   }
 
+  // Legacy Autohome batches captured selected equipment groups, not a
+  // replacement filter sheet. A later group supersedes its aliases together.
+  // Keep untouched observations in their original dated record.
+  function earlierFilterFields(values, partial) {
+    const observed=new Set(Object.keys(partial).map(strictEquipmentKey));
+    const replaced=new Set(observed);
+    const extra={
+      auto_headlight:["大灯功能"],bluetooth_key:["钥匙类型"],mirror_memory:["外后视镜功能"],
+      seat_memory:["座椅记忆功能","电动座椅记忆","电动座椅记忆功能","座椅功能","前排座椅功能",
+        "第二排座椅功能","主驾驶座椅功能","副驾驶座椅功能"]
+    };
+    for (const rule of state.config.conditions || []) {
+      if (!Object.hasOwn(FILTER_FEATURES,rule.id)) continue;
+      const group=[...(rule.fields||[]),...(rule.genericFields||[]),...(extra[rule.id]||[])].map(strictEquipmentKey);
+      if (group.some(field=>observed.has(field))) for (const field of group) replaced.add(field);
+    }
+    return Object.fromEntries(Object.entries(values).filter(([field])=>!replaced.has(strictEquipmentKey(field))));
+  }
+
   // Match complete editions before consuming an individual feature. The
   // extra source never changes the SKU, its price, or its primary links.
   function conditionProofs(rows,feed,excluded=new Map()) {
@@ -5896,6 +5915,11 @@ const CarsCore = (() => {
           names.has(metricEdition(series,year,sample[1],sample[2])) && sample[3] && typeof sample[3]==="object";
         if (live && (!exact || day>=ref.day)) keep(row,{...link,day,values:sample[3]});
         if (exact && (!live || day<ref.day || day===ref.day && !batch)) keep(row,{...ref,url:link.url});
+        else if (exact && live && day>ref.day && batch===undefined && link.source==="汽车之家" &&
+            identity[1]===ref.seriesId && aligned(row,ref.values,3) && !contraryProfile(row,ref.values) &&
+            metricEdition(series,year,sample[1],sample[2])===metricEdition(series,year,ref.name,ref.price)) {
+          keep(row,{...ref,url:link.url,values:earlierFilterFields(ref.values,sample[3])});
+        }
       }
       for (var it of inputs) {
         var edition=metricEdition(series,year,it["车型名称"],price);

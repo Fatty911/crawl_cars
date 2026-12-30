@@ -4099,6 +4099,47 @@ test("native feature snapshots preserve source membership across a labelled grou
   }
 });
 
+test("a later partial native group supersedes only its own capability on the same verified edition",()=>{
+  const {hooks:h}=catalogueApp();
+  const shape={"长(mm)":"4600","宽(mm)":"1850","高(mm)":"1660"};
+  const car={...rowWithoutStartup("汽车之家+懂车帝",2026,"2026款 舒适版"),...shape,
+    车款ID_汽车之家:"410",车款ID_懂车帝:"520",自动大灯:"懂车帝:●",远程启动:"懂车帝:●"};
+  const key="汽车之家|410|测试品牌|测试车系|2026",tag="aws-raw-20261102T090000Z";
+  const record={source:"汽车之家",id:"410",seriesId:"71",name:"舒适版",year:"2026",price:"20",
+    series:"测试车系",sha256:"2".repeat(64),values:{...shape,自动大灯:"○",远程启动:"●",
+      手机App远程控制:"●车辆启动",感应雨刷方式:"●雨量感应式",胎压监测系统:"●胎压显示"}};
+  const identity=[tag,"71","2026款 舒适版","20万","1".repeat(64)];
+  function run(market,ref=record,patch={}) {
+    h.state.conditionFeed={version:1,observedOn:"2026-11-01",records:[ref]};
+    h.state.marketFeed={[key]:market};
+    h.initializeRows([{...car,...patch}]);
+    return id=>h.capabilityVerdict(h.state.rows[0],id);
+  }
+  const partial={trimIdentity:identity,远程启动:["2026-11-02",tag,"不支持"]};
+  const view=run(partial);
+  const lights=view("auto_headlight");
+  assert.equal(lights.status,"多源一致");
+  const original=lights.facts.find(f=>f.source==="汽车之家");
+  assert.equal(original.proof.day,"2026-11-01");
+  assert.equal(original.text,"○");
+  assert.equal(original.proof.id,"410");
+  assert.equal(view("remote_start").status,"冲突");
+  const starts=view("remote_start").facts.filter(f=>f.source==="汽车之家");
+  assert.equal(starts.length,1);
+  assert.equal(starts[0].proof.day,"2026-11-02");
+  assert.equal(view("rain_sensor_wiper").sources.size,1);
+  assert.equal(view("tire_pressure_display").sources.size,1);
+  const updated=run({...partial,equipment:{大灯功能:[tag,["高度调节"],[]]}});
+  assert.equal(updated("auto_headlight").status,"单源提供");
+  const full=run({...partial,filterReadings:[tag,"2026款 舒适版","20",{远程启动:"○"}]});
+  assert.equal(full("auto_headlight").status,"单源提供");
+  assert.equal(full("remote_start").status,"多源一致");
+  assert.equal(run(partial,{...record,seriesId:"72"})("auto_headlight").status,"单源提供");
+  for (const change of [{"宽(mm)":""},{"高(mm)":"1661"},{官方指导价:"21万"}]) {
+    assert.equal(run(partial,record,change)("auto_headlight").status,"单源提供");
+  }
+});
+
 test("independent core evidence survives named list members without inferring unrelated features",()=>{
   const {hooks:h}=catalogueApp();
   const car=(source,fields)=>({...rowWithoutStartup(source,2026,"同款"),能源类型:"纯电动",...fields});
