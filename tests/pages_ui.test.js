@@ -7098,6 +7098,7 @@ test("single platform turning radii require independent trim evidence and preser
     const links=()=>{
       const detail=h.skuDetails(r,r.车型名称);
       detail.open=true;detail.dispatch("toggle");
+      assert.ok(descendants(detail).some(x=>x.tagName==="B" && x.textContent===k+" · 多源一致"));
       return descendants(detail).filter(x=>x.tagName==="A" && x.href===note.official.url);
     };
     assert.equal(links().length,1);
@@ -7115,6 +7116,9 @@ test("single platform turning radii require independent trim evidence and preser
   }
   const changed=check([{...car,[k]:"5.8"}],[doc]);
   assert.equal(changed.note.status,"冲突");
+  const mismatch=h.skuDetails(changed.r,changed.r.车型名称);
+  mismatch.open=true;mismatch.dispatch("toggle");
+  assert.ok(descendants(mismatch).some(x=>x.tagName==="B" && x.textContent===k+" · ⚠ 冲突"));
   assert.equal(Number(changed.r[k]),5.8);
   assert.equal(changed.note.official.value,"5.70");
   const multi=check([car,{...car,数据来源:"仅懂车帝"}],[doc]);
@@ -9741,6 +9745,10 @@ test("laser edition labels keep powertrain and chip variants distinct", () => {
     const td=new FakeElement("td");
     h.renderFactCell(td,"5.8",note,actual,radius,70);
     assert.equal(td.dataset.fieldSource,reading==="易车:5.8m" ? "多源一致" : "车企核实");
+    const details=h.skuDetails(actual,actual.车型名称);
+    details.open=true;details.dispatch("toggle");
+    assert.equal(descendants(details).some(x=>x.tagName==="B" && x.textContent===radius+" · 多源一致"),
+      reading==="易车:5.8m");
   }
   for (const name of ["680Ultra激光版","680Ultra+版"]) {
     h.initializeRows([{...car,车型名称:name,[field]:"汽车之家:高通骁龙8295P|易车:高通骁龙8295*2"}]);

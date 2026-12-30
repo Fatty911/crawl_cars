@@ -15626,6 +15626,7 @@ const CarsCore = (() => {
       block.className = "fact-evidence";
       var label = document.createElement("b");
       var status=verified && note.status==="原始记录" ? measurementSource(note) : note.status;
+      if (officialAgreementSources(column,note).length) status="多源一致";
       label.textContent = column + " · " + (flagged(note) ? "⚠ " : "") + status;
       block.appendChild(label);
       if (!adopted && flagged(note) && note.facts.length) {
@@ -15749,6 +15750,17 @@ const CarsCore = (() => {
     td.appendChild(list);
   }
 
+  // Both the table and the expanded evidence use this exact set of
+  // corroborating providers. A manufacturer document alone supplies one vote.
+  function officialAgreementSources(column,note) {
+    if (!note?.official?.trimVerified || flagged(note) ||
+        (note.status!=="车企核实" && !["official","official-backfill"].includes(note.resolution?.kind))) return [];
+    var numeric=METRIC_FIELDS.has(column) && measurementPatterns.has(column);
+    return Array.from(new Set((note.facts || []).filter(f=>METRIC_PROVIDERS.includes(f.source) &&
+      (numeric ? measurementValue(column,f.text)===Number(note.official.value) : note.panelStatus==="一致"))
+      .map(f=>f.source)));
+  }
+
   function measurementSource(note) {
     var names=new Set(note.facts.map(f=>f.source).filter(s=>METRIC_PROVIDERS.includes(s)));
     if (!names.size) { return "待补证"; }
@@ -15796,14 +15808,9 @@ const CarsCore = (() => {
     if (flagged(note)) { status=note.status; }
     else if (note?.status==="车企核实" || (note?.official?.trimVerified &&
         ["official","official-backfill"].includes(note.resolution?.kind))) {
-      var corroborated=note.official?.trimVerified && note.facts.some(f=>METRIC_PROVIDERS.includes(f.source) &&
-        (note.panelStatus==="一致" || (measure && measurementPatterns.has(column) &&
-          measurementValue(column,f.text)===Number(note.official.value))));
-      status=corroborated ? "多源一致" : "车企核实";
-      if (corroborated) {
-        names=Array.from(new Set(note.facts.filter(f=>METRIC_PROVIDERS.includes(f.source) &&
-          (note.panelStatus==="一致" || measurementValue(column,f.text)===Number(note.official.value))).map(f=>f.source))).concat("车企");
-      } else { names=[]; }
+      var corroborated=officialAgreementSources(column,note);
+      status=corroborated.length ? "多源一致" : "车企核实";
+      names=corroborated.length ? corroborated.concat("车企") : [];
     }
     else if (note?.resolution) { return; }
     else if (measure && note?.facts?.length) { status=measurementSource(note); }
