@@ -5737,9 +5737,10 @@ const CarsCore = (() => {
       }
       return count>=minimum;
     }
+    var precise=new Map();
     if (pc.size) {
       var hits=metricOwners(rows,{schema:1,records:Array.from(pc.values())});
-      var precise=datedProfileOwners(rows,pc.values());
+      precise=datedProfileOwners(rows,pc.values());
       for (var [row,ref] of precise) {
         if (!hits.has(row)) hits.set(row,[ref]);
       }
@@ -5826,6 +5827,80 @@ const CarsCore = (() => {
       var url=skuSourceLinks({"品牌":target["品牌"],"车系":target["车系"],"数据来源":ref.source,
         ["车款ID_"+ref.source]:ref.id}).find(l=>l.source===ref.source && l.id===ref.id)?.url;
       if (url) keep(target,{...ref,url});
+    }
+    // Disjoint Chinese listings remain separate SKUs. Use the original
+    // supplier's dated filter evidence only after checking the full edition.
+    var physical=["长(mm)","宽(mm)","高(mm)","轴距(mm)","整备质量(kg)","座位数(个)"];
+    function grade(row) {
+      var key=metricEdition(row["车系"],modelYear(row),row["车型名称"],row["官方指导价"]);
+      if (!key) return "";
+      var text=JSON.parse(key)[2];
+      if (energyClassOf(row["能源类型"])==="bev") text=text.replace(/^纯电版?(?=\d)/,"");
+      if (energyClassOf(row["能源类型"])==="erev") text=text.replace(/^增程版?(?=\d)/,"");
+      return text.length>2 ? text.replace(/版$/,"") : text;
+    }
+    var candidates=rows.filter(row=>row[SKU_SOURCE_LINKS]?.length && row["品牌"] &&
+      /^\d{4}-(?:0[1-9]|1[0-2])$/.test(row["上市时间"]) &&
+      energyClassOf(row["能源类型"]) && driveClassOf(row["驱动方式"]) &&
+      !/[|/]/.test(row["能源类型"]+row["驱动方式"]) && skuPriceSet(row).length===1 &&
+      physical.every(field=>Number(row[field])>0) && grade(row));
+    var cohorts=CarsCore.groupRows(candidates,row=>({key:JSON.stringify([
+      row["品牌"],cleanText(row["车系"]),modelYear(row),priceSegment(row["官方指导价"]),
+      row["上市时间"],cleanText(row["能源类型"]),cleanText(row["驱动方式"]),
+      ...physical.map(field=>Number(row[field]))
+    ])}));
+    for (var {rows:peers} of cohorts) {
+      if (peers.length<2 || peers.length>3) continue;
+      var links=peers.flatMap(row=>row[SKU_SOURCE_LINKS]);
+      if (new Set(links.map(l=>l.source)).size!==links.length ||
+          !peers.every(row=>row[SKU_SOURCE_LINKS].every(l=>owners.get(l.source+"|"+l.id)===row))) continue;
+      // Distinct grade names require the same independently matched PCauto
+      // column. Neither a common price nor a transitive match can anchor it.
+      var ids=new Set(peers.flatMap(row=>(matched.get(row)||[]).filter(r=>r.source==="太平洋汽车").map(r=>r.id)));
+      var sameProfile=ids.size===1 && peers.every(row=>ids.has(precise.get(row)?.id));
+      if (ids.size>1 || (!sameProfile && new Set(peers.map(grade)).size!==1) ||
+          !peers.every(row=>peers.every(other=>row===other || skuCompatible(row,other)))) continue;
+      // Both aliases describe the same component. A common value in two
+      // different option sets is insufficient to verify the edition.
+      var hardware=[["电动机总功率(kW)"],["电池容量(kWh)","电池能量(kWh)"],
+        ["激光雷达数量","激光雷达数量(个)"],["驱动电机数"],["发动机最大功率(kW)"]];
+      if (hardware.some(fields=>{
+        var readings=new Set();
+        for (var row of peers) for (var field of fields) {
+          for (var part of splitDisplaySegments(row[field])) {
+            var text=stripSourceSegmentPrefix(part);
+            if (unreported(text)) continue;
+            if (/[/／、·;；]/.test(text)) return true;
+            readings.add(cleanText(text));
+          }
+        }
+        return readings.size>1;
+      })) continue;
+      // Compare the complete cycle-to-distance mapping, including any
+      // unlabeled reading. Never align CLTC and WLTC by sorting numbers.
+      var ranges=new Set();
+      if (peers.some(row=>{
+        if (unreported(row[ELECTRIC_RANGE_STANDARD])) return false;
+        var values=parseMeasurementValues(row[ELECTRIC_RANGE_STANDARD],true);
+        if (!values?.length) return true;
+        var readings=new Map();
+        for (var {standard,number} of values) {
+          if (readings.has(standard) && readings.get(standard)!==number) return true;
+          readings.set(standard,number);
+        }
+        ranges.add(JSON.stringify([...readings].sort()));
+        return ranges.size>1;
+      })) continue;
+      // Snapshot the native claims before adding anything. Keep every
+      // reading from a provider together, including negatives and options.
+      var nativeFacts=peers.flatMap(row=>(matched.get(row)||[]).filter(ref=>
+        ref.source!=="太平洋汽车" && ref.url && owners.get(ref.source+"|"+ref.id)===row));
+      for (var target of peers) {
+        var present=new Set((matched.get(target)||[]).map(r=>r.source));
+        for (var ref of nativeFacts) {
+          if (!present.has(ref.source)) keep(target,ref);
+        }
+      }
     }
     return matched;
   }

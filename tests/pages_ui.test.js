@@ -3711,6 +3711,93 @@ test("a stale sibling annotation is repaired only with three exact and independe
   assert.equal(h.state.rows.length,3);
 });
 
+test("dated native filter readings corroborate separate listings without merging their source IDs",()=>{
+  const {hooks:h}=catalogueApp();
+  const dim={"长(mm)":"4610","宽(mm)":"1810","高(mm)":"1560","轴距(mm)":"2720"};
+  const spec={上市时间:"2026-03",能源类型:"纯电动",驱动方式:"后置后驱","整备质量(kg)":"1750","座位数(个)":"5"};
+  const donor={...rowWithoutStartup("仅汽车之家",2026,"测试车系 2026款 560 Pro"),...dim,...spec,车款ID_汽车之家:"12321"};
+  const peer={...row("仅懂车帝",2026,"2026款 560Pro"),...dim,...spec,车款ID_懂车帝:"32123",自动大灯:"●"};
+  const record={source:"汽车之家",id:"12321",seriesId:"202",series:"测试车系",year:"2026",price:"20",name:"560 Pro",
+    sha256:"a".repeat(64),values:{...dim,手机App远程控制:"○车辆启动|●空调控制",自动大灯:"●"}};
+  function run(cars,refs=[record]){
+    h.state.conditionFeed={version:1,observedOn:"2026-10-04",records:refs};
+    h.initializeRows(cars);
+    const hit=h.state.rows.find(r=>r.车款ID_懂车帝==="32123");
+    assert.ok(hit);
+    return id=>h.capabilityVerdict(hit,id);
+  }
+  for (const order of [[donor,peer],[peer,donor]]) {
+    const verdict=run(order);
+    assert.equal(h.state.rows.length,2);
+    assert.equal(verdict("auto_headlight").status,"多源一致");
+    const check=verdict("remote_start");
+    assert.equal(check.status,"多源一致");
+    assert.equal(check.sources.size,2);
+    const fact=check.facts.find(f=>f.source==="汽车之家");
+    assert.equal(fact.text,"○车辆启动|●空调控制");
+    assert.equal(fact.proof.day,"2026-10-04");
+    assert.equal(fact.proof.id,"12321");
+    assert.match(fact.proof.url,/\/12321\.html$/);
+    assert.ok(!h.state.rows.find(r=>r.车款ID_懂车帝==="32123").车款ID_汽车之家);
+  }
+  const absent=[{...record,values:{...dim,远程启动:"不支持"}}];
+  assert.equal(run([peer,donor],absent)("remote_start").status,"冲突");
+  const no=items=>assert.equal(run(items)("remote_start").status,"单源提供");
+  for(const patch of [ {"车型名称":"改款 560 Pro"},{上市时间:"2026-04"},{"轴距(mm)":""},{"座位数(个)":"7"},
+    {官方指导价:"20.5万"},{"整备质量(kg)":"1751"},{品牌:"不同品牌"},{能源类型:"增程式"},{驱动方式:"前置前驱"} ]) {
+    no([{...donor,...patch},peer]);
+  }
+  no([peer,donor,{...donor,车款ID_汽车之家:"12322"}]);
+  no([{...donor,"纯电续航(km)":"CLTC:560 · WLTC:421"},{...peer,"纯电续航(km)":"CLTC:560 · WLTC:430"}]);
+  no([{...donor,"纯电续航(km)":"CLTC:560 · WLTC:421"},{...peer,"纯电续航(km)":"CLTC:421 · WLTC:560"}]);
+  no([{...donor,"纯电续航(km)":"CLTC:560"},{...peer,"纯电续航(km)":"WLTC:560"}]);
+  no([{...donor,"纯电续航(km)":"CLTC:560|650"},{...peer,"纯电续航(km)":"CLTC:650|560"}]);
+  const reversed=run([{...donor,"纯电续航(km)":"CLTC:560 · WLTC:421"},{...peer,"纯电续航(km)":"WLTC:421 · CLTC:560"}]);
+  assert.equal(reversed("remote_start").status,"多源一致");
+  for (const column of ["电池容量(kWh)","电池能量(kWh)"]) {
+    no([{...donor,[column]:"75"},{...peer,[column]:"75|85"}]);
+    no([{...donor,[column]:"65|75"},{...peer,[column]:"75|85"}]);
+  }
+  no([{...donor,"电池能量(kWh)":"75"},{...peer,"电池容量(kWh)":"75|85"}]);
+  no([{...donor,"电池能量(kWh)":"75","电池容量(kWh)":"85"},{...peer,"电池容量(kWh)":"75"}]);
+  no([{...donor,"激光雷达数量":"1|3"},{...peer,"激光雷达数量(个)":"1"}]);
+  no([{...donor,"电动机总功率(kW)":"180"},{...peer,"电动机总功率(kW)":"200"}]);
+  no([{...donor,"激光雷达数量(个)":"1"},{...peer,"激光雷达数量(个)":"3"}]);
+  no([{...donor,"电池能量(kWh)":"65"},{...peer,"电池能量(kWh)":"75"}]);
+  assert.equal(run([donor,peer],[])("remote_start").status,"单源提供");
+  assert.equal(run([donor,peer],[{...record,name:"560 Max"}])("remote_start").status,"单源提供");
+  assert.equal(run([donor,peer],[{...record,values:{...dim,手机App远程控制:"●空调控制"}}])("remote_start").status,"单源提供");
+});
+
+test("bound independent PCauto editions may reconcile grade aliases but not revisions or repeated owners",()=>{
+  const {hooks:h}=catalogueApp();
+  const dimensions={"长(mm)":"4780","宽(mm)":"1870","高(mm)":"1610","轴距(mm)":"2880"};
+  const spec={上市时间:"2026-04",能源类型:"纯电动",驱动方式:"后置后驱","整备质量(kg)":"1820","座位数(个)":"5"};
+  const pc={id:"1003",seriesId:"806",series:"测试车系",name:"智享版",year:"2026",day:"2026-10-20",
+    sha256:"d".repeat(64),price:"20",features:{远程启动:"○"},values:{},dimensions,
+    profile:{...spec,"CLTC纯电续航(km)":"610"}};
+  const a={...row("仅汽车之家",2026,"2026款 智享版"),...dimensions,...spec,车款ID_汽车之家:"401","纯电续航(km)":"CLTC:610"};
+  const b={...rowWithoutStartup("仅懂车帝",2026,"2026款 纯电版 610km 后驱智享版"),...dimensions,...spec,
+    车款ID_懂车帝:"510","纯电续航(km)":"CLTC:610"};
+  const ref={source:"汽车之家",id:"401",seriesId:"102",series:"测试车系",year:"2026",price:"20",name:"智享版",
+    sha256:"1".repeat(64),values:{...dimensions,远程启动:"●",热泵空调:"○"}};
+  function check(cars,records=[pc]) {
+    h.state.conditionFeed={version:1,observedOn:"2026-11-10",records:[ref]};
+    h.state.conditionProfiles={version:1,records};
+    h.initializeRows(cars);
+    return h.capabilityVerdict(h.state.rows.find(r=>r.车款ID_懂车帝==="510"),"remote_start");
+  }
+  for (const cars of [[a,b],[b,a]]) {
+    const checkResult=check(cars);
+    assert.equal(checkResult.status,"多源一致");
+    assert.deepEqual([...checkResult.sources].sort(),["太平洋汽车","汽车之家"].sort());
+    assert.equal(checkResult.facts.filter(f=>f.source==="太平洋汽车").length,1);
+  }
+  assert.ok(!check([a,b],[])?.sources.has("汽车之家"));
+  assert.ok(!check([a,{...b,车型名称:"2026款 改款 纯电版 610km 后驱智享版"}])?.sources.has("汽车之家"));
+  assert.ok(!check([a,b,{...a,车款ID_汽车之家:"402"}])?.sources.has("汽车之家"));
+});
+
 test("dated profiles use the correct grade, channel and edition without folding source IDs",()=>{
   const {hooks:h}=catalogueApp();
   const body={"长(mm)":"4600","宽(mm)":"1800","高(mm)":"1520","轴距(mm)":"2660"};
