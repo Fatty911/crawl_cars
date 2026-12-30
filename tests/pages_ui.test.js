@@ -2110,7 +2110,9 @@ test("Pages mobile filter center has semantic rail, minor pane, live result acti
   assert.match(app, /major-category-rail/);
   assert.match(app, /CarsCore\.columnTree\(document, els\.columnList/);
   assert.match(app, /CarsCore\.renderSortEditor\(document,els/);
-  assert.match(app, /CarsCore\.renderRows\(document, els\.tableBody/);
+  assert.match(app, /CarsCore\.renderGrid\(document,els,rows,visibleColumns/);
+  assert.match(app, /renderRows\(doc,body,slice,columns/);
+  assert.match(app, /CarsCore\.columnHeaders\(document,els\.tableHead,visibleColumns/);
   assert.match(app, /minor-content-pane/);
   assert.match(app, /aria-selected/);
   assert.match(app, /aria-controls/);

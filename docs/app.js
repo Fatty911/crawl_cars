@@ -2614,69 +2614,20 @@ const CarsCore = (() => {
     });
   }
 
-  async function verifyPublishedBytes(bytes, size, digest, path) {
-    if (bytes.byteLength !== size) { throw new Error("分片文件大小不符: " + path); }
-    var hash = await window.crypto.subtle.digest("SHA-256", bytes);
-    var actual = Array.from(new Uint8Array(hash)).map(function (value) {
-      return value.toString(16).padStart(2, "0");
-    }).join("");
-    if (actual !== digest) { throw new Error("分片校验失败: " + path); }
+  function assetMessages(path) {
+    return {size:"分片文件大小不符: "+path,checksum:"分片校验失败: "+path,
+      crypto:"完整数据校验需要支持 WebCrypto 的 HTTPS 浏览器"};
   }
-
-  function loadPublishedChunks(chunks, expectedCount) {
-    if (!Array.isArray(chunks) || !chunks.length || !Number.isInteger(expectedCount) || expectedCount < 0) {
-      return Promise.reject(new Error("分片清单或总行数无效"));
-    }
-    if (!window.crypto || !window.crypto.subtle) {
-      return Promise.reject(new Error("完整数据校验需要支持 WebCrypto 的 HTTPS 浏览器"));
-    }
-    var seen = new Set();
-    var declaredCount = 0;
-    for (var i = 0; i < chunks.length; i += 1) {
-      var chunk = chunks[i];
-      if (!chunk || typeof chunk.path !== "string" || !/^data\/[A-Za-z0-9._/-]+\.json$/.test(chunk.path)
-          || chunk.path.split("/").indexOf("..") !== -1 || seen.has(chunk.path)
-          || !/^[a-f0-9]{64}$/.test(chunk.sha256 || "") || !Number.isInteger(chunk.rowCount)
-          || chunk.rowCount < 0 || !Number.isInteger(chunk.size) || chunk.size < 0) {
-        return Promise.reject(new Error("数据分片描述无效"));
-      }
-      seen.add(chunk.path);
-      declaredCount += chunk.rowCount;
-    }
-    if (declaredCount !== expectedCount) {
-      return Promise.reject(new Error("分片清单行数与完整数据不一致"));
-    }
-    var parts = new Array(chunks.length);
-    var nextIndex = 0;
-    var failed = false;
-    function worker() {
-      if (failed || nextIndex >= chunks.length) { return Promise.resolve(); }
-      var index = nextIndex++;
-      var descriptor = chunks[index];
-      return fetch(descriptor.path, { cache: "no-store" }).then(function (response) {
-        if (!response.ok) { throw new Error("HTTP " + response.status + " " + descriptor.path); }
-        return response.arrayBuffer();
-      }).then(async function (bytes) {
-        await verifyPublishedBytes(bytes, descriptor.size, descriptor.sha256, descriptor.path);
-        var rows = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-        if (!Array.isArray(rows) || rows.length !== descriptor.rowCount) {
-          throw new Error("分片行数不符: " + descriptor.path);
-        }
-        parts[index] = rows;
-      }).then(worker).catch(function (error) {
-        failed = true;
-        throw error;
-      });
-    }
-    var workers = [];
-    for (var j = 0; j < Math.min(4, chunks.length); j += 1) { workers.push(worker()); }
-    return Promise.all(workers).then(function () {
-      var rows = [];
-      parts.forEach(function (part) {
-        part.forEach(function (row) { rows.push(row); });
-      });
-      if (rows.length !== expectedCount) { throw new Error("完整数据行数校验失败"); }
-      return rows;
+  function verifyPublishedBytes(bytes,size,digest,path) {
+    return CarsCore.verifyAsset(bytes,size,digest,window.crypto?.subtle,assetMessages(path));
+  }
+  function loadPublishedChunks(chunks,expectedCount) {
+    return CarsCore.verifiedParts(chunks,expectedCount,{
+      subtle:window.crypto?.subtle,
+      pathAllowed:path=>/^data\/[A-Za-z0-9._/-]+\.json$/.test(path) && !path.split("/").includes(".."),
+      read:path=>fetch(path,{cache:"no-store"}),
+      errors:{manifest:"分片清单或总行数无效",crypto:assetMessages("").crypto,descriptor:"数据分片描述无效",
+        total:"分片清单行数与完整数据不一致",rows:"分片行数不符: ",asset:assetMessages}
     });
   }
 
@@ -13031,20 +12982,6 @@ const CarsCore = (() => {
     return planTableLayout(visibleColumns, rows, viewportWidth).widths;
   }
 
-  var applyColumnWidthStyle=CarsCore.setCellWidth;
-
-  function applyTableColumnWidthsToHead(visibleColumns, widthMap) {
-    if (!els.tableHead || !els.tableHead.children || els.tableHead.children.length < 4) { return; }
-    var titleRow = els.tableHead.children[2];
-    var filterRow = els.tableHead.children[3];
-    if (!titleRow || !filterRow || titleRow.children.length !== visibleColumns.length) { return; }
-    visibleColumns.forEach(function (column, index) {
-      var px = widthMap[column];
-      applyColumnWidthStyle(titleRow.children[index], px);
-      applyColumnWidthStyle(filterRow.children[index], px);
-    });
-  }
-
   function tableColumnWidthClass(column) {
     var name = String(column || "").trim();
     if (name === "品牌") { return "col-compact-brand"; }
@@ -13062,88 +12999,58 @@ const CarsCore = (() => {
     visibleColumns = visibleColumns || visibleResultColumns();
     state.renderedTableColumns = visibleColumns;
     widthMap = widthMap || computeTableColumnWidthMap(visibleColumns, state.lastRenderedTableRows || state.rows);
-    els.tableHead.setAttribute("data-measured", "false");
-    els.tableHead.textContent = "";
-
-    var [majorRow, minorRow] = CarsCore.groupHeaders(document, visibleColumns, function (column) {
-      var path = columnPath(column);
-      return [{id:path.major, label:path.major}, {id:path.id, label:path.minor}];
+    var hierarchy=columnHierarchyIndex();
+    CarsCore.columnHeaders(document,els.tableHead,visibleColumns,{
+      classes:tableColumnWidthClass,widths:widthMap,
+      path(column) {
+        var path=columnPath(column);
+        return [{id:path.major,label:path.major},{id:path.id,label:path.minor}];
+      },
+      sort(column,{title:th,button,name,mark}) {
+        var trail = columnLineage(column,hierarchy);
+        if (trail.length > 1) { th.dataset.parent = trail[trail.length-2]; }
+        button.title = [columnPath(column).major,columnPath(column).minor].concat(trail).join(" / ") + " · 点击排序，拖选复制表头";
+        if (column===HIDDEN_HANDLE) { button.title+="\n隐藏式包括各驱动方式，只有来源明确说明时才标电动或手动。"; }
+        if (columnType(column)==="equipment" || column===ENTRY) { button.title+="\n● 配有或支持　○ 选配　- 未配备或暂无记录"; }
+        else if (gradedEquipment(column)) { button.title+="\n● 标配　○ 选配"; }
+        if (column===BODY_STYLE) { button.title+="\n车身形式，如 SUV、三厢车、掀背车。门数和座位数单独列出。"; }
+        if (column===BODY_FRAME) { button.title+="\n车体的承载与构造方式，如承载式、非承载式。"; }
+        name.textContent=formatColumnHeaderText(column);
+        mark.textContent=sortMark(column);
+      },
+      filter(column,th,widthClass) {
+        var numeric = isNumericColumn(column);
+        var filter = state.columnFilters[column];
+        var controls = numeric ? document.createElement("div") : th;
+        if (numeric) { controls.className = "table-filter-range"; }
+        var range = columnRange(filter);
+        var hardMax = numeric ? conditionHardMax(column) : null;
+        var inputs = [];
+        (numeric ? ["min", "max"] : [""]).forEach(function (side) {
+          var input = document.createElement("input");
+          input.className = "filter-input";
+          input.dataset.column = column;
+          if (side) {
+            ranges.configure(input, column, side);
+            input.dataset.columnBound = side;
+          }
+          if (editing && editing.dataset.column === column && (editing.dataset.columnBound || "") === side) {
+            replacement = input;
+          }
+          if (!numeric) { bindEnumInput(input, function () { return column; }, renderEverything); }
+          input.value = filter && filter.operator === "oneOf" && Array.isArray(filter.values)
+            ? filter.values.join("、") : rangeBoundText(side ? range[side] : filter && filter.value);
+          input.placeholder = side ? (side === "min" ? "最小" : "最大") : (widthClass ? "筛选" : "筛选 " + (column === KEY_TYPES ? "钥匙类型" : column));
+          if (column === "车型名称") { input.placeholder = "输入车型或选品牌、车系、年款"; }
+          input.dataset.fieldType=columnType(column) || (numeric ? "number" : "text");
+          input.setAttribute("aria-label", column + (side ? " " + input.placeholder : " 筛选"));
+          inputs.push(input);
+          controls.appendChild(input);
+        });
+        if (numeric) { syncRangeInputAttrs(inputs[0], inputs[1], hardMax, { min: inputs[0].value, max: inputs[1].value }); }
+        if (numeric) { th.appendChild(controls); }
+      }
     });
-    els.tableHead.appendChild(majorRow);
-    els.tableHead.appendChild(minorRow);
-    var titleRow = document.createElement("tr");
-    titleRow.className = "table-column-row";
-    var hierarchy = columnHierarchyIndex();
-    visibleColumns.forEach(function (column) {
-      var th = document.createElement("th");
-      var widthClass = tableColumnWidthClass(column);
-      if (widthClass) { th.className = widthClass; }
-      applyColumnWidthStyle(th, widthMap[column]);
-      var button = document.createElement("button");
-      button.type = "button";
-      button.className = "sort-button";
-      button.dataset.column = column;
-      th.scope = "col";
-      var trail = columnLineage(column,hierarchy);
-      if (trail.length > 1) { th.dataset.parent = trail[trail.length-2]; }
-      button.title = [columnPath(column).major,columnPath(column).minor].concat(trail).join(" / ") + " · 点击排序，拖选复制表头";
-      if (column===HIDDEN_HANDLE) { button.title+="\n隐藏式包括各驱动方式，只有来源明确说明时才标电动或手动。"; }
-      if (columnType(column)==="equipment" || column===ENTRY) { button.title+="\n● 配有或支持　○ 选配　- 未配备或暂无记录"; }
-      else if (gradedEquipment(column)) { button.title+="\n● 标配　○ 选配"; }
-      if (column===BODY_STYLE) { button.title+="\n车身形式，如 SUV、三厢车、掀背车。门数和座位数单独列出。"; }
-      if (column===BODY_FRAME) { button.title+="\n车体的承载与构造方式，如承载式、非承载式。"; }
-      var name = document.createElement("span");
-      name.className = "col-header-text";
-      name.textContent = formatColumnHeaderText(column);
-      var mark = document.createElement("span");
-      mark.textContent = sortMark(column);
-      button.appendChild(name);
-      button.appendChild(mark);
-      th.appendChild(button);
-      titleRow.appendChild(th);
-    });
-
-    var filterRow = document.createElement("tr");
-    filterRow.className = "filter-row";
-    visibleColumns.forEach(function (column) {
-      var th = document.createElement("th");
-      var widthClass = tableColumnWidthClass(column);
-      if (widthClass) { th.className = widthClass; }
-      applyColumnWidthStyle(th, widthMap[column]);
-      var numeric = isNumericColumn(column);
-      var filter = state.columnFilters[column];
-      var controls = numeric ? document.createElement("div") : th;
-      if (numeric) { controls.className = "table-filter-range"; }
-      var range = columnRange(filter);
-      var hardMax = numeric ? conditionHardMax(column) : null;
-      var inputs = [];
-      (numeric ? ["min", "max"] : [""]).forEach(function (side) {
-        var input = document.createElement("input");
-        input.className = "filter-input";
-        input.dataset.column = column;
-        if (side) {
-          ranges.configure(input, column, side);
-          input.dataset.columnBound = side;
-        }
-        if (editing && editing.dataset.column === column && (editing.dataset.columnBound || "") === side) {
-          replacement = input;
-        }
-        if (!numeric) { bindEnumInput(input, function () { return column; }, renderEverything); }
-        input.value = filter && filter.operator === "oneOf" && Array.isArray(filter.values)
-          ? filter.values.join("、") : rangeBoundText(side ? range[side] : filter && filter.value);
-        input.placeholder = side ? (side === "min" ? "最小" : "最大") : (widthClass ? "筛选" : "筛选 " + (column === KEY_TYPES ? "钥匙类型" : column));
-        if (column === "车型名称") { input.placeholder = "输入车型或选品牌、车系、年款"; }
-        input.dataset.fieldType=columnType(column) || (numeric ? "number" : "text");
-        input.setAttribute("aria-label", column + (side ? " " + input.placeholder : " 筛选"));
-        inputs.push(input);
-        controls.appendChild(input);
-      });
-      if (numeric) { syncRangeInputAttrs(inputs[0], inputs[1], hardMax, { min: inputs[0].value, max: inputs[1].value }); }
-      if (numeric) { th.appendChild(controls); }
-      filterRow.appendChild(th);
-    });
-    els.tableHead.appendChild(titleRow);
-    els.tableHead.appendChild(filterRow);
     if (replacement) {
       replacement.focus({preventScroll:true});
       if (typeof editing.selectionStart === "number") {
@@ -16850,16 +16757,6 @@ const CarsCore = (() => {
     return true;
   }
 
-  function applyTableLayoutVars(plan) {
-    if (els.tableBody && els.tableBody.style && typeof els.tableBody.style.setProperty === "function") {
-      els.tableBody.style.setProperty("--dense-scroll-max", plan.scrollCapPx + "px");
-      els.tableBody.style.setProperty("--dense-scroll-max-mobile", plan.scrollCapMobilePx + "px");
-    }
-    if (els.carTable && els.carTable.classList && typeof els.carTable.classList.toggle === "function") {
-      els.carTable.classList.toggle("table-fit-content", Boolean(plan.fitContent));
-    }
-  }
-
   function refreshTableLayoutForViewport() {
     if (state.mode !== "table") { return; }
     var vp = currentTableViewportWidth();
@@ -16882,48 +16779,30 @@ const CarsCore = (() => {
     var epoch = ++state.tableRenderEpoch;
     visibleColumns = visibleColumns || visibleResultColumns(rows);
     var all = state.tableDisplayMode === "all";
-    var windowRows = CarsCore.pageWindow(rows.length, state.page, state.pageSize, all);
-    var pageRows = all ? rows : rows.slice(windowRows.start, windowRows.end);
-    state.lastFilteredTableRows = rows;
-    state.lastRenderedTableRows = pageRows;
-    var plan = planTableLayout(visibleColumns, pageRows);
-    state.tableLayoutPlan = plan;
-    var widthMap = plan.widths;
-    applyTableLayoutVars(plan);
-    var previous = state.renderedTableColumns;
-    if (refreshHeader || !previous || previous.length !== visibleColumns.length ||
-        visibleColumns.some(function (column, i) { return previous[i] !== column; })) {
-      renderTableHead(visibleColumns, widthMap);
-    } else {
-      applyTableColumnWidthsToHead(visibleColumns, widthMap);
-      syncTableHeaderOffsets();
-    }
-    // Rebuilding the header can commit the focused range input on blur.
-    // If that already rendered newer rows, this pass must not clear them.
-    if (epoch !== state.tableRenderEpoch) { return; }
-    els.tableBody.textContent = "";
-    els.emptyState.hidden = rows.length !== 0;
-    if (!visibleColumns.length && rows.length) {
-      els.tableBody.setAttribute("aria-busy", "false");
-      if (els.tableRenderStatus) { els.tableRenderStatus.textContent = "所选列在当前结果中均无数据，请调整显示列或筛选条件"; }
-      return;
-    }
-    if (all && state.mode !== "table") {
-      els.tableBody.setAttribute("aria-busy", "false");
-      if (els.tableRenderStatus) { els.tableRenderStatus.textContent = "进入数据表后显示全部匹配 SKU"; }
-      return;
-    }
-    var detailsColumn = visibleColumns.indexOf("车型名称") !== -1 ? "车型名称" : visibleColumns[0];
-    var syncedCount = 0;
-    CarsCore.renderRows(document, els.tableBody, pageRows, visibleColumns, {
-      active: () => epoch === state.tableRenderEpoch,
-      progress: function (count, total) {
-        if (els.tableRenderStatus) els.tableRenderStatus.textContent = "已显示 " + count + " / " + total + " 条 SKU";
-        syncRowScrollCaps(els.tableBody, syncedCount);
-        syncedCount = count;
+    var previous=state.renderedTableColumns;
+    var reuse=!refreshHeader && previous && previous.length===visibleColumns.length &&
+      visibleColumns.every((column,i)=>previous[i]===column);
+    var detailsColumn=visibleColumns.includes("车型名称") ? "车型名称" : visibleColumns[0];
+    const pager=CarsCore.renderGrid(document,els,rows,visibleColumns,{
+      page:state.page,size:state.pageSize,all,active:()=>epoch===state.tableRenderEpoch,
+      plan:planTableLayout,keepHeader:!!reuse,
+      remember(pager,pageRows,plan){
+        state.lastFilteredTableRows=rows;
+        state.lastRenderedTableRows=pageRows;
+        state.tableLayoutPlan=plan;
       },
-      schedule: fn => typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame(fn) : setTimeout(fn, 0),
-      cell: function (row, column) {
+      header:(columns,plan)=>renderTableHead(columns,plan.widths),
+      pause(){
+        if (!visibleColumns.length && rows.length) return "所选列在当前结果中均无数据，请调整显示列或筛选条件";
+        if (all && state.mode!=="table") return "进入数据表后显示全部匹配 SKU";
+      },
+      progress(count,total){
+        if (els.tableRenderStatus) els.tableRenderStatus.textContent="已显示 "+count+" / "+total+" 条 SKU";
+      },
+      schedule:fn=>typeof window.requestAnimationFrame==="function" ? window.requestAnimationFrame(fn) : setTimeout(fn,0),
+      // Fact cells already group dense entries and preserve their evidence badges.
+      shouldScroll:()=>false,
+      cell(row,column,plan) {
         var td = document.createElement("td");
         var classes = [];
         var widthClass = tableColumnWidthClass(column);
@@ -16939,7 +16818,6 @@ const CarsCore = (() => {
           classes.push("col-multiline-cell");
         }
         if (classes.length) { td.className = classes.join(" "); }
-        applyColumnWidthStyle(td, widthMap[column]);
         if (column === detailsColumn) {
           td.appendChild(skuDetails(row, String(text)));
         } else {
@@ -16952,7 +16830,7 @@ const CarsCore = (() => {
             td.appendChild(dated);
           }
           if (/(?:○|选装|选配)\s*暂无价格/.test(String(row[column]))) { td.title = "选配，来源未提供选装费用"; }
-          renderFactCell(td, text, note, row, column, widthMap[column], {
+          renderFactCell(td, text, note, row, column, plan.widths[column], {
             dense: dense,
             gridCols: plan.gridCols[column] || 2,
             hasGrid: Boolean(plan.hasGrid[column])
@@ -16961,6 +16839,7 @@ const CarsCore = (() => {
         return td;
       }
     });
+    if (pager) syncTableHeaderOffsets();
   }
 
   function classifySkuColumns(columns, rows) {
