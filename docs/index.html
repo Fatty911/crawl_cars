@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>车型配置表</title>
-    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="styles.css?v=122">
   <meta name="data-updated" content="20260708-1908" />
   <meta name="frontend-updated" content="" />
 </head>
@@ -53,24 +53,7 @@
         <details id="catalogueEvidence" hidden></details>
         <section class="center-region" id="filterCenter" aria-label="车型筛选中心">
           <div class="center-filters">
-            <section id="coreConditionSection">
-              <div class="center-section-header">
-                <h3>核心条件</h3>
-                <small>含 ● 标配和 ○ 选配</small>
-              </div>
-              <div class="center-condition-list" id="coreConditionList"></div>
-            </section>
-            <section id="commonConditionSection">
-              <div class="center-section-header">
-                <h3>常见条件</h3>
-                <small>含 ● 标配和 ○ 选配</small>
-                <div class="center-section-actions">
-                  <button class="text-button" id="clearCoreFilters" type="button" title="一键清空常见条件与字段筛选（不影响核心条件）">清空筛选条件</button>
-                  <button class="text-button" id="restoreCoreDefaults" type="button" title="恢复常见条件默认筛选（不影响核心条件）">恢复默认筛选条件</button>
-                </div>
-              </div>
-              <div class="center-condition-list" id="centerConditionList"></div>
-            </section>
+            <template id="catalogueConditions"></template>
             <section class="sale-scope" id="saleScopeSection" aria-label="在售范围切换">
               <h3>核心条件 · 销售范围</h3>
               <div class="segmented" role="group" aria-label="在售范围">
@@ -82,10 +65,7 @@
               <p class="scope-note">销售状态未知仅在“近三年全部”中显示。</p>
             </section>
           </div>
-          <div class="selected-tags-bar">
-            <div class="selected-tags" id="selectedTags" aria-label="已选条件"></div>
-            <button class="text-button apply-refresh-btn" id="applyFilterRefresh" type="button" title="重新读取当前全部筛选条件并立即刷新结果">应用刷新</button>
-          </div>
+          <template id="catalogueSelected"></template>
           <div class="mobile-filter-actions" id="mobileFilterActions" aria-label="移动端筛选操作">
             <button id="mobileRestoreDefaults" type="button">恢复默认</button>
             <button id="mobileViewResults" type="button" aria-controls="cardList">查看 <strong id="mobileResultCount">0</strong> 个车系</button>
@@ -118,23 +98,12 @@
         </section>
 
         <section class="table-region" id="tableRegion" aria-label="车型配置数据表">
-          <div class="quick-filters" aria-label="快速筛选">
-            <label>
-              <span>SKU 显示方式</span>
-              <select id="tableDisplayMode" aria-label="SKU 显示方式">
-                <option value="paged" selected>分页显示</option>
-                <option value="all">单页全部</option>
-              </select>
-            </label>
-            <label>
-              <span>每页条数</span>
-              <input id="pageSize" type="number" min="1" step="1" value="100" list="pageSizeOptions" aria-label="每页 SKU 条数">
-              <datalist id="pageSizeOptions"><option value="20"><option value="50"><option value="100"><option value="200"><option value="500"><option value="1000"></datalist>
-            </label>
-            <button id="applyPageSize" type="button" class="text-button">应用每页条数</button>
-            <span id="tableRenderStatus" role="status" aria-live="polite"></span>
-          </div>
-
+          <template id="cataloguePaging">
+            <template data-part="displayOptions">
+              <option value="paged" selected>分页显示</option>
+              <option value="all">单页全部</option>
+            </template>
+          </template>
           <template id="catalogueTable"></template>
           <footer class="pager" id="tablePager" aria-label="数据表分页" hidden>
             <button id="prevPage" type="button">上一页</button>
@@ -155,90 +124,35 @@
             <div class="condition-list" id="conditionList"></div>
           </section>
 
-          <section id="fieldFilterSection">
-            <div class="panel-title-row">
-              <h2>字段筛选</h2>
-              <button class="link-button panel-toggle" id="toggleFieldFilterPanel" type="button"
-                      aria-expanded="true" aria-controls="fieldFilterBody">收起</button>
-            </div>
-            <div id="fieldFilterBody">
-              <div class="field-filter">
-                <select id="fieldSelect"></select>
-                <select id="fieldOperator" aria-label="筛选方式">
-                  <option value="contains">包含</option>
-                  <option value="not_contains">不包含</option>
-                  <option value="gte">≥</option>
-                  <option value="lte">≤</option>
-                  <option value="equals">=</option>
-                </select>
-                <input id="fieldValue" type="search" placeholder="包含关键字">
-                <input id="fieldMin" type="number" step="any" inputmode="decimal" aria-label="最小值" placeholder="最小值" hidden>
-                <input id="fieldMax" type="number" step="any" inputmode="decimal" aria-label="最大值" placeholder="最大值" hidden>
-                <div class="field-actions">
-                  <button id="applyFieldFilter" type="button">添加条件</button>
-                  <button id="applyObservedFieldFilter" type="button">有有效值</button>
-                  <button id="clearFieldFilters" type="button" class="link-button" hidden>清空筛选</button>
-                </div>
-              </div>
-              <div class="active-filters" id="activeFilters"></div>
-            </div>
-          </section>
-
-          <section id="historySection">
-            <div class="panel-title-row">
-              <h2>筛选历史</h2>
-              <button class="link-button panel-toggle" id="toggleHistoryPanel" type="button"
-                      aria-expanded="true" aria-controls="historyBody">收起</button>
-            </div>
-            <div id="historyBody">
-              <label class="history-sync">
-                <span>同步码</span>
-                <input id="historySyncId" type="text" autocomplete="off">
-              </label>
+          <template id="catalogueSidebar">
+            <template data-part="operators">
+              <option value="contains">包含</option>
+              <option value="not_contains">不包含</option>
+              <option value="gte">≥</option>
+              <option value="lte">≤</option>
+              <option value="equals">=</option>
+            </template>
+            <template data-part="fieldInputs">
+              <input id="fieldValue" type="search" placeholder="包含关键字">
+              <input id="fieldMin" type="number" step="any" inputmode="decimal" aria-label="最小值" placeholder="最小值" hidden>
+              <input id="fieldMax" type="number" step="any" inputmode="decimal" aria-label="最大值" placeholder="最大值" hidden>
+            </template>
+            <template data-part="afterCode">
               <label class="history-sync">
                 <span>GitHub Token</span>
                 <input id="githubToken" type="password" autocomplete="off" placeholder="仅保存在本机">
               </label>
-              <div class="history-actions">
-                <button class="link-button" id="copySyncId" type="button">复制</button>
-                <button class="link-button" id="loadHistory" type="button">载入</button>
-                <button class="link-button" id="saveGithubToken" type="button">保存Token</button>
-                <button class="link-button" id="clearGithubToken" type="button">清除Token</button>
-              </div>
-              <p class="history-status" id="historyStatus">等待同步</p>
-              <div class="history-list" id="historyList"></div>
-            </div>
-          </section>
-
-          <section>
-            <div class="panel-title-row">
-              <h2>显示列</h2>
-              <div>
-                <button class="link-button" id="showCoreColumns" type="button">常用</button>
-                <button class="link-button" id="showAllColumns" type="button">全部</button>
-                <button class="link-button panel-toggle" id="toggleColumnPanel" type="button"
-                        aria-expanded="true" aria-controls="columnPanelBody">收起</button>
-              </div>
-            </div>
-            <div id="columnPanelBody">
-              <label class="column-search">
-                <span>查找列</span>
-                <input id="columnSearch" type="search" placeholder="配置名称">
-              </label>
-              <div class="column-list" id="columnList"></div>
-            </div>
-          </section>
-
-          <section>
-            <h2>原始文件</h2>
-            <div class="download-list" id="downloadList">
-              <span>等待 manifest.json</span>
-            </div>
-          </section>
+            </template>
+            <template data-part="historyActions">
+              <button class="link-button" id="saveGithubToken" type="button">保存Token</button>
+              <button class="link-button" id="clearGithubToken" type="button">清除Token</button>
+            </template>
+            <template data-part="waitingFiles"><span>等待 manifest.json</span></template>
+          </template>
         </aside>
       </main>
     </div>
     <script src="config.js"></script>
-    <script src="app.js?v=121"></script>
+    <script src="app.js?v=122"></script>
   </body>
 </html>

@@ -11,7 +11,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from cars_data_core import match_unique_rows, merge_partial
+from cars_data_core import match_unique_rows, merge_partial, reciprocal_matches
 from merge_data import (
     _declared_pair_conflict,
     _preserved_value_parts,
@@ -301,38 +301,12 @@ def cross_identity_alias_matches(
                 atomic_source_names(row.get("数据来源"))
             )
         ]
-        if not candidate_group or len(baseline_group) * len(candidate_group) > 20_000:
-            continue
-
-        best_by_baseline: dict[int, tuple[float, int, bool]] = {}
-        best_by_candidate: dict[int, tuple[float, int, bool]] = {}
-        for baseline_position, (_index, baseline) in enumerate(baseline_group):
-            for candidate_position, candidate in enumerate(candidate_group):
-                score = alias_match_score(baseline, candidate, source)
-                if score < ALIAS_ENRICH_THRESHOLD:
-                    continue
-                current = best_by_baseline.get(baseline_position)
-                if current is None or score > current[0]:
-                    best_by_baseline[baseline_position] = (score, candidate_position, False)
-                elif score == current[0]:
-                    best_by_baseline[baseline_position] = (score, current[1], True)
-                current = best_by_candidate.get(candidate_position)
-                if current is None or score > current[0]:
-                    best_by_candidate[candidate_position] = (score, baseline_position, False)
-                elif score == current[0]:
-                    best_by_candidate[candidate_position] = (score, current[1], True)
-
-        for baseline_position, (_score, candidate_position, baseline_tied) in best_by_baseline.items():
-            candidate_best = best_by_candidate.get(candidate_position)
-            if (
-                baseline_tied
-                or candidate_best is None
-                or candidate_best[2]
-                or candidate_best[1] != baseline_position
-            ):
-                continue
-            index, baseline = baseline_group[baseline_position]
-            candidate = candidate_group[candidate_position]
+        pairs = reciprocal_matches(
+            baseline_group, candidate_group,
+            score=lambda item, candidate: alias_match_score(item[1], candidate, source),
+            threshold=ALIAS_ENRICH_THRESHOLD, max_pairs=20_000,
+        )
+        for (index, baseline), candidate in pairs:
             enriched, changed = enrich_baseline_row(baseline, candidate)
             if not changed or not publish_boundary_valid(enriched):
                 continue
@@ -355,42 +329,27 @@ def preserve_rows(baseline_rows: list[dict], candidate_rows: list[dict]) -> tupl
 
     baseline_keys = unique_keys("baseline", baseline_rows)
     candidate_keys = unique_keys("candidate", candidate_rows)
-    output_indexes = {key: index for index, key in enumerate(baseline_keys)}
     candidate_rows_by_bucket: dict[tuple[str, int], list[dict]] = {}
     for row in prepare_rows(candidate_rows, min_year=2022):
         bucket = variant_bucket(row)
         if bucket is not None:
             candidate_rows_by_bucket.setdefault(bucket, []).append(row)
-    preserved = list(baseline_rows)
-    candidate_added = 0
-    candidate_enriched = 0
     candidate_deenriched = 0
-    for row, key in zip(candidate_rows, candidate_keys):
-        if key not in output_indexes:
-            output_indexes[key] = len(preserved)
-            preserved.append(row)
-            candidate_added += 1
-            continue
-        index = output_indexes[key]
-        baseline_sources = set(atomic_source_names(preserved[index].get("数据来源")))
-        candidate_sources = set(atomic_source_names(row.get("数据来源")))
-        retired_sources = baseline_sources - candidate_sources
-        if (
-            candidate_sources
-            and candidate_sources < baseline_sources
-            and stale_source_retirement_is_proven(
-                preserved[index],
-                row,
-                retired_sources,
-                candidate_rows_by_bucket,
-            )
-        ):
-            preserved[index] = row
-            candidate_deenriched += 1
-            continue
-        preserved[index], changed = enrich_baseline_row(preserved[index], row)
-        candidate_enriched += int(changed)
 
+    def enrich(base, row):
+        nonlocal candidate_deenriched
+        baseline_sources = set(atomic_source_names(base.get("数据来源")))
+        candidate_sources = set(atomic_source_names(row.get("数据来源")))
+        if (candidate_sources and candidate_sources < baseline_sources
+                and stale_source_retirement_is_proven(
+                    base, row, baseline_sources - candidate_sources, candidate_rows_by_bucket)):
+            candidate_deenriched += 1
+            return row, False
+        return enrich_baseline_row(base, row)
+
+    preserved, counts = merge_partial(baseline_rows, candidate_rows, identity=identity_key, enrich=enrich)
+    candidate_added = counts["candidate_added"]
+    candidate_enriched = counts["candidate_enriched"]
     candidate_key_set = set(candidate_keys)
     candidate_alias_enriched = 0
     for index, candidate in cross_identity_alias_matches(

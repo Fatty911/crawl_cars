@@ -2416,12 +2416,23 @@ const CarsCore = (() => {
   };
 
   const catalogueLabels={
+    coreHeading:"核心条件",commonHeading:"常见条件",clearCoreFilters:"清空筛选条件",restoreCoreDefaults:"恢复默认筛选条件",
+    applyFilterRefresh:"应用刷新",displayLabel:"SKU 显示方式",rowsPerPage:"每页条数",applyPageSize:"应用每页条数",
+    fieldHeading:"字段筛选",applyFieldFilter:"添加条件",applyObservedFieldFilter:"有有效值",clearFieldFilters:"清空筛选",
+    historyHeading:"筛选历史",historyCode:"同步码",copySyncId:"复制",loadHistory:"载入",
+    columnsHeading:"显示列",showCoreColumns:"常用",showAllColumns:"全部",findColumn:"查找列",downloadsHeading:"原始文件",
     centerMode:"筛选中心",tableMode:"数据表/高级模式",search:"搜索",toggleSidePanel:"收起右侧工具栏 »",
     saveHistory:"保存筛选",exportCsv:"导出当前CSV",exportJson:"导出当前JSON",loadMoreCards:"加载更多",
     sortTitle:"自定义排序",sortHint:"添加多个排序级别，可为每级填写按逗号或换行分隔的关键字顺序。",
     addSortLevel:"增加排序级别",clearSortLevels:"清空排序"
   };
   CarsCore.catalogueShell(document,{
+    layout:{
+      active:"已选条件",note:"含 ● 标配和 ○ 选配",pageSizes:[20,50,100,200,500,1000],
+      clearHint:"一键清空常见条件与字段筛选（不影响核心条件）",restoreHint:"恢复常见条件默认筛选（不影响核心条件）",
+      refreshHint:"重新读取当前全部筛选条件并立即刷新结果",collapse:"收起",operator:"筛选方式",
+      hideClear:true,waiting:"等待同步",columnHint:"配置名称"
+    },
     modeLabel:"模式切换",search:"车型名称、功能与配置项...",reset:"恢复默认筛选",cards:"匹配车系结果",
     label(node,key){node.textContent=catalogueLabels[key];},
     empty(node){
@@ -2432,101 +2443,12 @@ const CarsCore = (() => {
     }
   });
 
-  var els = {
-    dataMeta: document.getElementById("dataMeta"),
-    globalSearch: document.getElementById("globalSearch"),
-    resetFilters: document.getElementById("resetFilters"),
-    clearCoreFilters: document.getElementById("clearCoreFilters"),
-    restoreCoreDefaults: document.getElementById("restoreCoreDefaults"),
-    saveHistory: document.getElementById("saveHistory"),
-    exportCsv: document.getElementById("exportCsv"),
-    exportJson: document.getElementById("exportJson"),
-    visibleCount: document.getElementById("visibleCount"),
-    totalCount: document.getElementById("totalCount"),
-    columnCount: document.getElementById("columnCount"),
-    verifiedCount: document.getElementById("verifiedCount"),
-    tripleVerifiedCount: document.getElementById("tripleVerifiedCount"),
-    dongchediCount: document.getElementById("dongchediCount"),
-    autohomeCount: document.getElementById("autohomeCount"),
-    yicheCount: document.getElementById("yicheCount"),
-    brandFilter: document.getElementById("brandFilter"),
-    seriesFilter: document.getElementById("seriesFilter"),
-    pageSize: document.getElementById("pageSize"),
-    tableDisplayMode: document.getElementById("tableDisplayMode"),
-    applyPageSize: document.getElementById("applyPageSize"),
-    tableRenderStatus: document.getElementById("tableRenderStatus"),
-    tableWrap: document.getElementById("tableWrap"),
-    carTable: document.getElementById("carTable"),
-    tableHead: document.getElementById("tableHead"),
-    tableBody: document.getElementById("tableBody"),
-    emptyState: document.getElementById("emptyState"),
-    prevPage: document.getElementById("prevPage"),
-    nextPage: document.getElementById("nextPage"),
-    tablePager: document.getElementById("tablePager"),
-    pageInfo: document.getElementById("pageInfo"),
-    pageJump: document.getElementById("pageJump"),
-    goPage: document.getElementById("goPage"),
-    conditionList: document.getElementById("conditionList"),
-    advancedConditionSection: document.getElementById("advancedConditionSection"),
-    fieldSelect: document.getElementById("fieldSelect"),
-    fieldOperator: document.getElementById("fieldOperator"),
-    fieldValue: document.getElementById("fieldValue"),
-    fieldMin: document.getElementById("fieldMin"),
-    fieldMax: document.getElementById("fieldMax"),
-    applyFieldFilter: document.getElementById("applyFieldFilter"),
-    applyObservedFieldFilter: document.getElementById("applyObservedFieldFilter"),
-    clearFieldFilters: document.getElementById("clearFieldFilters"),
-    activeFilters: document.getElementById("activeFilters"),
-    showCoreColumns: document.getElementById("showCoreColumns"),
-    showAllColumns: document.getElementById("showAllColumns"),
-    toggleColumnPanel: document.getElementById("toggleColumnPanel"),
-    columnPanelBody: document.getElementById("columnPanelBody"),
-    columnSearch: document.getElementById("columnSearch"),
-    columnList: document.getElementById("columnList"),
-    sidePanel: document.getElementById("sidePanel"),
-    toggleSidePanel: document.getElementById("toggleSidePanel"),
-    historySyncId: document.getElementById("historySyncId"),
-    githubToken: document.getElementById("githubToken"),
-    copySyncId: document.getElementById("copySyncId"),
-    loadHistory: document.getElementById("loadHistory"),
-    saveGithubToken: document.getElementById("saveGithubToken"),
-    clearGithubToken: document.getElementById("clearGithubToken"),
-    historyStatus: document.getElementById("historyStatus"),
-    historyList: document.getElementById("historyList"),
-    toggleFieldFilterPanel: document.getElementById("toggleFieldFilterPanel"),
-    fieldFilterBody: document.getElementById("fieldFilterBody"),
-    toggleHistoryPanel: document.getElementById("toggleHistoryPanel"),
-    historyBody: document.getElementById("historyBody"),
-    cardToolbar: document.getElementById("cardToolbar"),
-    centerActions: document.getElementById("centerActions"),
-    mobileFilterActions: document.getElementById("mobileFilterActions"),
-    saleScopeOnSale: document.getElementById("saleScopeOnSale"),
-    saleScopeAll: document.getElementById("saleScopeAll"),
-    saleScopeSection: document.getElementById("saleScopeSection"),
-    downloadList: document.getElementById("downloadList"),
-    centerMode: document.getElementById("centerMode"),
-    tableMode: document.getElementById("tableMode"),
-    filterCenter: document.getElementById("filterCenter"),
-    tableRegion: document.getElementById("tableRegion"),
-    workspace: document.getElementById("workspace"),
-    centerHero: document.getElementById("centerHero"),
-    centerBrandFilter: document.getElementById("centerBrandFilter"),
-    centerSeriesFilter: document.getElementById("centerSeriesFilter"),
-    coreConditionList: document.getElementById("coreConditionList"),
-    centerConditionList: document.getElementById("centerConditionList"),
-    selectedTags: document.getElementById("selectedTags"),
-    applyFilterRefresh: document.getElementById("applyFilterRefresh"),
-    cardList: document.getElementById("cardList"),
-    centerVisibleCount: document.getElementById("centerVisibleCount"),
-    mobileRestoreDefaults: document.getElementById("mobileRestoreDefaults"),
-    mobileViewResults: document.getElementById("mobileViewResults"),
-    mobileResultCount: document.getElementById("mobileResultCount"),
-    loadMoreCards: document.getElementById("loadMoreCards"),
-    cardSortSelect: document.getElementById("cardSortSelect"),
-    customSortLevels: document.getElementById("customSortLevels"),
-    addSortLevel: document.getElementById("addSortLevel"),
-    clearSortLevels: document.getElementById("clearSortLevels")
-  };
+  var els = CarsCore.catalogueElements(document,[
+    "visibleCount","totalCount","columnCount","verifiedCount","tripleVerifiedCount","dongchediCount",
+    "autohomeCount","yicheCount","brandFilter","seriesFilter","conditionList","advancedConditionSection",
+    "fieldValue","fieldMin","fieldMax","githubToken","saveGithubToken","clearGithubToken",
+    "centerBrandFilter","centerSeriesFilter","mobileResultCount"
+  ]);
 
   function fetchJson(url) {
     return fetch(url, { cache: "no-store" }).then(function (response) {
@@ -3471,17 +3393,10 @@ const CarsCore = (() => {
     var energy = strictEnergyPresence(row["能源类型"] || row["燃料形式"]);
     if (!energy.bev || energy.other) { return false; }
     var aliases = (state.config.columnAliases || {})[ELECTRIC_RANGE_STANDARD] || [];
-    var best = 0;
-    [ELECTRIC_RANGE_STANDARD].concat(aliases).forEach(function (key) {
-      if (row[key] == null) { return; }
-      String(row[key]).split(/[;；·|／/]/).forEach(function (part) {
-        (parseMeasurementValues(part, true) || []).forEach(function (entry) {
-          var km = Number(entry.number);
-          if (Number.isFinite(km) && km !== 999 && km > best) { best = km; }
-        });
-      });
-    });
-    return best > 0 && best <= 300;
+    const ranges=[ELECTRIC_RANGE_STANDARD].concat(aliases).flatMap(key=>
+      String(row[key] ?? "").split(/[;；·|／/]/).flatMap(part=>
+        (parseMeasurementValues(part,true)||[]).map(entry=>entry.number)));
+    return CarsCore.belowRangeLimit(ranges,300,999);
   }
 
   function canonicalModelName(row) {
@@ -10139,18 +10054,12 @@ const CarsCore = (() => {
     var type=columnType(column);
     if (type==="text" || type==="date") { return []; }
     var known = type==="enum" || knownEnums.has(column) || isEnumList(column);
-    var counts = new Map();
-    for (var i = 0; i < state.rows.length; i += 1) {
-      var terms = Array.from(new Set(enumTerms(column, state.rows[i][column], state.rows[i])
-        .map(term=>term.replace(/（选配）$/, ""))));
-      for (var j = 0; j < terms.length; j += 1) {
-        // One menu choice includes both standard and optional equipment.
-        var term = terms[j];
-        if (term.length > 48 || /^[●○]|^https?:|[\r\n{}]/i.test(term)) { continue; }
-        counts.set(term, (counts.get(term) || 0) + 1);
-      }
-      if (counts.size > (searchableLists.has(column) ? 600 : known ? 120 : 48)) { counts.clear(); break; }
-    }
+    // One menu choice includes both standard and optional equipment.
+    var counts=CarsCore.choiceCounts(state.rows,
+      row=>enumTerms(column,row[column],row).map(term=>term.replace(/（选配）$/, "")),{
+        accept:term=>term.length<=48 && !/^[●○]|^https?:|[\r\n{}]/i.test(term),
+        limit:searchableLists.has(column) ? 600 : known ? 120 : 48
+      });
     if (column===HIDDEN_HANDLE && (counts.has(HANDLE_POWER) || counts.has(HANDLE_MANUAL)) && !counts.has(HANDLE_GENERIC)) {
       counts.set(HANDLE_GENERIC,0);
     }
@@ -17911,14 +17820,20 @@ const CarsCore = (() => {
       city_noa:"NOA城市领航",phone_key:"蓝牙/数字钥匙",sentry:"哨兵模式/千里眼"
   };
   const marketEvidence=CarsCore.evidenceCatalogue({
-    market:"CN",fields:marketEvidenceFields,
+    market:"CN",fields:marketEvidenceFields,localFields:()=>state.columns,
+    unit(field){
+      const suffix=field.match(/[(（]([^()（）]+)[)）]$/);
+      return suffix && /^(?:mm|cm|m|km|kg|kW|kWh|N·m|L|s|km\/h|L\/100km|%|V)$/i.test(suffix[1]) ? suffix[1] : null;
+    },
     identify(row){
       return {make:row["品牌"],model:row["车系"],year:row["年款"],trim:row["车型名称"],
         sources:(row[SKU_SOURCE_LINKS]||[]).map(link=>({source:link.source,id:link.id}))};
     },
     read(row,field,key){
       const note=row[AUDIT]?.notes.get(field);
-      const values=CarsCore.vehicleFields[key]===null ?
+      const numeric=Object.hasOwn(CarsCore.vehicleFields,key) ?
+        CarsCore.vehicleFields[key]!==null : isNumericColumn(field);
+      const values=!numeric ?
         splitDisplaySegments(row[field]).map(value=>stripSourceSegmentPrefix(value).trim())
           .filter(value=>value && (value==="×" || !isMissingColumnObservation(value))) :
         (numericObservations(field,row[field])||[]).filter(Number.isFinite);
@@ -17940,9 +17855,10 @@ const CarsCore = (() => {
     }
   });
   const updateEvidence=CarsCore.evidencePanel(document,marketEvidence,{
-    labels:()=>({title:"在售参数覆盖 · 15 个共用字段",download:"下载逐款依据（JSON）",
+    labels:()=>({title:"在售参数覆盖 · 15 项对照与按字段核查",group:"15 个共用字段",
+      search:"查找字段",select:"选择核对字段",none:"未找到字段",download:"下载逐款依据（JSON）",
       headings:["参数","已知","缺失","冲突","待核","覆盖率"]}),
-    caption:key=>marketEvidenceFields[key],fileName:"cn-evidence.json"
+    caption:(_,field)=>field,fileName:"cn-evidence.json"
   });
 
   function renderOverview(filtered,seriesGroups,displayed) {
@@ -19201,33 +19117,36 @@ const CarsCore = (() => {
     var supplement=CarsCore.uniqueIndex(reviewedRules("historicalUnselected").filter(x=>x?.key),x=>x.key);
     var inputRows = Array.isArray(rows) ? recoverAutohomeIds(rows.map(removeIncorrectSkuAssociation))
       .map(row=>removeUnselectedCounts(row,supplement)) : [];
-    var displayRows = mergeVerifiedRows(datedInputs(inputRows)).filter(function (row) {
-      return keepListingMonth(row, state.scopeMonth);
-    });
-    attachMarket(displayRows, state.marketReferences || {});
-    state.rows = withDerivedDimensions(displayRows);
-    state.rows = normalizeRowColumns(state.rows);
-    state.rows = normalizeDisplayValues(state.rows).filter(function (row) { return !shortRangeBev(row); });
     var aliases = Object.assign(Object.create(null), columnAliasMap());
     var reversed = Object.create(null);
     Object.keys(aliases).forEach(function (name) { reversed[aliases[name]] = true; });
-    var pages=comparisonPagesFor(state.rows,state.trimObservations?.comparisonPages);
-    var metrics=metricOwners(state.rows,state.metricFeed);
-    var excluded=new Map();
-    var conditions=conditionProofs(state.rows,state.conditionFeed,excluded);
-    for (var [row,ids] of excluded) {
-      if (metrics.has(row)) metrics.set(row,metrics.get(row).filter(r=>r.source!=="太平洋汽车" || !ids.has(r.id)));
-    }
-    catalogueProofs(state.rows,state.catalogueFeed,excluded);
-    state.rows.forEach(function (row) {
-      profileMeasurements(metrics,row,conditions.get(row));
-      fieldAudit(row, aliases, reversed, pages.get(row));
-      attachConditionProofs(row,conditions.get(row));
-      finalizeQuotes(row);
+    let metrics;
+    state.rows=CarsCore.buildInventory(mergeVerifiedRows(datedInputs(inputRows)),state.scopeMonth,{
+      listed:keepListingMonth,exclude:shortRangeBev,
+      normalize(displayRows){
+        attachMarket(displayRows,state.marketReferences||{});
+        state.rows=withDerivedDimensions(displayRows);
+        state.rows=normalizeRowColumns(state.rows);
+        return normalizeDisplayValues(state.rows);
+      },
+      corroborate(candidates){
+        state.rows=candidates;
+        var pages=comparisonPagesFor(state.rows,state.trimObservations?.comparisonPages);
+        metrics=metricOwners(state.rows,state.metricFeed);
+        var excluded=new Map();
+        var conditions=conditionProofs(state.rows,state.conditionFeed,excluded);
+        for (var [row,ids] of excluded) {
+          if (metrics.has(row)) metrics.set(row,metrics.get(row).filter(r=>r.source!=="太平洋汽车" || !ids.has(r.id)));
+        }
+        catalogueProofs(state.rows,state.catalogueFeed,excluded);
+        state.rows.forEach(function (row) {
+          profileMeasurements(metrics,row,conditions.get(row));
+          fieldAudit(row, aliases, reversed, pages.get(row));
+          attachConditionProofs(row,conditions.get(row));
+          finalizeQuotes(row);
+        });
+      }
     });
-    // A verified trim may restore a missing energy type. Recheck the
-    // eligibility of that trim before computing the final display population.
-    state.rows=state.rows.filter(row=>!shortRangeBev(row));
     restoreRangeCycles(state.rows,inputRows);
     applyManufacturerEvidence(state.rows, state.makerFeed);
     applyTrimTables(state.rows, selectTables(state.trimFeeds));

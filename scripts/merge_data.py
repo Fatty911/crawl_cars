@@ -67,7 +67,7 @@ import functools
 
 from datetime import date
 
-from cars_data_core import field_readings, match_unique_rows, resolve_readings
+from cars_data_core import field_readings, match_unique_rows, resolve_readings, source_coverage
 
 
 
@@ -15089,144 +15089,11 @@ def build_source_coverage_report(rows, filtered_rows):
 
 
 
-    report = {}
-
-
-
-
-
-
-    for source in SOURCE_COVERAGE_SOURCES:
-
-
-
-
-
-
-        matched = [row for row in rows if source in str(row.get("数据来源", "") or "")]
-
-
-
-
-
-
-        kept = [row for row in filtered_rows if source in str(row.get("数据来源", "") or "")]
-
-
-
-
-
-
-        blocked = {}
-
-
-
-
-
-
-        for row in matched:
-
-
-
-
-
-
-            key = first_blocked_condition(row) or "PASS"
-
-
-
-
-
-
-            blocked[key] = blocked.get(key, 0) + 1
-
-
-
-
-
-
-        share_before = round(len(matched) / len(rows), 4) if rows else 0.0
-
-
-
-
-
-
-        share_after = round(len(kept) / len(filtered_rows), 4) if filtered_rows else 0.0
-
-
-
-
-
-
-        report[source] = {
-
-
-
-
-
-
-            "rows": len(matched),
-
-
-
-
-
-
-            "kept": len(kept),
-
-
-
-
-
-
-            "share_before": share_before,
-
-
-
-
-
-
-            "share_after": share_after,
-
-
-
-
-
-
-            "first_blocked_by_condition": dict(sorted(blocked.items(), key=lambda kv: -kv[1])),
-
-
-
-
-
-
-        }
-
-
-
-
-
-
-    return report
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    return source_coverage(
+        rows, filtered_rows, SOURCE_COVERAGE_SOURCES,
+        includes=lambda row, source: source in str(row.get("数据来源", "") or ""),
+        reason=lambda row: first_blocked_condition(row) or "PASS",
+    )
 
 
 def report_source_coverage(analysis_dir, today, rows, filtered_rows):

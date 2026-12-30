@@ -11745,3 +11745,19 @@ test("shared evidence uses projected numeric readings without modifying filters 
   assert.equal(hooks.marketEvidence.coverage(rows).find(x=>x.field==="length_mm").observed,1);
   assert.equal(JSON.stringify(rows),before);
 });
+
+test("market evidence follows the live column list and preserves a local field without changing the shared group", () => {
+  const {hooks:h}=loadAppForTest();
+  h.state.config={conditions:[],defaultVisibleColumns:["前轮距(mm)"]};
+  h.initializeRows([{...row("汽车之家",2026,"样本"),"前轮距(mm)":"1630","驱动方式":"前置前驱"}]);
+  const model=h.marketEvidence;
+  const key="local:前轮距(mm)";
+  assert.equal(model.definitions().get(key),"前轮距(mm)");
+  const report=model.snapshot(h.state.rows,key);
+  assert.equal(report.units[key],"mm");
+  assert.deepEqual(Array.from(report.variants[0].cells[key].values),[1630]);
+  assert.equal(Object.keys(model.snapshot(h.state.rows).fields).length,15);
+  assert.equal(model.definitions().has("local:长(mm)"),false);
+  h.state.columns=[];
+  assert.throws(()=>model.snapshot(h.state.rows,key),/Unknown evidence field/);
+});
