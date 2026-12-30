@@ -5578,37 +5578,8 @@ const CarsCore = (() => {
       /车辆启动|发动机启动|远程启动/.test(f.text));
     var negative=facts.some(f=>f.negative && !(appOnly && f.proof?.switchOnly));
     var sources=new Set(facts.filter(f=>f.positive && (METRIC_PROVIDERS.includes(f.source)||f.source==="车企")).map(f=>f.source));
-    return {facts,positive,negative,sources,status:positive && negative ? "冲突" :
+    return {facts,positive,negative,sources,appOnly,status:positive && negative ? "冲突" :
       !positive ? "不支持" : sources.size>1 ? "多源一致" : sources.size===1 ? "单源提供" : "待补证"};
-  }
-
-  function capabilityDetails(details,row,common=false) {
-    var entries=[],links=new Map();
-    for (var id of common ? Object.keys(FILTER_FEATURES).filter(k=>!centerLayout.isCore(k)) : centerLayout.order) {
-      var check=capabilityVerdict(row,id);
-      if (!check || !check.positive || (id==="bev_heat_pump" && energyClassOf(row["能源类型"])!=="bev")) continue;
-      var title=(state.config.conditions||[]).find(c=>c.id===id)?.label || FILTER_FEATURES[id];
-      var text=check.facts.map(f=>(METRIC_PROVIDERS.includes(f.source)||f.source==="车企" ? f.source : "待补证")+
-        " · "+f.label+" "+f.text+(f.proof?.scope ? "（"+f.proof.scope+"）" : "")+
-        (f.proof ? " · "+f.proof.day+" #"+f.proof.id : "")).join("\n");
-      for (var fact of check.facts) {
-        if (!fact.proof?.url || links.has(fact.proof.url)) continue;
-        var a=document.createElement("a");
-        a.href=fact.proof.url;
-        a.target="_blank";
-        a.rel="noopener noreferrer";
-        a.textContent=fact.source+" #"+fact.proof.id+" ";
-        links.set(a.href,a);
-      }
-      entries.push([title+" · "+check.status,text]);
-    }
-    if (!entries.length) return;
-    var section=CarsCore.specificationDetails(document,entries,{
-      caption:(common ? "常见" : "核心")+"条件核对 · "+entries.length+" 项",
-      label:"查找筛选条件证据",placeholder:"搜索条件和来源",normalize:cleanText,header:Array.from(links.values())
-    });
-    section.className="condition-check";
-    details.appendChild(section);
   }
 
   function fieldAudit(row, aliases, reverseAliases, page) {
@@ -15069,6 +15040,9 @@ const CarsCore = (() => {
   function compareManufacturerFields(row,panel,aliases,columns) {
     var notes=row[AUDIT].notes, observed=new Map();
     var {doc,trim}=panel;
+    // Keep the exact canonical columns used for each original row. A raw
+    // label may be an alias or supply separate front and rear readings.
+    panel.entryColumns=new Map();
     function add(key,raw) {
       if (!columns.has(key) || raw==null || (typeof raw!=="number" && typeof raw!=="string")) { return; }
       if (/^(?:品牌|车系|厂商|车型名称|年款|官方指导价|上市时间|上市状态|数据来源|经销商参考价)$/.test(key)) { return; }
@@ -15084,22 +15058,27 @@ const CarsCore = (() => {
     }
     var guidePrices=new Set(), cycleRanges=new Set(), energy=energyClassOf(row["能源类型"]);
     for (var [key,value] of Object.entries(trim.values)) { add(key,value); }
-    for (var [name,raw] of panel.entries) {
+    for (var entry of panel.entries) {
+      var [name,raw]=entry;
+      var entryKeys=new Set();
+      panel.entryColumns.set(entry,entryKeys);
       var claims=[], primary=officialCapability(name,raw,claims);
       if (primary) claims.unshift(primary);
       for (var claim of claims) {
         addCapability(row[AUDIT].capabilities,claim[0],"车企",name,raw,claim[1],!claim[1]);
         if (!/有效期/.test(name) && ["remote_start","auto_headlight","bev_heat_pump","sentry_mode","rear_wheel_steering",
              "front_seat_flat","mirror_memory"].includes(claim[0]) && /^(●|○|标配|标准配置|选配|选装|×|未配备|不支持)$/.test(raw)) {
+          entryKeys.add(FILTER_FEATURES[claim[0]]);
           add(FILTER_FEATURES[claim[0]],raw);
         }
       }
       var label=name.normalize("NFKC").trim(), compact=label.replace(/\s/g,"");
       var guide=publishedGuidePrice(compact,raw);
-      if (guide) guidePrices.add(guide);
+      if (guide) { guidePrices.add(guide); entryKeys.add("官方指导价"); }
       var cycle=officialCycleRange(compact,raw,energy);
-      if (cycle) cycleRanges.add(cycle);
+      if (cycle) { cycleRanges.add(cycle); entryKeys.add("纯电续航(km)"); }
       if (/^(?:能源类型|动力类型|动力形式)$/.test(compact)) {
+        entryKeys.add("能源类型");
         var fuel=cleanText(raw).normalize("NFKC");
         if (/^(?:ev(?:\(纯电动?\))?|bev纯电动|纯电动?)$/.test(fuel)) add("能源类型","纯电动");
         else if (/^(?:evr\(增程式混动\)|(?:reev)?增程式电动|增程式?)$/.test(fuel)) add("能源类型","增程式");
@@ -15109,11 +15088,15 @@ const CarsCore = (() => {
       }
       if (compact==="轮胎规格") {
         var axes=/^(\d{3}\/\d{2}\s*Z?R\d{2})\(前轮\)\s*(\d{3}\/\d{2}\s*Z?R\d{2})\(后轮\)$/i.exec(raw);
-        if (axes) { add("前轮胎规格",axes[1]); add("后轮胎规格",axes[2]); }
+        if (axes) {
+          entryKeys.add("前轮胎规格"); entryKeys.add("后轮胎规格");
+          add("前轮胎规格",axes[1]); add("后轮胎规格",axes[2]);
+        }
       }
       var key=OEM_KEYS[label] || OEM_KEYS[compact] || aliases[label] || aliases[compact] || compact;
-      if (key===RADIUS || !columns.has(key) || Object.hasOwn(trim.values,key) ||
-          /选装包|套装|套餐|升级包|权益|赠送|优惠|价格|质保政策|经销商/.test(label)) { continue; }
+      if (!columns.has(key) || /选装包|套装|套餐|升级包|权益|赠送|优惠|价格|质保政策|经销商/.test(label)) continue;
+      entryKeys.add(key);
+      if (key===RADIUS || Object.hasOwn(trim.values,key)) continue;
       add(key,raw);
     }
     // Never use an identity anchor as a second price witness without the
@@ -15272,20 +15255,26 @@ const CarsCore = (() => {
   function manufacturerTable(details,row) {
     var panel=row[OEM_PANEL];
     if (!panel) { return; }
-    var link=document.createElement("a");
-    link.href=panel.url;
-    link.target="_blank";
-    link.rel="noopener noreferrer";
-    link.textContent=(panel.doc.id.startsWith("lp:") ? "官网选择"+panel.doc.title : panel.doc.series)+
-      " "+panel.trim.name+" · 查看车企原文";
-    var count=document.createElement("div");
-    var stats=CarsCore.countOutcomes(panel.checks.values(),check=>check.outcome);
-    count.textContent=(panel.doc.year || panel.trim.year ? "" : "官网未标年款 · ")+"一致 "+
-      stats.matched+" 项 · 补齐 "+stats.filled+" 项 · 差异待核 "+stats.differences+" 项";
-    if (panel.trim.highlights) { count.textContent="官网仅列亮点，请在配置器中选择对应年款和版本。"; }
-    details.appendChild(CarsCore.specificationDetails(document,panel.entries,{
-      caption:(panel.trim.highlights ? "车企配置亮点" : "车企配置表")+" · "+panel.entries.length+" 项",
-      header:[link,count],label:"查找车企原表项目",placeholder:"搜索车企项目或参数值",normalize:cleanText
+    // Keep ordinary supplementary specifications searchable. The primary
+    // view already holds matches, and disputes appear in the review list.
+    const entries=panel.entries.filter(entry=>{
+      const keys=panel.entryColumns?.get(entry);
+      if (!keys?.size) return true;
+      return !Array.from(keys).every(key=>{
+        const outcome=panel.checks.get(key)?.outcome;
+        return outcome==="matched" || outcome==="differences";
+      });
+    });
+    if (!entries.length) return;
+    const header=[];
+    if (!panel.doc.year && !panel.trim.year) {
+      const scope=document.createElement("small");
+      scope.textContent="官网未标年款";
+      header.push(scope);
+    }
+    details.appendChild(CarsCore.specificationDetails(document,entries,{
+      caption:(panel.trim.highlights ? "车企配置亮点" : "车企配置表")+" · "+entries.length+" 项",
+      header,label:"查找车企原表项目",placeholder:"搜索车企项目或参数值",normalize:cleanText
     }));
   }
 
@@ -15400,14 +15389,6 @@ const CarsCore = (() => {
 
   function flagged(note) {
     return note && (note.status === "冲突" || note.status === "差异待核");
-  }
-
-  function auditSummary(row) {
-    var evidence = row[AUDIT];
-    if (!evidence) { return ""; }
-    var warnings = 0;
-    evidence.notes.forEach(note => { if (flagged(note)) { warnings++; } });
-    return warnings ? "⚠ " + warnings + " 项待核" : "";
   }
 
   var MIIT_LABELS="https://yhgscx.miit.gov.cn/fuel-consumption-web/";
@@ -15740,99 +15721,140 @@ const CarsCore = (() => {
     return "尚无同款同口径的厂家读数可定夺，保留各方原值。";
   }
 
-  function evidenceDetails(details, row) {
-    var evidence = row[AUDIT];
-    if (!evidence || !evidence.notes.size) { return; }
-    evidence.notes.forEach(function (note, column) {
-      if (note.panelStatus && note.panelStatus!=="已核对分歧" && column!==RADIUS && !flagged(note)) { return; }
-      var adopted=["official","official-backfill","series-reference","layers","trim","powertrain","cycle","cross-check"].includes(note.resolution?.kind);
-      var verified=note.status==="车企核实" || note.supplements?.length || (note.checkLinks?.length && column===RADIUS);
-      if (!flagged(note) && !adopted && !verified) { return; }
-      var block = document.createElement("div");
-      block.className = "fact-evidence";
-      var label = document.createElement("b");
-      var status=verified && note.status==="原始记录" ? measurementSource(note) : note.status;
-      if (officialAgreementSources(column,note).length) status="多源一致";
-      label.textContent = column + " · " + (flagged(note) ? "⚠ " : "") + status;
-      block.appendChild(label);
-      if (!adopted && flagged(note) && note.facts.length) {
-        var labels = new Map();
-        note.facts.forEach(function (f) {
-          if (!labels.has(f.source)) { labels.set(f.source,new Set()); }
-          labels.get(f.source).add(factKey(column,f.text));
-        });
-        var explanation = document.createElement("div");
-        var multiple = Array.from(labels).filter(([source,values])=>source!=="来源未细分" && source!=="分项" && values.size>1);
-        if (multiple.length) {
-          explanation.textContent=multiple.map(([source])=>source).join("、")+"同一来源记录了多个值，需核对版本和选配。";
-        } else if (labels.has("来源未细分")) {
-          explanation.textContent="部分历史值未保留逐项来源，暂不能判定哪一项准确。";
-        } else { explanation.textContent=differenceReason(column,note); }
-        if (explanation.textContent) { block.appendChild(explanation); }
-      }
-      // Detailed citations stay in the audit record. Only conflicting values belong here.
-      var lines = new Set(note.facts.map(function (f) {
-        var text=f.text || f.raw;
-        if (column==="备胎" && text==="●") { text="仅有配置符号"; }
-        else if (ONLY_MARK.test(text)) { text=flagSymbol(text)==="○" ? "选配" : "标配"; }
-        return f.source + "：" + text;
-      }));
-      (note.trimReadings || []).forEach(function (r) {
-        var primary=r.standard==="无备胎" ? r.standard : "● "+r.standard;
-        lines.add(r.source+"车款配置："+[primary,...r.optional.map(v=>"○ "+v)].join(" / "));
-      });
-      if (!lines.size) { (note.presentation || []).forEach(s=>lines.add(s)); }
-      if (note.resolution?.kind==="powertrain") {
-        lines=new Set([note.comparison,...lines]);
-      } else if (note.resolution?.kind==="cycle") {
-        lines=new Set([note.resolution.value,...lines]);
-      }
-      if (note.official?.value) { lines = new Set(["官网：" + note.official.value,...lines]); }
-      if (note.relatedScreen) { lines.add(note.comparison); }
-      (note.checks || []).forEach(text=>lines.add(text));
-      if (note.resolution?.kind==="cross-check" && note.differingSources?.length) {
-        lines.add("该口径下读数不符："+note.differingSources.join("、"));
-      }
-      if (note.resolution?.kind==="layers" && note.comparison) { lines.add(note.comparison); }
-      (note.alternatives || []).forEach(ref=>lines.add("官网："+ref.value));
-      lines.forEach(function (text) {
-        var div = document.createElement("div");
-        div.textContent = text;
-        block.appendChild(div);
-      });
-      var proof=row[TRIM_PROOF];
-      (note.checkLinks || []).forEach(function (url) {
-        var link=document.createElement("a");
-        link.href=url;
-        link.target="_blank";
-        link.rel="noopener noreferrer";
-        link.textContent=(url===MIIT_LABELS?"工信部能耗标识":url===IM_MANUAL?"用户手册":url===DECLARATION_LINK?"车型目录":
+  function skuReviews(row) {
+    const audit=row[AUDIT], records=new Map();
+    if (!audit) return [];
+    audit.notes.forEach((note,column)=>{
+      if (flagged(note)) records.set(column,{column,note,outcome:"conflict"});
+    });
+    // The same discrepancy can be known both as a raw field and as a
+    // filter capability. Keep one field count and preserve its source links.
+    for (const id of audit.capabilities?.keys() || []) {
+      const check=capabilityVerdict(row,id);
+      if (check?.status!=="冲突" || (id==="bev_heat_pump" && energyClassOf(row["能源类型"])!=="bev")) continue;
+      const column=FILTER_FEATURES[id] || id;
+      // A capability can add scoped reports from generic equipment fields
+      // even when its own column already has a dispute.
+      const record=records.get(column) || {column,outcome:"conflict"};
+      record.check=check;
+      records.set(column,record);
+    }
+    return records.values();
+  }
+
+  function sourceAnchor(url,text) {
+    const anchor=document.createElement("a");
+    anchor.href=url;
+    anchor.target="_blank";
+    anchor.rel="noopener noreferrer";
+    anchor.textContent=text;
+    return anchor;
+  }
+
+  function skuReferences(row,links) {
+    const seen=new Set(links.map(link=>link.url));
+    const items=[];
+    function add(url,title) {
+      if (!url || seen.has(url) || !/^https?:\/\//i.test(url)) return;
+      seen.add(url);
+      items.push(sourceAnchor(url,title));
+    }
+    const panel=row[OEM_PANEL], proof=row[TRIM_PROOF];
+    if (panel) add(panel.url,(panel.doc.id.startsWith("lp:") ? "官网选择"+panel.doc.title : panel.doc.series)+
+      " "+panel.trim.name+" · 查看车企原文");
+    row[AUDIT]?.notes.forEach((note,column)=>{
+      for (const url of note.checkLinks || []) {
+        add(url,url===MIIT_LABELS?"工信部能耗标识":url===IM_MANUAL?"用户手册":url===DECLARATION_LINK?"车型目录":
           url.startsWith("https://price.pcauto.com.cn/")?"太平洋汽车原表":
           url.includes("autohome.com.cn")?"汽车之家原表":url.includes("dongchedi.com")?"懂车帝原表":
-          url.startsWith("https://www.auto-cpp.com/")?"中汽碳公示":"厂家原文")+" ";
-        block.appendChild(link);
-      });
-      var reference=note.official || note.relatedScreen;
-      var sheet=column===RADIUS && note[RADIUS_SHEET];
-      var radiusProof=sheet && reference?.trimVerified && sheet.url===reference.url && sheet.digest===reference.digest;
-      var fullProof=note.panelStatus && row[OEM_PANEL]?.url===reference?.url &&
-        row[OEM_PANEL]?.doc.sha256===reference?.digest;
-      if (reference?.url && (radiusProof || fullProof || (proof && (reference.url===proof.url ||
-          proof.seriesFacts?.some(f=>f.field===column && f.url===reference.url && f.sha256===reference.digest))))) {
-        var link=document.createElement("a");
-        link.href=reference.url;
-        link.target="_blank";
-        link.rel="noopener noreferrer";
-        link.textContent="查看厂家原文"+(reference.date ? " · "+reference.date : "");
-        block.appendChild(link);
-        if (reference.comparison && note.resolution?.kind!=="powertrain") {
-          var comparison=document.createElement("div");
-          comparison.textContent=reference.comparison;
-          block.appendChild(comparison);
-        }
+          url.startsWith("https://www.auto-cpp.com/")?"中汽碳公示":"厂家原文");
       }
-      details.appendChild(block);
+      const reference=note.official || note.relatedScreen;
+      if (!reference?.url) return;
+      const sheet=column===RADIUS && note[RADIUS_SHEET];
+      const radiusProof=sheet && reference.trimVerified && sheet.url===reference.url && sheet.digest===reference.digest;
+      const fullProof=note.panelStatus && panel?.url===reference.url && panel?.doc.sha256===reference.digest;
+      if (radiusProof || fullProof || (proof && (reference.url===proof.url ||
+          proof.seriesFacts?.some(f=>f.field===column && f.url===reference.url && f.sha256===reference.digest)))) {
+        add(reference.url,"查看厂家原文"+(reference.date ? " · "+reference.date : ""));
+      }
     });
+    for (const facts of row[AUDIT]?.capabilities?.values() || []) {
+      for (const fact of facts) {
+        if (fact.proof?.url) add(fact.proof.url,fact.source+" #"+fact.proof.id);
+      }
+    }
+    return items;
+  }
+
+  function disputeBlock({column,note,check}) {
+    if (check) {
+      // Collapse synonyms and repeated aliases for this capability, not
+      // the entire equipment text. Keep differing conditions separate.
+      const facts=check.facts.filter(f=>f.positive || !(check.appOnly && f.proof?.switchOnly));
+      const verdict=f=>f.positive ? f.negative ? "同一记录有分歧" : "支持" : "不支持";
+      const groups=CarsCore.detailReadings(facts,{
+        identity:verdict,
+        scope:f=>f.proof?.scope || column,source:f=>f.source
+      });
+      const lines=groups.values.map(({first,reports})=>{
+        const providers=Array.from(new Set(reports.map(f=>
+          METRIC_PROVIDERS.includes(f.source)||f.source==="车企" ? f.source : "待补证")));
+        return verdict(first)+"："+providers.join("、")+(first.proof?.scope ? "（"+first.proof.scope+"）" : "");
+      });
+      // Preserve readings that could not be classified by the capability
+      // rules, including a different raw value from the same provider.
+      if (note) {
+        const raw=[...(note.facts || [])];
+        if (note.official?.value!=null) raw.push({source:"官网",text:String(note.official.value)});
+        for (const ref of note.alternatives || []) raw.push({source:"官网",text:String(ref.value)});
+        const additional=new Set();
+        for (const f of raw) {
+          const text=f.text || f.raw;
+          if (!text) continue;
+          const provider=f.source==="官网" ? "车企" : f.source;
+          if (check.facts.some(v=>v.source===provider && (v.text===text ||
+              factKey(column,v.text)===factKey(column,text)))) continue;
+          additional.add(f.source+"："+text);
+        }
+        lines.push(...additional);
+      }
+      return CarsCore.issueBlock(document,column+" · ⚠ 冲突",lines);
+    }
+    const content=[];
+    if (note.facts?.length) {
+      const labels=new Map();
+      for (const f of note.facts) {
+        if (!labels.has(f.source)) labels.set(f.source,new Set());
+        labels.get(f.source).add(factKey(column,f.text));
+      }
+      const multiple=Array.from(labels).filter(([source,values])=>source!=="来源未细分" && source!=="分项" && values.size>1);
+      const reason=multiple.length ? multiple.map(([source])=>source).join("、")+"同一来源记录了多个值，需核对版本和选配。" :
+        labels.has("来源未细分") ? "部分历史值未保留逐项来源，暂不能判定哪一项准确。" : differenceReason(column,note);
+      if (reason) content.push(reason);
+    }
+    const facts=[...(note.facts || [])];
+    if (note.official?.value!=null) facts.push({source:"官网",text:String(note.official.value)});
+    for (const ref of note.alternatives || []) facts.push({source:"官网",text:String(ref.value)});
+    const readings=CarsCore.detailReadings(facts,{
+      identity:f=>factKey(column,f.text || f.raw),scope:()=>column,source:f=>f.source
+    });
+    const lines=new Set();
+    for (const {first,reports} of readings.values) {
+      let text=first.text || first.raw;
+      if (column==="备胎" && text==="●") text="仅有配置符号";
+      else if (ONLY_MARK.test(text)) text=flagSymbol(text)==="○" ? "选配" : "标配";
+      const names=Array.from(new Set(reports.map(f=>f.source)));
+      lines.add(names.join("、")+"："+text);
+    }
+    for (const r of note.trimReadings || []) {
+      const primary=r.standard==="无备胎" ? r.standard : "● "+r.standard;
+      lines.add(r.source+"车款配置："+[primary,...r.optional.map(v=>"○ "+v)].join(" / "));
+    }
+    if (!lines.size) for (const text of note.presentation || []) lines.add(text);
+    if (note.relatedScreen && note.comparison) lines.add(note.comparison);
+    if (note.differingSources?.length) lines.add("该口径下读数不符："+note.differingSources.join("、"));
+    return CarsCore.issueBlock(document,column+" · ⚠ "+note.status,[...content,...lines]);
   }
 
   // Pair adjacent short list members. Never split compounds or reorder an
@@ -15876,8 +15898,8 @@ const CarsCore = (() => {
     td.appendChild(list);
   }
 
-  // Both the table and the expanded evidence use this exact set of
-  // corroborating providers. A manufacturer document alone supplies one vote.
+  // Preserve corroboration for table attribution. Expanded reviews only
+  // list unresolved conflicts; the original document stays accessible.
   function officialAgreementSources(column,note) {
     if (!note?.official?.trimVerified || flagged(note) ||
         (note.status!=="车企核实" && !["official","official-backfill"].includes(note.resolution?.kind))) return [];
@@ -16157,55 +16179,44 @@ const CarsCore = (() => {
   }
 
   function skuDetails(row, title) {
-    var details = document.createElement("details");
-    details.className = "sku-details";
-    var summary = document.createElement("summary");
-    renderEquipmentText(summary, title);
-    var status = auditSummary(row);
-    if (status) {
-      var audit = document.createElement("small");
-      audit.className = "sku-audit";
-      audit.textContent = status;
-      summary.appendChild(audit);
-    }
-    details.appendChild(summary);
-    var filled = false;
-    details.addEventListener("toggle", function () {
-      if (!details.open || filled) { return; }
-      filled = true;
-      var links = row[SKU_SOURCE_LINKS] || skuSourceLinks(row);
-      var list = document.createElement("ul");
-      list.className = "sku-source-links";
-      links.forEach(function (link) {
-        var item = document.createElement("li");
-        var anchor = document.createElement("a");
-        anchor.href = link.url;
-        anchor.target = "_blank";
-        anchor.rel = "noopener noreferrer";
-        anchor.textContent = link.source + " · 车款参数";
-        item.appendChild(anchor);
-        list.appendChild(item);
-      });
-      var linkedSources = new Set(links.map(function (link) { return link.source; }));
-      var missingSources = atomicSources(row["数据来源"]).filter(function (source) { return !linkedSources.has(source); });
-      missingSources.forEach(function (source) {
-        var missing = document.createElement("li");
-        missing.textContent = source + " · 暂无可确认的车款链接";
-        list.appendChild(missing);
-      });
-      if (!links.length && !missingSources.length) {
-        var unavailable = document.createElement("li");
-        unavailable.textContent = "暂无可确认的来源车款链接";
-        list.appendChild(unavailable);
+    const summary=document.createElement("summary");
+    renderEquipmentText(summary,title);
+    let links;
+    return CarsCore.variantDetails(document,{
+      summary, records:skuReviews(row), describeCount:n=>"⚠ "+n+" 项待核", renderIssue:disputeBlock,
+      sources:()=>{
+        links=row[SKU_SOURCE_LINKS] || skuSourceLinks(row);
+        const available=new Set(links.map(link=>link.source));
+        const nodes=links.map(link=>sourceAnchor(link.url,link.source+" · 车款参数"));
+        for (const name of atomicSources(row["数据来源"])) {
+          if (available.has(name)) continue;
+          const missing=document.createElement("span");
+          missing.textContent=name+" · 暂无可确认的车款链接";
+          nodes.push(missing);
+        }
+        if (!nodes.length) {
+          const empty=document.createElement("span");
+          empty.textContent="暂无可确认的来源车款链接";
+          nodes.push(empty);
+        }
+        return nodes;
+      },
+      extra:details=>{
+        batteryVariantReferences(details,row,links);
+        const references=skuReferences(row,links);
+        if (references.length) {
+          const list=document.createElement("ul");
+          list.className="sku-variant-links sku-reference-links";
+          for (const ref of references) {
+            const item=document.createElement("li");
+            item.appendChild(ref);
+            list.appendChild(item);
+          }
+          details.appendChild(list);
+        }
+        manufacturerTable(details,row);
       }
-      details.appendChild(list);
-      batteryVariantReferences(details, row, links);
-      manufacturerTable(details,row);
-      capabilityDetails(details,row);
-      capabilityDetails(details,row,true);
-      evidenceDetails(details, row);
     });
-    return details;
   }
 
   var clearCellSelection=null;
@@ -17289,67 +17300,46 @@ const CarsCore = (() => {
     els.cardList.textContent = "";
     var cardSnapshots = [];
     groups.slice(0, state.cardLimit).forEach(function (group, index) {
-      var card = document.createElement("article");
-      card.className = "series-card";
-      var expanded = state.expandedSeries.has(group.key);
-      var detailId = "series-models-" + index;
-      var toggle = document.createElement("button");
-      toggle.type = "button";
-      toggle.className = "series-card-toggle";
-      toggle.dataset.seriesKey = group.key;
-      toggle.setAttribute("aria-expanded", String(expanded));
-      toggle.setAttribute("aria-controls", detailId);
-      var title = document.createElement("h3");
-      title.textContent = group.name;
-      var count = document.createElement("small");
-      count.className = "series-match-count";
-      count.textContent = group.rows.length + " 款车型符合条件";
-      var indicator = document.createElement("span");
-      indicator.className = "series-expand-indicator";
-      indicator.setAttribute("aria-hidden", "true");
-      indicator.textContent = expanded ? "收起" : "查看型号";
-      toggle.appendChild(title);
-      toggle.appendChild(count);
-      toggle.appendChild(indicator);
-      card.appendChild(toggle);
-
-      // 全车系共性属性（品牌/级别等所有车型一致）只显示一行；
-      // 可能有区别的属性（能源/价格/加速/驱动/续航）在下方每车型分行显示。
-      var meta = document.createElement("div");
-      meta.className = "card-meta";
-      // 动态判定：筛选结果内全一致 -> 单值一行（共性）；数值有差异 -> 范围；
-      // 枚举有差异 -> 汇总枚举（如 纯电/插混）。
-      appendCardSummary(meta, group.rows, ["品牌", "级别", "能源类型", "官方指导价", "百公里加速(s)", "纯电续航(km)"]);
-      card.appendChild(meta);
-
-      var cardSnapshot = { meta: "", rows: [] };
+      const title=document.createElement("h3"), count=document.createElement("small");
+      title.textContent=group.name;
+      count.textContent=group.rows.length+" 款车型符合条件";
+      const meta=document.createElement("div");
+      meta.className="card-meta";
+      appendCardSummary(meta,group.rows,["品牌","级别","能源类型","官方指导价","百公里加速(s)","纯电续航(km)"]);
       function collectText(el) {
-        if (!el) { return ""; }
-        if (el._textContent) { return el._textContent; }
-        return Array.from(el.children || []).map(collectText).join("");
+        if (!el) return "";
+        if (el._textContent) return el._textContent;
+        return Array.from(el.children||[]).map(collectText).join("");
       }
-      if (meta) { cardSnapshot.meta = collectText(meta); }
-      if (expanded) {
-        var details = document.createElement("div");
-        details.className = "series-model-list";
-        details.id = detailId;
-        var skuTitles = formatCardGroupSkuTitles(group);
-        group.rows.forEach(function (row, rowIndex) {
-          var model = document.createElement("div");
-          model.className = "series-model-row";
-          var modelTitle = document.createElement("h4");
-          modelTitle.textContent = skuTitles[rowIndex];
-          var modelMeta = document.createElement("div");
-          modelMeta.className = "card-meta";
-          appendCardMeta(modelMeta, row, ["能源类型", "官方指导价", "百公里加速(s)", "驱动方式", "纯电续航(km)"]);
-          model.appendChild(modelTitle);
-          model.appendChild(modelMeta);
-          model.appendChild(skuDetails(row, "来源链接"));
-          details.appendChild(model);
-          if (modelMeta) { cardSnapshot.rows.push(collectText(modelTitle) + " " + collectText(modelMeta)); }
-        });
-        card.appendChild(details);
-      }
+      const cardSnapshot={meta:collectText(meta),rows:[]};
+      const card=CarsCore.seriesCard(document,{
+        id:"series-models-"+index, key:group.key, title, count, meta,
+        expanded:state.expandedSeries.has(group.key),
+        describe:open=>open?"收起":"查看型号",
+        onChange:open=>open ? state.expandedSeries.add(group.key) : state.expandedSeries.delete(group.key),
+        rows:()=>{
+          const titles=formatCardGroupSkuTitles(group);
+          return group.rows.map((row,i)=>{
+            const heading=document.createElement("h4"), summary=document.createElement("div");
+            const details=skuDetails(row,"来源链接");
+            const open=document.createElement("button");
+            open.type="button";
+            open.className="sku-toggle";
+            open.textContent=titles[i];
+            open.setAttribute("aria-expanded","false");
+            open.addEventListener("click",()=>{
+              details.open=!details.open;
+              open.setAttribute("aria-expanded",String(details.open));
+            });
+            details.ontoggle=()=>open.setAttribute("aria-expanded",String(details.open));
+            heading.appendChild(open);
+            summary.className="card-meta";
+            appendCardMeta(summary,row,["能源类型","官方指导价","百公里加速(s)","驱动方式","纯电续航(km)"]);
+            cardSnapshot.rows.push(collectText(heading)+" "+collectText(summary));
+            return CarsCore.variantRow(document,heading,[summary,details]);
+          });
+        }
+      });
       cardSnapshots.push(cardSnapshot);
       els.cardList.appendChild(card);
     });
@@ -18140,17 +18130,6 @@ const CarsCore = (() => {
       container.addEventListener("change", handleConditionChange);
       container.addEventListener("input", handleConditionInput);
       container.addEventListener("keydown", handleConditionKeydown);
-    });
-    els.cardList.addEventListener("click", function (event) {
-      var toggle = event.target.closest(".series-card-toggle");
-      if (!toggle) { return; }
-      var key = toggle.dataset.seriesKey;
-      if (state.expandedSeries.has(key)) {
-        state.expandedSeries.delete(key);
-      } else {
-        state.expandedSeries.add(key);
-      }
-      renderResultsOnly();
     });
     els.loadMoreCards.addEventListener("click", function () { state.cardLimit += 24; renderResultsOnly(); });
     if (els.cardSortSelect) {

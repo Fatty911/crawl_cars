@@ -1697,3 +1697,15 @@ th[data-parent] .col-header-text { border-inline-start: 2px solid #aad4d6; paddi
   #centerHero .center-count { justify-content: space-between; width: 100%; }
 
 }
+
+.series-model-row .sku-toggle {
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.series-model-row .sku-toggle:hover,
+.series-model-row .sku-toggle:focus-visible { text-decoration: underline; }

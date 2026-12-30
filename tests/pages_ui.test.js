@@ -457,7 +457,7 @@ function loadAppForTest(Clock = Date) {
     /\}\(\)\);\s*$/,
     `window.CARS_TEST_HOOKS = {
       pairedCatalogue, renderEquipmentText, renderFactCell, gridBounds, gridText, skuProviderConflict: skuProviderConflict,
-      skuDetails, marketKey: MARKET, restoreRangeCycles,
+      skuDetails, disputeBlock, capabilityFacts: row=>row[AUDIT].capabilities, marketKey: MARKET, restoreRangeCycles,
       modelPanel, profileMatches: (row,key)=>row[AUDIT].profileMatches?.get(key),
       atomicSources: typeof atomicSources === "function" ? atomicSources : undefined,
       fieldNotes: row => row[AUDIT].notes, flagged, capabilityVerdict, officialCapability, combineMakerFeeds, loadMakerFeed,
@@ -622,6 +622,9 @@ test("SKU expands in cards and table with exact source links only", () => {
   hooks.renderCards(groups);
   const cardDetails = descendants(elements.get("cardList")).find((node) => node.className === "sku-details");
   assert.equal(cardDetails.children[0].textContent, "来源链接");
+  const title = descendants(elements.get("cardList")).find(node=>node.className==="sku-toggle");
+  assert.equal(title.tagName,"BUTTON");
+  assert.equal(title.getAttribute("aria-expanded"),"false");
   hooks.state.mode = "table";
   hooks.renderTableBody(hooks.state.rows);
   for (const root of [elements.get("cardList"), elements.get("tableBody")]) {
@@ -1665,12 +1668,12 @@ test("Pages filter center groups models by series and uses price extrema as repr
   // 默认收起；点击展开后显示每车型差异行
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
 
-  elements.get("cardList").dispatch("click", { target: toggle });
+  toggle.dispatch("click");
   firstCard = elements.get("cardList").children[0];
   toggle = firstCard.children[0];
   assert.equal(toggle.getAttribute("aria-expanded"), "true");
   assert.equal(firstCard.children[2].children.length, 2);
-  assert.deepEqual(Array.from(firstCard.children[2].children, (item) => item.children[0].textContent), ["2026款 低配", "2026款 高配"]);
+  assert.deepEqual(Array.from(firstCard.children[2].children, (item) => item.children[0].children[0].textContent), ["2026款 低配", "2026款 高配"]);
 
   hooks.state.search = "S1";
   hooks.renderResultsOnly();
@@ -4179,7 +4182,7 @@ test("SPU card SKU titles strip redundant series prefix, unify leading year, and
   const bySeries = new Map();
   elements.get("cardList").children.forEach((card) => {
     const seriesTitle = card.children[0].children[0].textContent;
-    const skuTitles = Array.from(card.children[2].children, (item) => item.children[0].textContent);
+    const skuTitles = Array.from(card.children[2].children, (item) => item.children[0].children[0].textContent);
     bySeries.set(seriesTitle, skuTitles);
   });
   assert.deepEqual(bySeries.get("红旗天工05"), [
@@ -6981,14 +6984,47 @@ test("result count lives in the compact result card after scope and before sorti
   assert.ok(!page.slice(0,start).includes("当前结果"));
 });
 
-test("SKU expansion retains only provider anchors and disputed readings",()=>{
+test("SKU expansion merges a disputed field with scoped capability reports from another column",()=>{
   const {hooks:h}=catalogueApp();
+  h.initializeRows([{...row("仅汽车之家",2026,"样本"),车款ID:"12345"}]);
+  const car=h.state.rows[0], notes=h.fieldNotes(car), capabilities=h.capabilityFacts(car);
+  notes.clear(); capabilities.clear();
+  const a={source:"汽车之家",text:"●"}, b={source:"易车",text:"不支持"};
+  notes.set("座椅记忆",{status:"冲突",facts:[a,b,{source:"历史记录",text:"选装包待核"}]});
+  capabilities.set("seat_memory",[
+    {...a,label:"座椅记忆",positive:true},{...b,label:"座椅记忆",negative:true},
+    {source:"懂车帝",label:"前排座椅功能",text:"记忆",positive:true,proof:{scope:"仅驾驶位"}}
+  ]);
+  const detail=h.skuDetails(car,"车型");
+  detail.open=true;detail.dispatch("toggle");detail.dispatch("toggle");
+  const nodes=descendants(detail);
+  assert.equal(nodes.filter(n=>n.className==="fact-evidence").length,1);
+  assert.equal(nodes.filter(n=>n.className==="sku-audit")[0].textContent,"⚠ 1 项待核");
+  const lines=nodes.filter(n=>n.tagName==="DIV").map(n=>n.textContent);
+  assert.deepEqual(lines.slice(-4),["支持：汽车之家","不支持：易车","支持：懂车帝（仅驾驶位）","历史记录：选装包待核"]);
+  assert.equal(notes.get("座椅记忆").facts.length,3);
+});
+
+test("SKU expansion groups capability aliases without counting supporting records twice",()=>{
+  const {hooks:h}=catalogueApp();
+  const positive={source:"易车",positive:true,negative:false,label:"外后视镜记忆",text:"●"};
+  const facts=[positive,{...positive,label:"外后视镜功能",text:"电动折叠 / 后视镜记忆"},
+    {...positive,source:"车企"}, {...positive,source:"汽车之家",positive:false,negative:true,text:"不支持"}];
+  const group=h.disputeBlock({column:"外后视镜记忆",check:{facts}});
+  assert.deepEqual(group.children.slice(1).map(x=>x.textContent),["支持：易车、车企","不支持：汽车之家"]);
+  assert.equal(facts.length,4);
+});
+
+test("SKU expansion retains only provider anchors and disputed readings",()=>{
+  const {hooks:h,elements}=catalogueApp();
   h.initializeRows([{...row("仅懂车帝",2026,"甲"),懂车帝车型ID:"98765"}]);
   const r=h.state.rows[0], notes=h.fieldNotes(r);
   notes.clear();
   notes.set("轴距(mm)",{status:"原始记录",facts:[{source:"懂车帝",text:"2900"}]});
   notes.set("扬声器数量",{status:"冲突",facts:[{source:"懂车帝",text:"9"},{source:"汽车之家",text:"12"}],
     official:{url:"https://example.invalid/ref",date:"2026-12-17",value:"9"}});
+  notes.set("最高车速(km/h)",{status:"多源一致",facts:[{source:"懂车帝",text:"180"},{source:"易车",text:"180"}]});
+  notes.set("已核参数",{status:"车企核实",facts:[],resolution:{kind:"official",value:"100"}});
   r[h.marketKey]=[{field:"远程启动",date:"2026-12-17",url:"https://example.invalid/obs",source:"懂车帝",value:"支持"}];
   const details=h.skuDetails(r,"甲");details.open=true;details.dispatch("toggle");details.dispatch("toggle");
   const all=descendants(details),anchors=all.filter(x=>x.tagName==="A");
@@ -6996,7 +7032,21 @@ test("SKU expansion retains only provider anchors and disputed readings",()=>{
   assert.match(anchors[0].textContent,/懂车帝/);
   const text=all.map(n=>n.textContent).join(" ");
   assert.match(text,/1 项待核/);assert.match(text,/扬声器数量/);assert.match(text,/汽车之家：12/);
-  assert.doesNotMatch(text,/其他来源记录|官网对照|远程启动|2026-12-17|轴距/);
+  assert.doesNotMatch(text,/其他来源记录|官网对照|远程启动|2026-12-17|轴距|多源一致|车企核实|已核参数|最高车速/);
+  assert.equal(all.filter(e=>e.className==="fact-evidence").length,1);
+  assert.equal(all.filter(e=>e.textContent.endsWith("：9")).length,1);
+  const groups=h.groupRowsBySeries([r]);
+  h.state.expandedSeries.add(groups[0].key);
+  h.renderCards(groups);
+  const cardNodes=descendants(elements.get("cardList"));
+  const sku=cardNodes.find(el=>el.className==="sku-toggle");
+  const expanded=cardNodes.find(el=>el.className==="sku-details");
+  sku.dispatch("click");expanded.dispatch("toggle");
+  assert.equal(expanded.open,true);
+  assert.equal(sku.getAttribute("aria-expanded"),"true");
+  assert.equal(descendants(expanded).filter(el=>el.className==="fact-evidence").length,1);
+  sku.dispatch("click");expanded.dispatch("toggle");
+  assert.equal(sku.getAttribute("aria-expanded"),"false");
 });
 
 test("status-only metadata never creates a brown empty cell or a fake enum term",()=>{
@@ -7040,7 +7090,7 @@ test("full manufacturer panels bind the whole grade without requiring a turning 
     url:"https://cn.leapmotor.com/parameter-pk-web.html?platform=web&carTypeId=18",
     trims:[trim],checked:Math.floor(Date.now()/1000)};
   function run(overrides={},document=doc,digest=doc.sha256) {
-    const lines=[[energy,"57.8"],[speed,"165"],["天幕模式","柔光"],["手机互联映射","●"],
+    const lines=[[energy,"57.8"],[speed,"165"],["整车整备质量(kg)","1610"],["天幕模式","柔光"],["手机互联映射","●"],
       ["轮胎规格","225/45 R19(前轮) 235/45 R19(后轮)"],["套装 · 扬声器","○"]];
     h.state.trimFeeds=[{version:1,documents:[document],sheets:{[doc.id]:[digest,[[trim.name,trim.price,""]],lines]}}];
     h.initializeRows([{...car,...overrides}]);
@@ -7060,7 +7110,10 @@ test("full manufacturer panels bind the whole grade without requiring a turning 
   assert.ok(panel);
   panel.open=true;panel.dispatch("toggle");panel.dispatch("toggle");
   const nodes=descendants(panel), input=nodes.find(el=>el.tagName==="INPUT");
-  assert.equal(nodes.filter(el=>el.tagName==="DT").length,6);
+  assert.equal(nodes.filter(el=>el.tagName==="DT").length,5);
+  assert.equal(notes.get("整备质量(kg)").panelStatus,"一致");
+  assert.ok(!nodes.some(el=>el.tagName==="DT" && [speed,"整车整备质量(kg)"].includes(el.textContent)));
+  assert.doesNotMatch(nodes.map(el=>el.textContent).join(" "),/一致 \d+ 项/);
   input.value="柔光";input.dispatch("input");
   assert.deepEqual(nodes.filter(x=>x.tagName==="DT" && !x.hidden).map(x=>x.textContent),["天幕模式"]);
   for (const result of [run({车型名称:"2026款 500 旗舰版"}),run({能源类型:"增程式"}),
@@ -7098,7 +7151,7 @@ test("single platform turning radii require independent trim evidence and preser
     const links=()=>{
       const detail=h.skuDetails(r,r.车型名称);
       detail.open=true;detail.dispatch("toggle");
-      assert.ok(descendants(detail).some(x=>x.tagName==="B" && x.textContent===k+" · 多源一致"));
+      assert.ok(!descendants(detail).some(x=>x.textContent.includes("多源一致")));
       return descendants(detail).filter(x=>x.tagName==="A" && x.href===note.official.url);
     };
     assert.equal(links().length,1);
@@ -8739,7 +8792,8 @@ test("matching trim observations distinguish a grade pair, preserve history and 
   assert.equal(text,"● 3\n○ 5");assert.equal(note.resolution.kind,"trim");
   assert.ok(!h.flagged(note));assert.equal(note.facts.length,2);
   const exp=h.skuDetails(car,"甲");exp.open=true;exp.dispatch("toggle");
-  assert.ok(descendants(exp).some(n=>n.textContent.includes("汽车之家车款配置：● 3 / ○ 5")));
+  assert.ok(!descendants(exp).some(n=>n.textContent.includes("汽车之家车款配置：● 3 / ○ 5")));
+  assert.ok(descendants(exp).some(n=>n.tagName==="A" && n.href.includes("81536")));
   h.clearAllFilters();h.state.columnFilters={[k]:{operator:"range",min:"5",max:"5"}};
   assert.equal(h.getFilteredRows().length,1);
   for (const diff of [{车款ID:"81537"},{年款:"2025"},{品牌:"乙"},{车系:"乙"}]){
@@ -8816,8 +8870,8 @@ test("hybrid engine, traction and system outputs stay in distinct columns with t
   assert.ok(!h.flagged(h.fieldNotes(r).get(torque)));
   const panel=h.skuDetails(r,"展示");panel.open=true;panel.dispatch("toggle");
   const body=descendants(panel).map(n=>n.textContent).join(" ");
-  assert.match(body,/发动机最大功率\(kW\)：70/);
-  assert.match(body,/电动机总功率\(kW\)：160/);
+  assert.doesNotMatch(body,/发动机最大功率\(kW\)：70|电动机总功率\(kW\)：160/);
+  assert.ok(!descendants(panel).some(el=>el.className==="fact-evidence"));
   h.clearAllFilters();
   h.state.columnFilters={[power]:{operator:"range",min:"60",max:"75"}};
   assert.equal(h.getFilteredRows().length,1);
@@ -8879,7 +8933,7 @@ test("same-cycle fuel disagreements retain every reading, including explicit uni
   assert.deepEqual(Array.from(h.numericObservations(k,"WLTC:5.80L/100km · CLTC:4.7L/100km")),[5.8,4.7]);
 });
 
-test("Kia catalogue resolves a disputed number and exposes the source comparison without adding fields",async()=>{
+test("Kia catalogue retains resolved readings and their original link without repeating the verification",async()=>{
   const {hooks:h,elements,downloads}=catalogueApp();
   const field="最大扭矩(N·m)";
   const car={...row("仅易车",2027,"起亚K3 2027款 1.5L CVT舒适版"),品牌:"起亚",车系:"起亚K3",
@@ -8901,9 +8955,9 @@ test("Kia catalogue resolves a disputed number and exposes the source comparison
   assert.deepEqual(Array.from(h.numericObservations(field,sku[field])),[143.9]);
   const details=h.skuDetails(sku,"K3");details.open=true;details.dispatch("toggle");
   const summary=descendants(details).map(node=>node.textContent).join(" ");
-  assert.match(summary,/官网：143\.9/);
-  assert.match(summary,/懂车帝：144/);
-  assert.match(summary,/汽车之家：143\.9/);
+  assert.doesNotMatch(summary,/官网：143\.9|懂车帝：144|汽车之家：143\.9/);
+  assert.equal(descendants(details).filter(x=>x.tagName==="A" && x.href===doc.url).length,1);
+  assert.ok(!descendants(details).some(el=>el.className==="fact-evidence"));
   assert.doesNotMatch(summary,/待核/);
   h.exportCurrentJson(); h.exportCurrentCsv();
   assert.equal(JSON.parse(await downloads[0].text())[0][field],"143.9");
@@ -9747,8 +9801,8 @@ test("laser edition labels keep powertrain and chip variants distinct", () => {
     assert.equal(td.dataset.fieldSource,reading==="易车:5.8m" ? "多源一致" : "车企核实");
     const details=h.skuDetails(actual,actual.车型名称);
     details.open=true;details.dispatch("toggle");
-    assert.equal(descendants(details).some(x=>x.tagName==="B" && x.textContent===radius+" · 多源一致"),
-      reading==="易车:5.8m");
+    assert.ok(!descendants(details).some(x=>x.textContent.includes("多源一致")));
+    assert.ok(descendants(details).some(x=>x.tagName==="A" && x.href===note.official.url));
   }
   for (const name of ["680Ultra激光版","680Ultra+版"]) {
     h.initializeRows([{...car,车型名称:name,[field]:"汽车之家:高通骁龙8295P|易车:高通骁龙8295*2"}]);
@@ -10910,7 +10964,7 @@ test("card and table SKU naming stays uniform across powertrain-suffixed SPUs (M
   for (const card of elements.get("cardList").children) {
     const spu = card.children[0].children[0].textContent;
     const detail = card.children[2];
-    const titles = detail ? detail.children.map(node => node.children[0].textContent) : [];
+    const titles = detail ? detail.children.map(node => node.children[0].children[0].textContent) : [];
     bySpu.set(spu, titles);
   }
 
@@ -10947,7 +11001,7 @@ test("card and table SKU naming stays uniform across powertrain-suffixed SPUs (M
   h.state.expandedSeries.add(syntheticMultiEnergy.key);
   h.renderCards([syntheticMultiEnergy]);
   const multiCard = elements.get("cardList").children[0];
-  const multiTitles = multiCard.children[2].children.map(node => node.children[0].textContent).sort();
+  const multiTitles = multiCard.children[2].children.map(node => node.children[0].children[0].textContent).sort();
   assert.deepEqual(
     multiTitles,
     ["DM-i 2025款 112KM 尊贵型", "EV 2025款 520KM 豪华型"],
