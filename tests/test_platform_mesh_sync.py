@@ -150,6 +150,8 @@ class PlatformMeshSyncTests(unittest.TestCase):
             "https://cars3.jiucai.eu.org/filter_conditions.json": b"{}",
             "https://cars3.jiucai.eu.org/data/manifest.json": json.dumps({"rowCount": 99, "date": "2026-11-28"}).encode(),
         }
+        for origin in pages_mesh_reconcile.SITES.values():
+            responses[origin + "/oem-trims-live.json"] = b'{"version":1,"documents":[]}'
         report = pages_mesh_reconcile.compare_sites(fetch=lambda url: responses[url])
         self.assertFalse(report["in_sync"])
         self.assertEqual(report["drifted"]["cloudflare"], ["asset:/app.js"])
@@ -162,6 +164,25 @@ class PlatformMeshSyncTests(unittest.TestCase):
             self.assertEqual(run_mock.call_args.args[0], ["gh", "workflow", "run", "vercel-pages.yml",
                                                         "--repo", "Fatty911/crawl_cars", "--ref", "main",
                                                         "-f", "release_tag=cnb-data-1"])
+
+    def test_pages_mesh_recovers_an_outdated_manufacturer_feed_even_with_identical_release(self) -> None:
+        def fetch(url):
+            if url.endswith("/data/manifest.json"):
+                return b'{"rowCount":100,"date":"20261230"}'
+            if url.endswith("/oem-trims-live.json"):
+                stale = url.startswith(pages_mesh_reconcile.SITES["cloudflare"] + "/")
+                doc = {"id": "mg:mg88", "seriesFacts": [] if stale else [{"value": "0.24"}]}
+                return json.dumps({"version": 1, "documents": [doc]}).encode()
+            return b"same"
+
+        report = pages_mesh_reconcile.compare_sites(fetch=fetch)
+        self.assertFalse(report["in_sync"])
+        self.assertEqual(report["drifted"], {"cloudflare": ["asset:/oem-trims-live.json"]})
+        with patch.object(pages_mesh_reconcile.subprocess, "run") as run:
+            tasks = pages_mesh_reconcile.dispatch_reconcile(report, "Fatty911/crawl_cars", "cnb-data-1")
+            self.assertEqual(tasks, ["cnb-pages.yml"])
+            run.assert_called_once()
+            self.assertIn("target=cloudflare", run.call_args.args[0])
 
     def test_overlay_pages_frontend_stamps_meta_and_preserves_manifest(self) -> None:
         fake_repo = self.root / "repo"

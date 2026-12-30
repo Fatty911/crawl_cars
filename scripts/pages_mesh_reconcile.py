@@ -18,7 +18,9 @@ SITES = {
     "cloudflare": "https://cars2.jiucai.eu.org",
     "vercel": "https://cars3.jiucai.eu.org",
 }
-FRONTEND_ASSETS = ("/index.html", "/app.js", "/styles.css", "/filter_conditions.json")
+# The manufacturer feed is refreshed outside the immutable data manifest.
+# Equal frontend and release hashes alone can hide missing manufacturer facts.
+FRONTEND_ASSETS = ("/index.html", "/app.js", "/styles.css", "/filter_conditions.json", "/oem-trims-live.json")
 
 
 def fetch_url(url: str, timeout: int = 25) -> bytes:
