@@ -153,12 +153,15 @@ class PlatformMeshSyncTests(unittest.TestCase):
         report = pages_mesh_reconcile.compare_sites(fetch=lambda url: responses[url])
         self.assertFalse(report["in_sync"])
         self.assertEqual(report["drifted"]["cloudflare"], ["asset:/app.js"])
-        self.assertEqual(report["drifted"]["codeberg"], ["manifest"])
+        self.assertEqual(report["drifted"]["vercel"], ["manifest"])
 
         with patch.object(pages_mesh_reconcile.subprocess, "run") as run_mock:
             triggered = pages_mesh_reconcile.dispatch_reconcile(report, "Fatty911/crawl_cars", latest_tag="cnb-data-1")
-            self.assertEqual(triggered, ["cnb-pages.yml", "codeberg-pages.yml"])
+            self.assertEqual(triggered, ["cnb-pages.yml", "vercel-pages.yml"])
             self.assertEqual(run_mock.call_count, 2)
+            self.assertEqual(run_mock.call_args.args[0], ["gh", "workflow", "run", "vercel-pages.yml",
+                                                        "--repo", "Fatty911/crawl_cars", "--ref", "main",
+                                                        "-f", "release_tag=cnb-data-1"])
 
     def test_overlay_pages_frontend_stamps_meta_and_preserves_manifest(self) -> None:
         fake_repo = self.root / "repo"

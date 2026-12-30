@@ -35,8 +35,8 @@ STATE_ROOT = Path("/var/lib/crawl-cars/aws-pipeline")
 WORKFLOW = "remerge-and-publish.yml"
 PAGE_MIRRORS = {
     "cloudflare": ("cnb-pages.yml", "cloudflare-pages", ("https://cars2.jiucai.eu.org/",)),
-    "codeberg": ("codeberg-pages.yml", "codeberg-pages",
-                 ("https://cars3.jiucai.eu.org/", "https://xuerui911.codeberg.page/crawl-cars/")),
+    "vercel": ("vercel-pages.yml", "vercel",
+               ("https://cars3.jiucai.eu.org/", "https://crawl-cars-jiucai.vercel.app/")),
 }
 GITLAB_PAGES_BASE = "https://crawl-cars-5b0684.gitlab.io/"
 CNB_ACCEPTANCE_STAGES = ("验收AWS原始镜像（不爬取、不自驱修复）", "验收已处理 Pages 制品")

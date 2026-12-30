@@ -2,7 +2,7 @@ name: AI Auto Fix Monitor
 
 # 配额耗尽期的旁路链红线通道。
 #
-# 监视全部启用的链。已停用的爬虫和 Codeberg 发布链不参与。
+# 监视全部启用的链。已停用的爬虫不参与。
 # 只在 conclusion=failure 时触发（去掉原来 `|| success` 的过度触发）。
 # GitHub 侧没有 NPC 执行器，这一腿不假装修复：把红的证据固定成 Issue，
 # 修复由 CNB 的 npc 免费角色接手。覆盖关系由 scripts/check_red_channel_coverage.py
@@ -10,7 +10,7 @@ name: AI Auto Fix Monitor
 
 on:
   workflow_run:
-    workflows: ["AWS 原始批次自动补处理", "重合并并发布（不爬取）", "Deploy verified CNB Pages", "部署前端展示", "Pages 跨平台巡检与自动对齐", "Markdown privacy (candidate)", "Runtime proxy cache guard", "CI"]
+    workflows: ["AWS 原始批次自动补处理", "重合并并发布（不爬取）", "Deploy verified CNB Pages", "Deploy verified Vercel Pages", "部署前端展示", "Pages 跨平台巡检与自动对齐", "Markdown privacy (candidate)", "Runtime proxy cache guard", "CI"]
     types: [completed]
 
 permissions:

@@ -16,7 +16,7 @@ from typing import Any
 SITES = {
     "github": "https://cars.jiucai.eu.org",
     "cloudflare": "https://cars2.jiucai.eu.org",
-    "codeberg": "https://cars3.jiucai.eu.org",
+    "vercel": "https://cars3.jiucai.eu.org",
 }
 FRONTEND_ASSETS = ("/index.html", "/app.js", "/styles.css", "/filter_conditions.json")
 
@@ -97,12 +97,13 @@ def dispatch_reconcile(report: dict[str, Any], repo: str, latest_tag: str = "") 
             cmd.extend(["-f", f"release_tag={latest_tag}"])
         subprocess.run(cmd, check=True)
         triggered.append("cnb-pages.yml")
-    if "codeberg" in targets:
-        cmd = ["gh", "workflow", "run", "codeberg-pages.yml", "--repo", repo, "--ref", "main"]
-        if latest_tag:
-            cmd.extend(["-f", f"release_tag={latest_tag}"])
+    if "vercel" in targets:
+        if not latest_tag:
+            raise ValueError("Vercel reconciliation requires an exact verified release")
+        cmd = ["gh", "workflow", "run", "vercel-pages.yml", "--repo", repo, "--ref", "main",
+               "-f", f"release_tag={latest_tag}"]
         subprocess.run(cmd, check=True)
-        triggered.append("codeberg-pages.yml")
+        triggered.append("vercel-pages.yml")
     return triggered
 
 

@@ -1,0 +1,175 @@
+name: Deploy verified Vercel Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/vercel-pages.yml'
+      - 'scripts/vercel_pages.py'
+      - 'deploy/oem/api/oem.py'
+      - 'deploy/oem/requirements.txt'
+      - 'deploy/oem/vercel.json'
+  workflow_run:
+    workflows: ["重合并并发布（不爬取）", "部署前端展示"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Exact verified processing release
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: crawl-cars-vercel-production
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Verify and package release
+    if: >-
+      github.repository == 'Fatty911/crawl_cars' && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      authorized: ${{ steps.access.outputs.authorized }}
+      digest: ${{ steps.bundle.outputs.digest }}
+      release: ${{ steps.bundle.outputs.release }}
+    steps:
+      - uses: actions/checkout@main
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@main
+        with:
+          python-version: "3.12"
+      - name: Check publishing availability
+        id: access
+        env:
+          CONFIGURED: ${{ secrets.VERCEL_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          echo "authorized=$CONFIGURED" >> "$GITHUB_OUTPUT"
+          if [[ "$CONFIGURED" != true ]]; then
+            echo "::warning::VERCEL_TOKEN is missing. This run can validate the package only."
+            echo "### Vercel NOT deployed — configure VERCEL_TOKEN and rerun." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Restore verified manufacturer tables
+        uses: actions/cache/restore@main
+        with:
+          path: .oem-state/trims.json
+          key: oem-trim-tables-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: oem-trim-tables-v1-
+      - name: Restore public OEM feed
+        uses: actions/cache/restore@main
+        with:
+          path: .oem-state/previous.json
+          key: oem-status-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: oem-status-v1-
+      - name: Install archive verifier dependencies
+        run: python -m pip install requests
+      - name: Download and verify immutable Pages release
+        id: bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run && "${{ github.event.workflow_run.name }}" == "重合并并发布（不爬取）" ]]; then
+            RELEASE_TAG=$(python scripts/download_verified_release.py --repo "$GITHUB_REPOSITORY" \
+              --workflow-run-id "$SOURCE_RUN_ID" --workflow-run-attempt "$SOURCE_RUN_ATTEMPT" --print-tag)
+          elif [[ -z "${RELEASE_TAG:-}" ]]; then
+            RELEASE_TAG=$(python scripts/download_verified_release.py --repo "$GITHUB_REPOSITORY" --no-legacy --require-immutable --print-tag)
+          fi
+          export RELEASE_TAG
+          [[ "$RELEASE_TAG" =~ ^cnb-data-[0-9]{8}-remerged-verified-r[1-9][0-9]*a[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > release-metadata.json
+          python scripts/download_verified_release.py --repo "$GITHUB_REPOSITORY" --no-legacy --require-immutable --tag "$RELEASE_TAG" --dir release
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from scripts.publish_github_release import file_hash
+          metadata = json.loads(Path("release-metadata.json").read_bytes())
+          if (metadata.get("tag_name") != os.environ["RELEASE_TAG"]
+                  or metadata.get("immutable") is not True or metadata.get("draft") is not False
+                  or metadata.get("prerelease") is not False):
+              raise ValueError("Vercel input must be an immutable published release")
+          for name in ("manifest.json", "verified-site.zip"):
+              assets = [asset for asset in metadata["assets"] if asset["name"] == name]
+              file = Path("release") / name
+              if len(assets) != 1 or assets[0]["size"] != file.stat().st_size or assets[0].get("digest") != "sha256:" + file_hash(file):
+                  raise ValueError("verified release asset bytes mismatch: " + name)
+          PY
+          python scripts/prepare_cnb_pages.py --archive release/verified-site.zip --manifest release/manifest.json --site verified-site
+          python scripts/overlay_pages_frontend.py --site verified-site --manifest release/manifest.json --restore-oem
+          python -m scripts.vercel_pages stage --site verified-site --target "$RUNNER_TEMP/vercel-site" \
+            --release "$RELEASE_TAG" --manifest release/manifest.json
+          tar -C "$RUNNER_TEMP/vercel-site" -czf "$RUNNER_TEMP/vercel-site.tgz" public api requirements.txt vercel.json
+          echo "digest=$(sha256sum "$RUNNER_TEMP/vercel-site.tgz" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          echo "release=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+      - name: Transfer only the verified deployment payload
+        if: steps.access.outputs.authorized == 'true'
+        uses: actions/upload-artifact@main
+        with:
+          name: vercel-site-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/vercel-site.tgz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    name: Publish and verify both Vercel domains
+    needs: prepare
+    if: needs.prepare.outputs.authorized == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@main
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@main
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@main
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@main
+        with:
+          name: vercel-site-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}
+      - name: Validate transport and install pinned CLI
+        env:
+          DIGEST: ${{ needs.prepare.outputs.digest }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$DIGEST" "$RUNNER_TEMP/vercel-site.tgz" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/vercel-site"
+          tar --no-same-owner -xzf "$RUNNER_TEMP/vercel-site.tgz" -C "$RUNNER_TEMP/vercel-site"
+          npm install --global --ignore-scripts --no-fund --no-audit vercel@69.11.0
+          vercel --version
+      - name: Refuse obsolete code or a superseded automatic release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            python -m pip install requests
+            test "$(python scripts/download_verified_release.py --repo "$GITHUB_REPOSITORY" --no-legacy --require-immutable --print-tag)" = "$RELEASE_TAG"
+          fi
+      - name: Deploy to the existing cars3 project
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: python -m scripts.vercel_pages deploy --target "$RUNNER_TEMP/vercel-site"
+      - name: Verify Vercel custom domain, project alias and OEM endpoint
+        run: python -m scripts.vercel_pages verify --target "$RUNNER_TEMP/vercel-site"

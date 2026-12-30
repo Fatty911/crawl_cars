@@ -799,18 +799,19 @@ class ProcessingTests(unittest.TestCase):
 
 
 class PublicPagesMirrorTests(unittest.TestCase):
-    def test_mirror_completion_requires_both_codeberg_sites_and_exact_release(self):
+    def test_mirror_completion_requires_both_vercel_domains_and_exact_release(self):
         source = "cnb-data-20261112-remerged-verified-r42a1"
         state = {"tag": TAG, "raw_manifest_sha256": "c" * 64, "dispatch": {
             "status": "accepted", "processed_release": source, "pages_manifest_sha256": "d" * 64,
             "row_count": 1, "filtered_row_count": 1,
         }}
         manifest = {"rowCount": 1, "filteredRowCount": 1, "publication": {
-            "platform": "codeberg-pages", "sourceVerifiedRelease": source,
+            "platform": "vercel", "sourceVerifiedRelease": source,
             "sourceManifestSha256": "d" * 64,
         }, "provenance": {"awsRawRelease": TAG, "awsRawProducerCommit": PRODUCER,
                          "awsRawManifestSha256": "c" * 64}}
-        _, _, sites = pipeline.PAGE_MIRRORS["codeberg"]
+        _, _, sites = pipeline.PAGE_MIRRORS["vercel"]
+        self.assertEqual(sites, ("https://cars3.jiucai.eu.org/", "https://crawl-cars-jiucai.vercel.app/"))
         current = {sites[0]: manifest, sites[1]: {**manifest, "publication": {}}}
         calls, saves = [], []
 
@@ -821,7 +822,7 @@ class PublicPagesMirrorTests(unittest.TestCase):
             return json.dumps(current[url.removesuffix("data/manifest.json")]).encode()
 
         def advance():
-            pipeline.advance_public_page_mirrors(state, ["codeberg"], PRODUCER,
+            pipeline.advance_public_page_mirrors(state, ["vercel"], PRODUCER,
                                                 lambda: saves.append(copy.deepcopy(state)), get_page)
 
         with patch.object(pipeline, "verify_page_data", return_value={"data": "ok"}):
