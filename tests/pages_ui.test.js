@@ -3798,6 +3798,47 @@ test("bound independent PCauto editions may reconcile grade aliases but not revi
   assert.ok(!check([a,b,{...a,车款ID_汽车之家:"402"}])?.sources.has("汽车之家"));
 });
 
+test("a dated PCauto column separates a repeated legacy ID from the owner's native ID",()=>{
+  const {hooks:h}=catalogueApp();
+  const dimensions={"长(mm)":"4900","宽(mm)":"1810","高(mm)":"1470","轴距(mm)":"2850"};
+  const profile={上市时间:"2026-05",能源类型:"纯电动",驱动方式:"前置前驱","整备质量(kg)":"1580","座位数(个)":"5"};
+  const spec={...dimensions,...profile,车款ID:"9012","纯电续航(km)":"CLTC:520 · WLTC:410"};
+  const original=Object.freeze({...row("仅汽车之家",2026,"2026款 520Pro"),...spec,车款ID_汽车之家:"9012"});
+  const echo=Object.freeze({...row("懂车帝 + 汽车之家 + 易车",2026,"2026款 520Pro"),...spec,车款ID_懂车帝:"8021"});
+  const ref={id:"9033",seriesId:"806",series:"测试车系",name:"520Pro",year:"2026",day:"2026-10-20",
+    sha256:"d".repeat(64),price:"20",features:{远程启动:"●",自动大灯:"○"},values:{},dimensions,profile};
+  const direct={source:"汽车之家",id:"9012",seriesId:"100",series:"测试车系",year:"2026",price:"20",
+    name:"520Pro",sha256:"b".repeat(64),values:{...dimensions,远程启动:"●",自动大灯:"●"}};
+  function verify(cars,records=[ref]) {
+    h.state.conditionProfiles={version:1,records};
+    h.state.conditionFeed={version:1,observedOn:"2026-10-20",records:[direct]};
+    h.initializeRows(cars);
+    const target=h.state.rows.find(r=>r.车款ID_懂车帝);
+    assert.ok(target);
+    return h.capabilityVerdict(target,"auto_headlight");
+  }
+  for (const rows of [[original,echo],[echo,original]]) {
+    const check=verify(rows);
+    assert.equal(h.state.rows.length,2);
+    assert.equal(check?.status,"多源一致");
+    assert.deepEqual([...check.sources].sort(),["汽车之家","太平洋汽车"].sort());
+    assert.equal(check.facts.find(f=>f.source==="汽车之家").proof.id,"9012");
+    assert.equal(check.facts.find(f=>f.source==="太平洋汽车").text,"○");
+    assert.equal(h.state.rows.find(r=>r.车款ID_懂车帝).车款ID_汽车之家,undefined);
+  }
+  assert.ok(!verify([original,echo],[])?.sources.has("汽车之家"));
+  for (const patch of [{数据来源:"仅懂车帝"},{数据来源:"懂车帝 + 非汽车之家 + 易车"},{数据来源:"懂车帝 + 汽车之家(车系级) + 易车"},
+    {车款ID_懂车帝:"9012"},{"电池容量(kWh)":"70|81"},{"纯电续航(km)":"CLTC:410 · WLTC:520"}]) {
+    assert.ok(!verify([original,{...echo,...patch}])?.sources.has("汽车之家"),JSON.stringify(patch));
+  }
+  for (const change of [{车型名称:"2026款 520Pro 改款"},{"整备质量(kg)":"1600"},{上市时间:"2026-06"}]) {
+    assert.ok(!verify([original,{...echo,...change}])?.sources.has("汽车之家"),JSON.stringify(change));
+  }
+  assert.ok(!verify([original,echo,{...original,车款ID_汽车之家:"9013",车款ID:"9013"}])?.sources.has("汽车之家"));
+  assert.equal(original.车款ID,"9012");
+  assert.equal(echo.车款ID,"9012");
+});
+
 test("48V model profile matching reconciles only the independently confirmed fuel spelling",()=>{
   const {hooks:h}=catalogueApp();
   const dimensions={"长(mm)":"4780","宽(mm)":"1870","高(mm)":"1610","轴距(mm)":"2880"};
