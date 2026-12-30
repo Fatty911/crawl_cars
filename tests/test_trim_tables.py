@@ -502,6 +502,93 @@ def test_mg_menu_timeout_still_refreshes_live_series_facts_for_carried_over_mg_d
     )]
 
 
+def _mg_series_site():
+    return {"data/carconfigmenu.json": b'[{"modal":"mg88","name":"MG88"}]',
+            "data/carconfig-mg88.json": json.dumps(dict(json.loads(mg_data()), title="MG88")).encode(),
+            "faq/index.html": ('<div class="doc-index-group"><a href="/faq/mg-mg88-aero.html">'
+                               'MG88风阻系数是多少？</a></div>').encode(),
+            "faq/mg-mg88-aero.html": _mg_answer("MG88", "mg-mg88-aero", "MG88风阻系数约0.24Cd。"),
+            "": b"<html></html>"}
+
+
+def test_mg_checks_answers_before_unrelated_tasks_use_the_rest_of_the_budget(monkeypatch):
+    clock = [0]
+    monkeypatch.setattr(tables.time, "monotonic", lambda: clock[0])
+    site = _mg_series_site()
+
+    def fetch(url):
+        if url.startswith(tables.MG):
+            return site[url.removeprefix(tables.MG)]
+        clock[0] += 211
+        raise TimeoutError()
+
+    result = tables.refresh(fetch=fetch, total_budget=210, max_workers=1)
+    assert clock[0] >= 210
+    assert result["documents"][0]["seriesFacts"][0]["value"] == "0.24"
+    assert result["documents"][0]["seriesFactChecks"] == {"风阻系数(Cd)": result["checked"]}
+
+
+@pytest.mark.parametrize("source", ["faq/index.html", "faq/mg-mg88-aero.html"])
+def test_mg_series_outage_keeps_original_timestamp_and_never_renews_stale_evidence(monkeypatch, source):
+    now = [1800000000]
+    monkeypatch.setattr(tables.time, "time", lambda: now[0])
+    site = _mg_series_site()
+
+    def fetch(url):
+        result = site.get(url.removeprefix(tables.MG), b"{}")
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    original = tables.refresh(fetch=fetch)
+    first = original["documents"][0]
+    site[source] = TimeoutError()
+    prior = original
+    for days in (1, 6, 7):
+        now[0] = original["checked"] + days * tables.DAY
+        prior = tables.refresh(previous=prior, fetch=fetch)
+        doc = prior["documents"][0]
+        key = "mgfacts:index" if source == "faq/index.html" else "mgfacts:" + source
+        assert doc["checked"] == now[0] and prior["pending"][key] == "TimeoutError"
+        if days < 7:
+            assert doc["seriesFacts"] == first["seriesFacts"]
+            assert doc["seriesFactChecks"] == first["seriesFactChecks"]
+        else:
+            assert "seriesFacts" not in doc and "seriesFactChecks" not in doc
+
+    now[0] = original["checked"] + tables.DAY
+    deferred = tables.refresh(previous=original, fetch=fetch, total_budget=0)
+    assert deferred["pending"]["mgfacts:index"] == "budget"
+    assert deferred["documents"][0]["seriesFactChecks"] == first["seriesFactChecks"]
+    site["data/carconfig-mg88.json"] += b" "
+    assert "seriesFacts" not in tables.refresh(previous=original, fetch=fetch)["documents"][0]
+
+
+@pytest.mark.parametrize("change", ["http_403", "http_429", "http_404", "removed", "changed", "conflict"])
+def test_mg_never_restores_a_withdrawn_refused_or_contradicted_claim(change):
+    site = _mg_series_site()
+
+    def fetch(url):
+        data = site.get(url.removeprefix(tables.MG), b"{}")
+        if isinstance(data, Exception):
+            raise data
+        return data
+
+    original = tables.refresh(fetch=fetch)
+    assert original["documents"][0]["seriesFacts"]
+    if change == "removed":
+        site["faq/index.html"] = b"<html></html>"
+    elif change == "changed":
+        site["faq/mg-mg88-aero.html"] = _mg_answer("MG88", "mg-mg88-aero", "MG88风阻系数仅限特定版本。")
+    elif change == "conflict":
+        site["faq/index.html"] += site["faq/index.html"].replace(b"-aero", b"-other")
+        site["faq/mg-mg88-other.html"] = _mg_answer("MG88", "mg-mg88-other", "MG88风阻系数约0.26Cd。")
+    else:
+        site["faq/mg-mg88-aero.html"] = ValueError(change)
+    result = tables.refresh(previous=original, fetch=fetch)
+    assert "seriesFacts" not in result["documents"][0]
+
+
 def test_mg_optional_probes_are_bounded_and_only_use_remaining_budget(monkeypatch):
     clock = [0]
     monkeypatch.setattr(tables.time, "monotonic", lambda: clock[0])

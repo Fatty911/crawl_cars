@@ -13150,10 +13150,14 @@ const CarsCore = (() => {
           !officialScalar(fact.field,fact.value) || typeof fact.url!=="string" ||
           !/^[a-f0-9]{64}$/.test(fact.sha256) || typeof fact.qualifier!=="string" ||
           !/^[\u4e00-\u9fff，]{0,36}$/.test(fact.qualifier)) { return false; }
+      // Trim tables and FAQ answers can have different observation times.
+      var checked=doc.seriesFactChecks===undefined ? doc.checked : doc.seriesFactChecks?.[fact.field];
+      var now=Math.floor(Date.now()/1000);
+      if (!Number.isInteger(checked) || checked>now+300 || now-checked>=7*86400) { return false; }
       var faq=/^https:\/\/www\.saicmg\.com\/faq\/mg-([a-z0-9]+)-[a-z0-9_-]{1,80}\.html$/.exec(fact.url);
       if (faq) {
         return faq[1]===model && /^20\d\d-\d\d-\d\d$/.test(fact.date) &&
-          Date.parse(fact.date)<=doc.checked*1000+86400000;
+          Date.parse(fact.date)<=checked*1000+86400000;
       }
       var vehicle=/^https:\/\/www\.saicmg\.com\/vehicles\/[a-z0-9_-]{2,24}\/([a-z0-9_-]{2,24})\.html$/.exec(fact.url);
       return vehicle && vehicle[1]===model && fact.date==="";

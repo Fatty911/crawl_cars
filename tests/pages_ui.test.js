@@ -9531,11 +9531,11 @@ test("official FAQ evidence stays qualified, bound to its series and out of nume
   const fact={field:key,value:"0.23",url,qualifier:"约",date:"2026-09-11",sha256:"d".repeat(64)};
   const source={...row("仅汽车之家",2026,"MG 88 2026款 旗舰版"),品牌:"名爵",车系:"MG 88",
     "长(mm)":"4880","宽(mm)":"1890","官方指导价":"16万"};
-  function check(facts,patch={}) {
+  function check(facts,patch={},seriesFactChecks) {
     const {hooks:h}=catalogueApp();
     h.state.trimFeeds=[{version:1,documents:[{
       id:"mg:mg88",title:"MG 88",series:"MG 88",year:"2026",checked:now,sha256:"a".repeat(64),
-      url:"https://www.saicmg.com/configure.html?vehicle=mg88",seriesFacts:facts,
+      url:"https://www.saicmg.com/configure.html?vehicle=mg88",seriesFacts:facts,seriesFactChecks,
       trims:[{name:"旗舰版",price:"16",values:{"长(mm)":"4880","宽(mm)":"1890"}}]
     }]}];
     h.initializeRows([{...source,...patch}]);
@@ -9555,6 +9555,10 @@ test("official FAQ evidence stays qualified, bound to its series and out of nume
   details.open=true;details.dispatch("toggle");
   assert.ok(descendants(details).some(e=>e.tagName==="A" && e.href===url));
   assert.equal(check([fact],{[key]:"0.26"}).r[key],"0.26");
+  assert.equal(check([fact],{},{[key]:now-600}).n.status,"车企核实");
+  for (const stamp of [now-7*86400,now+600,undefined]) {
+    assert.notEqual(check([fact],{},{[key]:stamp}).n?.status,"车企核实");
+  }
   for (const facts of [[{...fact,url:url.replace("mg88","mg8")}],[{...fact,url:url.replace(".com/",".com.example/")}],
     [{...fact,value:"0.03"}],[fact,{...fact,value:"0.24"}]]) {
     assert.notEqual(check(facts).n?.status,"车企核实");
