@@ -4793,7 +4793,7 @@ const CarsCore = (() => {
     }
     var energy=energyClassOf(profileEnergy(info));
     if (energy==="bev") out=out.replace(/纯电版?/g,"");
-    else if (energy==="reev") out=out.replace(/增程版?/g,"");
+    else if (energy==="erev") out=out.replace(/增程版?/g,"");
     else if (energy==="phev") out=out.replace(/插电混动|插混|phev|dm-?i/g,"");
     else if (energy==="hev") out=out.replace(/智能电混双擎|双擎/g,"");
     var drive=driveClassOf(info["驱动方式"]);
@@ -4845,6 +4845,15 @@ const CarsCore = (() => {
     if (info["发动机最大功率(kW)"] && !unreported(row["发动机最大功率(kW)"])) {
       out=out.replace(/(?<!\d)\d\.\d[tl](?=xwd|[^a-z]|$)/g,"");
     }
+    // Keep the number of each revision and the exact drivetrain. A missing
+    // revision, sport designation or performance suffix is not equivalent.
+    out=out.replace(/^第?([二三四五六七八九])次改款/,"改款$1");
+    if (row["品牌"]==="奔驰" && driveClassOf(info["驱动方式"])==="awd") {
+      if (/^奔驰(?:gl[ace]|gle|gls)轿跑$/.test(series)) out=out.replace(/轿跑suv/,"");
+      if (series==="奔驰eqesuv") out=out.replace(/^eqesuv(?=\d{3}4matic)/,"");
+      out=out.replace(/^((?:改款[二三四五六七八九]?)?[a-z]{1,4}\d{3}l?)(运动版|运动型|时尚型|豪华型)4matic$/,
+        (_,model,grade)=>model+"4matic"+grade);
+    }
     out=out.replace(/[-·]/g,"");
     if (out.length>2 && out.endsWith("版")) out=out.slice(0,-1);
     return out.length>=2 ? out : "";
@@ -4895,8 +4904,14 @@ const CarsCore = (() => {
         (/柴油/.test(rowFuel) && /汽油/.test(profFuel)) || (/汽油/.test(rowFuel) && /柴油/.test(profFuel))) return false;
     if (contraryProfile(row,info)) return false;
     var range=info["CLTC纯电续航(km)"];
-    if (range && /\d{2,4}km/i.test(row["车型名称"]) &&
-        !String(row["纯电续航(km)"]).split(/\s*[·|/]\s*/).includes("CLTC:"+range)) return false;
+    var rangeText=String(row["纯电续航(km)"] || "");
+    var verifiedRange=range && rangeText.split(/\s*[·|/]\s*/).includes("CLTC:"+range);
+    var namedDistance=/^\d{2,4}$/.test(range) && new RegExp("(?<!\\d)"+range+"km","i");
+    // Two identical model names can quote the same distance without the
+    // local row specifying its cycle. Do not promote the unlabelled range.
+    var bothNamed=namedDistance && namedDistance.test(cleanText(row["车型名称"])) && namedDistance.test(cleanText(ref.name));
+    if (range && /\d{2,4}km/i.test(row["车型名称"]) && !verifiedRange &&
+        !(bothNamed && rangeText===range)) return false;
     var title=cleanText(row["车型名称"]), original=cleanText(row["车系"]);
     if (title.startsWith(original)) title=title.slice(original.length);
     var a=profileTrim(refSeries,title,ref.year,ref.price,info);
@@ -4905,7 +4920,19 @@ const CarsCore = (() => {
     if (!allowCanonical || !a || !b) return false;
     var ca=canonicalProfileTrim(refSeries,a,info,row,b);
     var cb=canonicalProfileTrim(refSeries,b,info,row,a);
-    return !!ca && ca===cb;
+    if (!ca || !cb) return false;
+    if (ca===cb) return true;
+    if (!namedDistance || (!verifiedRange && !bothNamed)) return false;
+    // Omit a named CLTC distance only when the full remaining grade is
+    // independently identical. Never strip bare numbers such as 500 or 4MATIC.
+    function grade(title,canonical) {
+      if (!namedDistance.test(title)) return canonical;
+      var parts=canonical.split(range);
+      if (parts.length!==2 || /\d$/.test(parts[0]) || /^\d/.test(parts[1])) return canonical;
+      return parts.join("");
+    }
+    var left=grade(a,ca), right=grade(b,cb);
+    return left.length>=2 && left===right && /[a-z\u4e00-\u9fff]/.test(left);
   }
 
   function datedProfileOwners(rows,refs) {
@@ -4916,7 +4943,7 @@ const CarsCore = (() => {
       if (!offers.has(key)) offers.set(key,[]);
       offers.get(key).push(ref);
     }
-    var matches=new Map(), claimed=new Set();
+    var matches=new Map(), claimed=new Map();
     for (var allowCanonical of [false,true]) {
       var groups=new Map();
       for (var row of rows) {
@@ -4925,7 +4952,7 @@ const CarsCore = (() => {
         for (var candSeries of profileSeriesCandidates(row)) {
           var key=JSON.stringify([candSeries,modelYear(row),priceSegment(row["官方指导价"])]);
           for (var r of offers.get(key) || []) {
-            if (seen.has(r) || claimed.has(r)) continue;
+            if (seen.has(r)) continue;
             seen.add(r);
             if (matchesProfile(row,r,allowCanonical)) pool.push(r);
           }
@@ -4935,13 +4962,17 @@ const CarsCore = (() => {
           groups.get(ref).push(pool.length===1 && row[SKU_SOURCE_LINKS]?.length ? row : null);
         }
       }
-      for (var [ref,group] of groups) {
-        if (group.includes(null)) continue;
+      for (var [ref,candidates] of groups) {
+        if (candidates.includes(null)) continue;
+        // A second website can spell the same dated grade differently.
+        // Retain exact owners and apply the full collision checks to all
+        // peers before sharing the observation. No price-only matches.
+        var group=(claimed.get(ref) || []).concat(candidates);
         var links=group.flatMap(row=>row[SKU_SOURCE_LINKS]);
         if (new Set(links.map(l=>l.source)).size!==links.length ||
             new Set(group.map(row=>row["品牌"])).size!==1) continue;
         if (!group.every(row=>group.every(other=>row===other || skuCompatible(row,other)))) continue;
-        claimed.add(ref);
+        claimed.set(ref,group);
         for (var row of group) matches.set(row,ref);
       }
     }

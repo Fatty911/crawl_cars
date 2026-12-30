@@ -11237,6 +11237,69 @@ test("expanded OEM capability labels preserve exact wording boundaries",()=>{
   assert.equal(h.officialCapability("智能数字胎压监测","●"),undefined);
 });
 
+test("profile aliases may corroborate a second listing only with disjoint, compatible native IDs",()=>{
+  const {hooks:h}=catalogueApp();
+  const dimensions={"长(mm)":"4780","宽(mm)":"1870","高(mm)":"1610","轴距(mm)":"2880"};
+  const spec={上市时间:"2026-04",能源类型:"纯电动",驱动方式:"后置后驱","整备质量(kg)":"1820","座位数(个)":"5"};
+  const ref={id:"1003",seriesId:"806",series:"测试车系",name:"智享版",year:"2026",day:"2026-10-20",
+    sha256:"d".repeat(64),price:"20",features:{远程启动:"○"},values:{},dimensions,
+    profile:{...spec,"CLTC纯电续航(km)":"610"}};
+  const a={...row("仅汽车之家",2026,"2026款 智享版"),...dimensions,...spec,车款ID_汽车之家:"401","纯电续航(km)":"CLTC:610"};
+  const b={...row("仅懂车帝",2026,"2026款 纯电版 610km 后驱智享版"),...dimensions,...spec,车款ID_懂车帝:"510","纯电续航(km)":"CLTC:610"};
+  function matches(records,cars) {
+    h.state.conditionProfiles={version:1,records};
+    h.initializeRows(cars);
+    return new Map(h.state.rows.map(r=>[r.车款ID_汽车之家||r.车款ID_懂车帝,h.capabilityVerdict(r,"remote_start").sources.has("太平洋汽车")]));
+  }
+  for (const cars of [[a,b],[b,a]]) {
+    const actual=matches([ref],cars);
+    assert.equal(actual.size,2);
+    assert.equal(actual.get("401"),true);
+    assert.equal(actual.get("510"),true);
+  }
+  for(const patch of [{上市时间:"2026-03"},{车型名称:"2026款 610km 运动智享版"},{车型名称:"2026款 510km 智享版"},
+      {车型名称:"2026款 610 智享版"},{"纯电续航(km)":"WLTC:610"},{"座位数(个)":"7"},
+      {驱动方式:"前置前驱"},{品牌:"其他品牌"},{"整备质量(kg)":"1821"}]) {
+    const actual=matches([ref],[a,{...b,...patch}]);
+    assert.equal(actual.get("401"),true);
+    assert.equal(actual.get("510"),false,JSON.stringify(patch));
+  }
+  const peer=matches([ref],[a,{...a,车型名称:b.车型名称,车款ID_汽车之家:"402"}]);
+  assert.equal(peer.get("401"),true);
+  assert.equal(peer.get("402"),false);
+  const collision=matches([ref,{...ref,id:"1004",name:"纯电 智享版"}],[a,b]);
+  assert.equal(collision.get("401"),true);
+  assert.equal(collision.get("510"),false);
+  const mismatch=matches([ref],[{...a,"电池能量(kWh)":"60"},{...b,"电池能量(kWh)":"78"}]);
+  assert.equal(mismatch.get("510"),false);
+});
+
+test("a verified revision, drive badge and named distance can move but never substitute another grade",()=>{
+  const {hooks:h}=catalogueApp();
+  const dims={"长(mm)":"4720","宽(mm)":"1880","高(mm)":"1495","轴距(mm)":"2820"};
+  const common={上市时间:"2026-06","整备质量(kg)":"1800","座位数(个)":"5"};
+  function pair(left,right,brand,series,energy,drive,extra={},other={}) {
+    const car={...row("仅汽车之家",2026,"2026款 "+left),...common,...dims,品牌:brand,车系:series,能源类型:energy,
+      车款ID_汽车之家:"501",驱动方式:drive,...other};
+    const ref={id:"330",seriesId:"222",year:"2026",series,name:right,price:"20",dimensions:dims,day:"2026-11-01",
+      features:{远程启动:"●"},values:{},profile:{...common,能源类型:energy,驱动方式:drive,...extra},sha256:"a".repeat(64)};
+    h.state.conditionProfiles={version:1,records:[ref]};
+    h.initializeRows([car]);
+    return h.capabilityVerdict(h.state.rows[0],"remote_start").status;
+  }
+  const benz=["奔驰","奔驰C级","汽油","前置四驱"];
+  assert.equal(pair("三次改款 C260L运动版4MATIC","改款三 C260L 4MATIC 运动版",...benz),"多源一致");
+  for(const name of ["改款二 C260L 4MATIC运动版","改款三 C260L 运动版","改款三 C260L 4MATIC运动特别版"]) {
+    assert.equal(pair("三次改款 C260L运动版4MATIC",name,...benz),"单源提供");
+  }
+  const ev=["比亚迪","测试EV","纯电动","后置后驱",{"CLTC纯电续航(km)":"650"},{"纯电续航(km)":"650"}];
+  assert.equal(pair("650km 荣耀版 旗舰型","荣耀版 650km 旗舰型",...ev),"多源一致");
+  assert.equal(pair("650km 荣耀版 旗舰型","荣耀版 550km 旗舰型",...ev),"单源提供");
+  assert.equal(pair("650km 荣耀版 旗舰型","荣耀版 旗舰型",...ev),"单源提供");
+  assert.equal(pair("增程版 后驱智享版","智享版","测试品牌","测试车系","增程式","后置后驱"),"多源一致");
+  assert.equal(pair("增程版 后驱智享版","纯电智享版","测试品牌","测试车系","增程式","后置后驱"),"单源提供");
+});
+
 test("canonical profile matching connects verified alias trims without merging distinct editions",()=>{
   const {hooks:h}=catalogueApp();
   const base={
