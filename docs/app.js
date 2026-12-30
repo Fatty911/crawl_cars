@@ -6065,10 +6065,42 @@ const CarsCore = (() => {
     return /^\d+(?:\.\d+)?$/.test(sample) && Number(sample)>0 && Number(value)===Number(sample);
   }
 
+  // A merged export can still contain an unattributed, older number.
+  // Count independent providers, including exact dated specifications,
+  // only when every named reading agrees with one of the original numbers.
+  function confirmDatedNumbers(row,proofs) {
+    for (const field of ["长(mm)","高(mm)","百公里加速(s)","最高车速(km/h)"]) {
+      const note=row[AUDIT].notes.get(field);
+      if (note?.status!=="差异待核" || !note.facts?.length || note.official || note.alternatives ||
+          note.resolution || note.panelStatus || row[MANUFACTURER_REPORTS]?.has(field)) continue;
+      const original=note.facts, anonymous=original.filter(f=>f.source==="来源未细分");
+      if (!anonymous.length || !original.every(f=>agreesWithProfile(field,f.text,f.text))) continue;
+      const named=original.filter(f=>f.source!=="来源未细分");
+      if (!named.every(f=>METRIC_PROVIDERS.includes(f.source))) continue;
+      const key=field==="百公里加速(s)" ? "官方0-100km/h加速(s)" : field;
+      const reports=[];
+      for (const ref of proofs) {
+        const value=ref.source==="太平洋汽车" ? (ref.profile?.[key] ?? ref.dimensions?.[key]) : ref.values[key];
+        if (value!=null) reports.push({source:ref.source,text:value});
+      }
+      if (!reports.length) continue;
+      const all=named.concat(reports), value=reports[0].text;
+      if (new Set(all.map(f=>f.source)).size<2 || !all.every(f=>agreesWithProfile(field,value,f.text)) ||
+          !original.some(f=>agreesWithProfile(field,value,f.text))) continue;
+      const displayed=columnObservedTerms(row[field]);
+      if (!displayed.some(v=>agreesWithProfile(field,v,value)) ||
+          !displayed.every(v=>original.some(f=>agreesWithProfile(field,v,f.text)))) continue;
+      row[field]=value;
+      note.status="多源一致（忽略未细分旧值）";
+      note.previousReadings=[...new Set(anonymous.map(f=>f.text).filter(v=>Number(v)!==Number(value)))];
+    }
+  }
+
   function confirmProfileFields(row) {
     var audit=row[AUDIT], proofs=audit.conditionProofs;
     delete audit.conditionProofs;
     if (!proofs || flagged(audit.notes.get("官方指导价"))) return;
+    confirmDatedNumbers(row,proofs);
     for (var ref of proofs) {
       var info=ref.source==="太平洋汽车" ? {...ref.dimensions,...ref.profile} : ref.values;
       for (var field of PROFILE_FIELDS) {
@@ -6089,7 +6121,39 @@ const CarsCore = (() => {
     }
   }
 
+  // Two suppliers can disagree on the precise geometry or powertrain
+  // while giving the same answer to a narrower exclusion. Never clear the
+  // raw field dispute, and require an explicit classification for every term.
+  function checkExclusions(row) {
+    function check(column,id,pattern,explanation) {
+      const note=row[AUDIT].notes.get(column);
+      if (!flagged(note) || !note.facts?.length || note.official || note.alternatives || note.resolution ||
+          note.panelStatus || row[MANUFACTURER_REPORTS]?.has(column)) return;
+      const values=columnObservedTerms(row[column]);
+      if (!values.length || !values.every(v=>pattern.test(v)) || !note.facts.every(f=>pattern.test(f.text))) return;
+      const named=new Set(note.facts.map(f=>f.source).filter(s=>FIELD_PROVIDERS.includes(s)));
+      if (named.size>=2) note.filterAgreement={id,explanation};
+    }
+    check("后悬挂形式","exclude_rear_torsion_beam",
+      /^(?:双叉臂|梯形连杆|连杆支柱|(?:双|三|四|五|多)连杆)式?独立悬[架挂]$/,
+      "多源均指向独立后悬架，排除扭力梁的筛选结果一致，具体结构仍待核");
+    check("能源类型","exclude_non_plug",/^(?:汽油|柴油)(?:\+48V轻混系统)?$/,
+      "多源均指向不可插电车型，具体能源类型仍待核");
+  }
+
   function projectConditionSupport(row) {
+    // The trim adapter can normalize a folding-seat option even when the
+    // manufacturer's original label is not a direct filter column.
+    const flat=FILTER_FEATURES.front_seat_flat;
+    const table=row[MANUFACTURER_REPORTS]?.get(flat) || [];
+    const verified=row[AUDIT].notes.get(flat)?.official;
+    const reports=table.map(item=>item.reference);
+    if (verified) reports.push(verified);
+    for (const ref of reports) {
+      if (ref?.trimVerified && /^[●○]$/.test(ref.value)) {
+        captureCapability(row[AUDIT].capabilities,flat,ref.value,"车企",{url:ref.url,day:ref.date});
+      }
+    }
     // Restore the capability, never a stronger grade than the evidence.
     // Keep the full list and option grades in the source details.
     for (var id of ["remote_start","bev_heat_pump","rain_sensor_wiper","mirror_memory","seat_memory","sentry_mode","rear_wheel_steering"]) {
@@ -6426,7 +6490,16 @@ const CarsCore = (() => {
       const status=conflict?"冲突":grade==="absent"?"未配备":grade==="optional"?"选配":
         list.some(f=>f.grade==="standard")?"标配":"支持";
       row[field]=status;
+      // Only a matched table column or a reviewed trim reference supplies
+      // a URL here. A list of SKUs and an unattributed cell supply no votes.
+      const sources=new Set(list.map(f=>f.source).filter(s=>METRIC_PROVIDERS.includes(s)));
+      const linked=source=>list.some(f=>f.source===source && /^https:\/\/[^/\s]+\//.test(f.reference));
+      if (linked("车企")) sources.add("车企");
+      // Reviewed material may itself quote the OEM or a platform. It can
+      // establish a single source but never a second independent vote.
+      if (!sources.size && linked("车型资料")) sources.add("车型资料");
       row[AUDIT].notes.set(field,{column:field,status:conflict?"冲突":"原始记录",
+        cabin:{id,grade,sources:[...sources]},
         facts:list.map(f=>({source:f.source,text:f.label+" · "+f.text,reference:f.reference}))});
     }
   }
@@ -16744,7 +16817,8 @@ const CarsCore = (() => {
   }
 
   function showFieldSource(td, note, row, column) {
-    var role={"NOA城市领航":"city_navigation","远程启动":"remote_start","蓝牙/数字钥匙":"bluetooth_key","大灯功能":"auto_headlight",
+    var role={"NOA城市领航":"city_navigation","前排座椅放平":"front_seat_flat",
+      "远程启动":"remote_start","蓝牙/数字钥匙":"bluetooth_key","大灯功能":"auto_headlight",
       "胎压监测系统":"tire_pressure_display","热泵空调":"bev_heat_pump","感应雨刷方式":"rain_sensor_wiper"}[column];
     var signal=role && capabilityVerdict(row,role);
     if (signal?.positive && signal.sources.size) {
@@ -16760,6 +16834,15 @@ const CarsCore = (() => {
         if (!note?.official && !note?.panelStatus) return;
       }
     }
+    if (note?.cabin) {
+      const names=note.cabin.sources;
+      const summary=flagged(note) ? "冲突" : !names.length ? "待补证" :
+        names.length===1 ? names[0] : "多源一致 · "+names.join("、");
+      td.title=[td.title,summary,...note.facts.map(f=>f.source+" · "+f.text)].filter(Boolean).join("\n");
+      if (!flagged(note)) td.dataset.fieldSource=names.length>1 ? "多源一致" : summary;
+      return;
+    }
+    if (note?.filterAgreement) td.title=[td.title,note.filterAgreement.explanation].filter(Boolean).join("\n");
     if (note?.driveScope) {
       td.title=[td.title,note.comparison,...note.facts.map(f=>f.source+" · "+f.text)].filter(Boolean).join("\n");
       td.dataset.fieldSource="四驱一致";
@@ -16768,6 +16851,9 @@ const CarsCore = (() => {
     var names=FIELD_PROVIDERS.filter((source,i)=>row[AUDIT]?.origins?.[i].includes(column));
     var confirmed=row[AUDIT]?.profileMatches?.get(column);
     if (confirmed && !flagged(note)) {
+      if (note?.previousReadings?.length) {
+        td.title=[td.title,"保留来源未细分的旧值 · "+note.previousReadings.join("、")].filter(Boolean).join("\n");
+      }
       var verified=new Set(note?.facts?.length ? note.facts.map(f=>f.source).filter(s=>METRIC_PROVIDERS.includes(s)) : names);
       for (var [source,report] of confirmed) {
         verified.add(source);
@@ -19546,6 +19632,7 @@ const CarsCore = (() => {
     attachManufacturerPanels(state.rows,state.trimFeeds || []);
     if (Object.keys(cabinFields).some(cabinConfigured)) state.rows.forEach(projectCabin);
     state.rows.forEach(confirmProfileFields);
+    state.rows.forEach(checkExclusions);
     state.rows.forEach(projectConditionSupport);
     var cityCondition = (state.config.conditions || []).find(function (condition) {
       return condition.id === "city_navigation";

@@ -175,12 +175,17 @@ function conditionAudit(hooks) {
           sources=capability.sources;
           if(capability.negative) status=capability.positive ? "conflict" : "unsupported";
         }
+      } else if (note?.cabin?.id===c.id) {
+        if (hooks.flagged(note)) status="conflict";
+        else if (note.cabin.grade==="absent") status="unsupported";
+        else sources=new Set(note.cabin.sources);
       } else if (c.id==="exclude_hima") {
         // A brand exclusion is a policy. Its evidence is the linked model identity.
         sources=new Set(hooks.sources(row).map(link=>link.source).filter(s=>providers.has(s)));
         if (!row["品牌"]) status="missing";
       } else {
-        if (hooks.flagged(note)) status="conflict";
+        // The underlying field remains disputed for every other criterion.
+        if (hooks.flagged(note) && note.filterAgreement?.id!==c.id) status="conflict";
         else if (row[c.field]==null || /^(?:[-－—]+|暂无|未知|待查|未提供|未公布|N\/A)?$/i.test(String(row[c.field]).trim())) status="missing";
         if (!status) {
           if (note?.facts?.length) {

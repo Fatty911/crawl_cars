@@ -3664,6 +3664,20 @@ test("only exact labelled list prices and same-cycle electric mileage can corrob
   assert.equal(h.officialCycleRange("续航里程(km)","680","bev"),"");
 });
 
+test("the rear exclusion verifies only explicit independent structures from distinct suppliers",()=>{
+  const {hooks:h}=catalogueApp();
+  for (const [claim,ok] of [["易车:双叉臂式独立悬架",true],["易车:整体桥式非独立悬架",false],
+      ["易车:纵臂扭转梁式非独立悬挂",false],["懂车帝:双叉臂式独立悬架",false]]) {
+    h.initializeRows([{...row("懂车帝+易车",2026,"后悬测试"),后悬挂形式:"懂车帝:多连杆式独立悬架|"+claim}]);
+    const note=h.fieldNotes(h.state.rows[0]).get("后悬挂形式");
+    assert.equal(note?.filterAgreement?.id==="exclude_rear_torsion_beam",ok,claim);
+    if (ok) {
+      assert.ok(h.flagged(note));
+      assert.equal(note.facts.length,2);
+    }
+  }
+});
+
 test("drive type keeps motor count and layout, without collapsing a conflicting driven axle",()=>{
   const {hooks:h}=catalogueApp();
   const make=(origin,drive)=>({...row(origin,2026,"示例四驱"),驱动方式:drive,能源类型:"插电式混合动力"});
@@ -4177,6 +4191,33 @@ test("a later partial native group supersedes only its own capability on the sam
   for (const change of [{"宽(mm)":""},{"高(mm)":"1661"},{官方指导价:"21万"}]) {
     assert.equal(run(partial,record,change)("auto_headlight").status,"单源提供");
   }
+});
+
+test("two named reports can corroborate a dimension against an unattributed old value",()=>{
+  const {hooks:h}=catalogueApp();
+  const size={"长(mm)":"4560","宽(mm)":"1750","高(mm)":"1560","轴距(mm)":"2600"};
+  const record=(source,id,high)=>({source,series:"测试车系",seriesId:"88",id,year:"2026",name:"智享版",
+    price:"20",sha256:"a".repeat(64),values:{...size,"高(mm)":high}});
+  const a=record("汽车之家","201","1560"),b=record("懂车帝","990","1560");
+  function run(records,high="1560|1550") {
+    h.state.conditionFeed={version:1,observedOn:"2026-10-12",records};
+    const trim={...rowWithoutStartup("汽车之家+懂车帝",2026,"2026款 智享版"),...size,车款ID_汽车之家:"201",车款ID_懂车帝:"990"};
+    h.initializeRows(high.split("|").map(value=>({...trim,"高(mm)":value})));
+    const r=h.state.rows[0];
+    return [r,h.fieldNotes(r).get("高(mm)")];
+  }
+  for (const ordered of [[a,b],[b,a]]) {
+    const [r,note]=run(ordered);
+    assert.equal(r["高(mm)"],"1560");
+    assert.ok(note.facts.some(f=>f.text==="1550"));
+    assert.deepEqual([...note.previousReadings],["1550"]);
+    assert.equal(note.status,"多源一致（忽略未细分旧值）");
+    assert.equal(h.profileMatches(r,"高(mm)").size,2);
+  }
+  for (const records of [[a],[a,a],[a,{...b,price:"21"}],[a,record("懂车帝","990","1550")]]) {
+    assert.ok(h.flagged(run(records)[1]));
+  }
+  assert.ok(h.flagged(run([a,b],"汽车之家:1560|懂车帝:1550")[1]));
 });
 
 test("an exact feature refresh keeps dated specifications separate from current equipment",()=>{
@@ -11036,7 +11077,12 @@ test("ARCFOX OEM trim table verifies provenance, backfills 前排座椅放平 fo
     const note = h.fieldNotes(r).get("前排座椅放平");
     assert.equal(note.status, "采用官网值");
     assert.equal(note.official.url, "https://www.arcfox.com.cn/deployment-ARCFOXS3.html");
+    const check=h.capabilityVerdict(r,"front_seat_flat");
+    assert.equal(check.status,"单源提供");
+    assert.deepEqual([...check.sources],["车企"]);
+    assert.equal(check.facts[0].proof.url,note.official.url);
   }
+  assert.equal(h.capabilityVerdict(t5Evil,"front_seat_flat"),null);
   assert.equal(t5Evil["前排座椅放平"], undefined, "tampered ARCFOX URL must not backfill 前排座椅放平");
 
   // Enable ONLY front_seat_flat condition and confirm all 3 verified S3 trims pass!
@@ -12143,6 +12189,8 @@ test("座舱条件保留原数据、同年款证据、可选状态和旧筛选�
   assert.ok(h.conditionMatches(car,condition));
   const evidence=h.marketEvidence.snapshot([car],"local:螺纹供电接口").variants[0].cells["local:螺纹供电接口"];
   assert.match(evidence.evidence[0].reference,/ithome/);
+  assert.deepEqual([...h.fieldNotes(car).get("螺纹供电接口").cabin.sources],["车型资料"]);
+  assert.deepEqual([...h.fieldNotes(car).get("车载冰箱").cabin.sources],["懂车帝"]);
   h.initializeRows([{...base,"不支持供电的螺纹接口":"●"}]);
   assert.equal(h.state.rows[0]["螺纹供电接口"],"冲突");
   for (const claim of ["无法供电","不支持供电"]) {

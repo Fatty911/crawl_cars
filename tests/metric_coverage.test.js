@@ -55,6 +55,29 @@ test("per-column empty rates are ordered and status-only phone evidence stays in
   assert.ok(priorities.some(([source,brand,series])=>source==="dongchedi" && brand==="示例" && series==="示例系列"));
 });
 
+test("cabin coverage counts providers once and keeps absent, disputed and unattributed cells distinct",t=>{
+  const {run,read}=fixture(t);
+  run([car("720",{车载冰箱:"○",车载冰箱功能:"冷藏"}),car("721",{车载冰箱:"无"}),
+    car("722",{数据来源:"懂车帝+汽车之家",车载冰箱:"●"}),
+    car("723",{数据来源:"懂车帝+汽车之家",车载冰箱:"汽车之家:●|懂车帝:×"}),
+    car("724",{数据来源:"懂车帝+汽车之家",车载冰箱:"汽车之家:○|懂车帝:●"})]);
+  const stat=read("field-coverage").filterConditions.find(c=>c.id==="vehicle_fridge");
+  assert.deepEqual([stat.matched,stat.single,stat.unbound,stat.unsupported,stat.conflict],[1,1,1,1,1]);
+});
+
+test("an exclusion may agree while the underlying field remains disputed",t=>{
+  const {run,read}=fixture(t);
+  const input=(id,energy,rear)=>car(id,{数据来源:"懂车帝+汽车之家",能源类型:energy,后悬挂形式:rear});
+  run([input("812","懂车帝:汽油|汽车之家:汽油+48V轻混系统","懂车帝:多连杆式独立悬架|汽车之家:双叉臂式独立悬架"),
+    input("813","懂车帝:汽油|汽车之家:插电式混合动力","懂车帝:多连杆式独立悬架|汽车之家:扭力梁式非独立悬架")]);
+  const counts=id=>read("field-coverage").filterConditions.find(c=>c.id===id);
+  for (const id of ["exclude_non_plug","exclude_rear_torsion_beam"]) {
+    assert.equal(counts(id).matched,1,id);
+    assert.equal(counts(id).conflict,1,id);
+  }
+  assert.equal(counts("energy_type").conflict,2);
+});
+
 test("condition queue prioritizes core evidence before common filters within budget",t=>{
   const {run,read}=fixture(t);
   run([car("819",{车系:"选装",远程启动:"○"}),car("820",{车系:"尺寸","长(mm)":"4700"})]);
