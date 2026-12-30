@@ -3914,6 +3914,13 @@ test("dated profiles use the correct grade, channel and edition without folding 
     assert.equal(h.capabilityVerdict(load({profile:{...profile,...extra}}),"auto_headlight"),null);
   }
   assert.equal(h.capabilityVerdict(load({profile:{...profile,"电动机总功率(kW)":"122"}},{"电动机总功率(kW)":"160"}),"auto_headlight"),null);
+  const plug={profile:{...profile,能源类型:"插电混动"}};
+  const phev=load(plug,{能源类型:"插电式混合动力"});
+  assert.equal(h.profileMatches(phev,"能源类型").get("太平洋汽车").value,"插电混动");
+  assert.equal(phev.能源类型,"插电式混合动力");
+  for (const fuel of ["增程式","油电混合","汽油","纯电动","插电式混合动力|油电混合"]) {
+    assert.equal(h.profileMatches(load(plug,{能源类型:fuel}),"能源类型"),undefined,fuel);
+  }
   const gasoline={...profile,能源类型:"汽油"};
   const starter={profile:{...gasoline,发动机特有技术:"48V+启发电机"}};
   const mild=load(starter,{能源类型:"48V轻混系统"});
@@ -11449,6 +11456,25 @@ test("one manufacturer cell can corroborate two controls while keeping the raw s
   for(const id of ["remote_control","remote_start"]) {
     assert.ok(verdict(id).facts.some(f=>f.source==="车企" && f.label==="手机APP远程控制" && f.text===controls));
   }
+});
+
+test("manufacturer wording distinguishes explicit core functions from adjacent controls",()=>{
+  const {hooks:h}=catalogueApp();
+  for (const [label,id] of [
+    ["APP远程启动","remote_start"],["手机App远程控制+蓝牙钥匙","bluetooth_key"],
+    ["手机蓝牙钥匙功能","bluetooth_key"],["前大灯自动开启/关闭","auto_headlight"],
+    ["大灯自动启闭","auto_headlight"],["自动大灯带延时照明","auto_headlight"],
+    ["车速雨量双感应无骨雨刮","rain_sensor_wiper"],["高效节能热泵","bev_heat_pump"]
+  ]) {
+    const extra=[];
+    assert.deepEqual(Array.from(h.officialCapability(label,"○",extra)),[id,true],label);
+    if (label.includes("远程")) assert.deepEqual(extra.map(x=>Array.from(x)),[["remote_control",true]]);
+  }
+  for (const name of ["APP远程启动空调","手机App远程控制+NFC钥匙","手表蓝牙钥匙功能",
+    "前大灯自动高度调节","前大灯自动延时关闭","车速感应无骨雨刮","高效节能热泵预留"]) {
+    assert.equal(h.officialCapability(name,"●"),undefined,name);
+  }
+  assert.equal(h.officialCapability("自动大灯带延时照明","×"),undefined);
 });
 
 test("expanded OEM capability labels preserve exact wording boundaries",()=>{

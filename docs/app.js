@@ -2811,7 +2811,7 @@ const CarsCore = (() => {
     var stripped = stripSourceSegmentPrefix(text);
     var synonyms = {
       "纯电": "纯电动", "增程": "增程式", "增程式纯电动": "增程式",
-      "插混": "插电式混合动力", "插电混合": "插电式混合动力",
+      "插混": "插电式混合动力", "插电混合": "插电式混合动力", "插电混动": "插电式混合动力",
       "油混": "油电混合", "油电混合动力": "油电混合"
     };
     return synonyms[stripped] || stripped;
@@ -6141,10 +6141,11 @@ const CarsCore = (() => {
   var officialFeatureLabels=new Map();
   for (const [featureId,headings] of Object.entries({
     auto_headlight:["自动开启前大灯","大灯感光自动开闭","前大灯感光自动开启功能","自动大灯(大灯高度可调,可延时照明)",
-      "大灯自动感应开启/关闭","大灯自动启闭及未关提醒"],
-    rain_sensor_wiper:["带雨量传感器的风挡玻璃雨刮器"],
-    bev_heat_pump:["热泵自动空调"],
-    bluetooth_key:["手机无感蓝牙钥匙","手机蓝牙无感车钥匙","智能蓝牙钥匙","无感蓝牙钥匙","数字蓝牙钥匙",
+      "大灯自动感应开启/关闭","大灯自动启闭及未关提醒","自动大灯带延时照明","自动感应式头灯",
+      "自动LED大灯","大灯自动开启&延时关闭功能","自动大灯+高度电动调节","矩阵式LED自动大灯"],
+    rain_sensor_wiper:["带雨量传感器的风挡玻璃雨刮器","车速雨量双感应无骨雨刮"],
+    bev_heat_pump:["热泵自动空调","高效节能热泵","寒区冬季极热空调(热泵+风暖PTC+水暖PTC)"],
+    bluetooth_key:["手机无感蓝牙钥匙","手机蓝牙无感车钥匙","手机蓝牙钥匙功能","智能蓝牙钥匙","无感蓝牙钥匙","数字蓝牙钥匙",
       "手机数字钥匙+蓝牙钥匙","智能数字钥匙**(UWB*/NFC*)","手机UWB钥匙","智能手机蓝牙钥匙",
       "手机智能蓝牙钥匙","数字钥匙3.0(包含UWB数字钥匙)",
       "APP智能蓝牙钥匙(主要包括钥匙分享、车门解锁、车门闭锁、车辆启动等)",
@@ -6197,12 +6198,12 @@ const CarsCore = (() => {
     var role=officialFeatureLabels.get(name.toLowerCase());
     if (mark && role) return [role,true];
     // Multiple explicit functions in one cell retain one original statement.
-    if (mark && /^(?:手机(?:APP)?远程控制及蓝牙(?:数字)?钥匙)$/.test(name)) {
+    if (mark && /^手机(?:APP)?远程控制(?:及|\+)蓝牙(?:数字)?钥匙$/i.test(name)) {
       additional.push(["remote_control",true]);
       return ["bluetooth_key",true];
     }
-    if (/^(?:(?:智能|手机APP|钥匙|发动机|智慧魔方钥匙-)?远程(?:遥控)?启动(?:发动机|功能|系统)?|(?:钥匙)?遥控启动|远程发动机启动)$/i.test(name) && (mark||absent)) {
-      if (mark && /^手机APP远程启动$/i.test(name)) additional.push(["remote_control",true]);
+    if (/^(?:(?:智能|(?:手机)?APP|钥匙|发动机|智慧魔方钥匙-)?远程(?:遥控)?启动(?:发动机|功能|系统)?|(?:钥匙)?遥控启动|远程发动机启动)$/i.test(name) && (mark||absent)) {
+      if (mark && /^(?:手机)?APP远程启动$/i.test(name)) additional.push(["remote_control",true]);
       return ["remote_start",!absent];
     }
     if (/^(?:(?:手机APP|手机|APP)?远程控制(?:功能)?|手机APP控制功能|手机APP远程功能)$/i.test(name) &&
@@ -6240,7 +6241,7 @@ const CarsCore = (() => {
       if (/^(?:主动)?(?:后轮|后桥|四轮)(?:主动)?转向(?:系统)?$/.test(name)) return ["rear_wheel_steering",!absent];
       if (/^前排座椅(?:完全)?放平(?:功能)?$/.test(name)) return ["front_seat_flat",!absent];
       if (/^手机(?:APP)?远程控制(?:功能|系统)?$/i.test(name)) return ["remote_control",!absent];
-      if (/^(?:LED)?(?:前?大灯自动(?:感光)?(?:开启|开闭|开关|感应开启)(?:系统|功能)?|自动(?:感应)?(?:前大灯|大灯|头灯)(?:系统|功能)?)$/i.test(name)) return ["auto_headlight",!absent];
+      if (/^(?:LED)?(?:前?大灯自动(?:感光)?(?:开启(?:\/关闭)?|启闭|开闭|开关|感应开启)(?:系统|功能)?|自动(?:感应)?(?:前大灯|大灯|头灯)(?:系统|功能)?)$/i.test(name)) return ["auto_headlight",!absent];
       if (/(?:胎压|TPMS)/i.test(name) && /数显|显示/.test(name) && !/报警灯|不显示/.test(name)) return ["tire_pressure_display",!absent];
       if (/热泵(?:空调|系统)|(?:空调|热管理系统).*含热泵/.test(name) && !/非热泵|不含|无热泵|预留/.test(name)) return ["bev_heat_pump",!absent];
       if (/雨量感应/.test(name) && /雨(?:刷|刮)/.test(name)) return ["rain_sensor_wiper",!absent];
