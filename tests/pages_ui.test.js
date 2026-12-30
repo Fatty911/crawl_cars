@@ -3885,6 +3885,45 @@ test("48V model profile matching reconciles only the independently confirmed fue
   assert.equal(h.capabilityVerdict(h.state.rows[0],"remote_start").status,"单源提供");
 });
 
+test("urban navigation keeps the provider, optional grade and explicit denials of the actual scope",()=>{
+  const {hooks:h}=catalogueApp();
+  const condition=h.state.config.conditions.find(c=>c.id==="city_navigation");
+  h.state.featureFilters={city_navigation:true};
+  const size={"长(mm)":"4560","宽(mm)":"1750","高(mm)":"1560","轴距(mm)":"2830"};
+  function run(values,change={}) {
+    h.state.conditionFeed={version:1,observedOn:"2026-10-12",records:[{
+      source:"太平洋汽车",seriesId:"721",id:"1142",series:"测试车系",year:"2026",name:"智享版",price:"20",
+      sha256:"a".repeat(64),values:{...size,...values}}]};
+    h.initializeRows([{...rowWithoutStartup("仅汽车之家",2026,"2026款 智享版"),车款ID_汽车之家:"1234",...size,...change}]);
+    const r=h.state.rows[0];
+    return [r,h.capabilityVerdict(r,"city_navigation"),h.conditionMatches(r,condition)];
+  }
+  const option={导航辅助驾驶:"●高速导航驾驶辅助|○城市导航驾驶辅助"};
+  const [r,proof,passes]=run(option);
+  assert.equal(r.NOA城市领航,"○");
+  assert.equal(passes,true);
+  assert.equal(proof.status,"单源提供");
+  assert.equal(proof.facts[0].proof.id,"1142");
+  assert.equal(proof.facts[0].optional,true);
+  const [both,check]=run(option,{城市NOA:"标配"});
+  assert.equal(check.status,"多源一致");
+  assert.equal(both.NOA城市领航,"○");
+  const [,denied,include]=run(option,{城市领航辅助:"不支持"});
+  assert.equal(denied.status,"冲突");
+  assert.equal(include,false);
+  for (const extra of [{导航辅助驾驶:"●高速导航驾驶辅助"},{辅助驾驶路段:"城市路段"},
+      {导航辅助驾驶:"城市道路"},{导航辅助驾驶:"●城市领航（待开通）"},{导航辅助驾驶:"●城区停车"}]) {
+    assert.equal(run(extra)[2],false,JSON.stringify(extra));
+  }
+  assert.equal(run(option,{"宽(mm)":"1700"})[2],false);
+  const date="2026-10-13",tag="aws-raw-20261013T091000Z";
+  h.state.marketFeed={"汽车之家|1234|测试品牌|测试车系|2026":{辅助驾驶路段:[date,tag,"●城市路段 / ○高速路段"]}};
+  const [mixed,sources]=run(option,{数据来源:"汽车之家+易车",车款ID_易车:"908"});
+  assert.equal(sources.status,"多源一致");
+  assert.equal(sources.facts.find(f=>f.source==="汽车之家").proof.day,date);
+  assert.equal(mixed.NOA城市领航,"○");
+});
+
 test("dated profiles use the correct grade, channel and edition without folding source IDs",()=>{
   const {hooks:h}=catalogueApp();
   const body={"长(mm)":"4600","宽(mm)":"1800","高(mm)":"1520","轴距(mm)":"2660"};

@@ -5309,6 +5309,7 @@ const CarsCore = (() => {
   var FILTER_FEATURES = {
     remote_start:"远程启动", bluetooth_key:"蓝牙/数字钥匙", auto_headlight:"自动大灯",
     tire_pressure_display:"胎压监测系统", bev_heat_pump:"热泵空调", rain_sensor_wiper:"感应雨刷方式",
+    city_navigation:"NOA城市领航",
     seat_memory:"座椅记忆", mirror_memory:"外后视镜记忆", sentry_mode:"哨兵模式/千里眼",
     rear_wheel_steering:"整体主动转向系统", front_seat_flat:"前排座椅放平", remote_control:"远程控制"
   };
@@ -6100,13 +6101,16 @@ const CarsCore = (() => {
     }
   }
 
-  function addCapability(index,id,source,label,text,positive,negative,proof) {
+  function addCapability(index,id,source,label,text,positive,negative,proof,optional) {
     if (!positive && !negative) return;
     if (!index.has(id)) index.set(id,[]);
     var list=index.get(id);
     var hit=list.find(f=>f.source===source && f.label===label && f.text===text);
-    if (!hit) list.push({source,label,text,positive:!!positive,negative:!!negative,proof});
-    else if (proof && (!hit.proof || hit.proof.day<proof.day)) hit.proof=proof;
+    if (!hit) {
+      hit={source,label,text,positive:!!positive,negative:!!negative,proof};
+      list.push(hit);
+    } else if (proof && (!hit.proof || hit.proof.day<proof.day)) hit.proof=proof;
+    if (optional) hit.optional=true;
   }
 
   function captureCapability(index,field,raw,origin,proof) {
@@ -6124,12 +6128,20 @@ const CarsCore = (() => {
       var text=parts.join("|"), value=split ? parts.map(x=>x+" "+split[2]).join("|") : text;
       if (!text || unreported(text)) continue;
       function record(id,result) {
-        addCapability(index,id,source,field,text,result.positive,result.negative,proof);
+        addCapability(index,id,source,field,text,result.positive,result.negative,proof,id==="city_navigation" && result.optional);
       }
       for (var rule of state.config.conditions || []) {
         if (!Object.hasOwn(FILTER_FEATURES,rule.id)) continue;
         var direct=rule.fields?.includes(label), group=rule.genericFields?.includes(label);
-        if (rule.id==="seat_memory" && (direct || /^(?:电动)?座椅记忆(?:功能)?$/.test(label))) {
+        if (rule.id==="city_navigation" && (direct || group)) {
+          const road=label==="辅助驾驶路段";
+          const accepted=direct || road ? rule.cityNavigationValues || [] : navigationCityValues(rule);
+          // An unmarked road type, or a whole navigation group with only
+          // highway coverage, says nothing about availability in the city.
+          if (split && !accepted.includes(split[2])) continue;
+          if (group && !/城市|城区/.test(value)) continue;
+          record(rule.id,typedEquipmentValueEvidence(value,accepted,direct,road || !!proof && group));
+        } else if (rule.id==="seat_memory" && (direct || /^(?:电动)?座椅记忆(?:功能)?$/.test(label))) {
           var memory=typedEquipmentValueEvidence(value,["驾驶位","主驾驶位","副驾驶位","驾驶席","副驾驶席","主驾","副驾","前排","后排","第二排","第三排","记忆"],true);
           record(rule.id,memory);
         } else if ((rule.id==="seat_memory" && /座椅功能$/.test(label)) ||
@@ -9557,6 +9569,10 @@ const CarsCore = (() => {
     return { min: filter.value, max: filter.value };
   }
 
+  function navigationCityValues(condition) {
+    return (condition.cityNavigationValues || []).filter(item=>item!=="城市路段" && item!=="城区路段");
+  }
+
   function cityNavigationMarker(row, condition) {
     var values = condition.cityNavigationValues || [];
     var city = typedEquipmentFieldEvidence(row, condition.fields || [], values, true);
@@ -9567,14 +9583,13 @@ const CarsCore = (() => {
     var road = typedEquipmentFieldEvidence(roadRow, genericFields.filter(function (field) {
       return field === roadField;
     }), values, false, true);
-    var navValues = values.filter(function (item) {
-      return item !== "城市路段" && item !== "城区路段";
-    });
+    var navValues = navigationCityValues(condition);
     var navigation = typedEquipmentFieldEvidence(row, genericFields.filter(function (field) {
       return field !== roadField;
     }), navValues, false);
     var verified = row[ROAD_FACTS] && row[ROAD_FACTS].city;
-    var status = CarsCore.resolveAvailability([city, road, navigation, {
+    const reports=row[AUDIT]?.capabilities?.get("city_navigation") || [];
+    var status = CarsCore.resolveAvailability([city, road, navigation, ...reports, {
       positive: Boolean(verified), negative: verified === "×", optional: verified === "○"
     }], "city", function (fact) {
       if (fact.negative) { return ["city", "absent"]; }
@@ -9661,6 +9676,7 @@ const CarsCore = (() => {
         const grade=cabinGrade(id,facts.get(id)||[]);
         return grade==="standard" || grade==="optional";
       }
+      if (id==="city_navigation") return Boolean(cityNavigationMarker(row,condition));
       var capability=capabilityVerdict(row,id);
       var witnessed=capability?.facts.some(f=>f.positive && f.proof);
       if (capability && (id!=="bev_heat_pump" || energyClassOf(row["能源类型"])==="bev")) {
@@ -9741,9 +9757,6 @@ const CarsCore = (() => {
         if (start.positive) { return true; }
         var appStart = typedEquipmentFieldEvidence(row, condition.genericFields || [], startActions, false);
         return appStart.positive && !appStart.negative;
-      }
-      if (condition.id === "city_navigation") {
-        return Boolean(cityNavigationMarker(row, condition));
       }
       if (condition.id === "sentry_mode") {
         var sentry = strictEquipmentFieldEvidence(row, condition.fields || [], {});
@@ -10279,6 +10292,8 @@ const CarsCore = (() => {
 
   function navigationEvidence(rows) {
     var snapshots = new Map();
+    const rule=(state.config.conditions || []).find(c=>c.id==="city_navigation");
+    const watched=new Set([...(rule?.fields||[]),...(rule?.genericFields||[])]);
     reviewedRules("roadSections").forEach(function (group) {
       if (!group || !Array.isArray(group.trims) || !/^[a-f0-9]{64}$/.test(group.sha256) ||
           !/^\d{4}-\d\d-\d\d$/.test(group.snapshotDate)) { return; }
@@ -10309,6 +10324,12 @@ const CarsCore = (() => {
       archive.set(r,{item,group,url:entry.url});
     });
     rows.forEach(function (row) {
+      // datedInputs already ties each market observation to one source.
+      // A composite row may contain other providers for the same column.
+      for (const e of row[MARKET]||[]) {
+        if (!watched.has(e.field) || typeof e.value!=="string" || /[:：<>\x00-\x1f]/.test(e.value)) continue;
+        captureCapability(row[AUDIT].capabilities,e.field,e.value,e.source,{day:e.date,url:e.url});
+      }
       var field="导航辅助驾驶", original=markedEquipment(field,row[field],row);
       if (!original && !archive.has(row) && !row["高速辅助驾驶"] && !row["NOA城市领航"]) { return; }
       var claims=new Map(), extras=[];
@@ -10347,6 +10368,8 @@ const CarsCore = (() => {
           var status=prior.item[3+i];
           if (missing.has(name) && ["●","○"].includes(status)) {
             add(name,status,"汽车之家"); supplemented=true;
+            if (rule && name==="城市路段") captureCapability(row[AUDIT].capabilities,"辅助驾驶路段",status+name,
+              "汽车之家",{day:prior.group.snapshotDate,url:prior.url});
           }
         });
       }
@@ -10356,6 +10379,8 @@ const CarsCore = (() => {
           var status=matchedTable.marks[name];
           if (missing.has(name) && ["●","○","×"].includes(status)) {
             add(name,status,"配置表"); tableUsed=true;
+            if (rule && name==="城市路段") captureCapability(row[AUDIT].capabilities,"辅助驾驶路段",status+name,
+              "车企",{url:matchedTable.url});
           }
         });
       }
@@ -16719,13 +16744,18 @@ const CarsCore = (() => {
   }
 
   function showFieldSource(td, note, row, column) {
-    var role={"远程启动":"remote_start","蓝牙/数字钥匙":"bluetooth_key","大灯功能":"auto_headlight",
+    var role={"NOA城市领航":"city_navigation","远程启动":"remote_start","蓝牙/数字钥匙":"bluetooth_key","大灯功能":"auto_headlight",
       "胎压监测系统":"tire_pressure_display","热泵空调":"bev_heat_pump","感应雨刷方式":"rain_sensor_wiper"}[column];
     var signal=role && capabilityVerdict(row,role);
     if (signal?.positive && signal.sources.size) {
       var title=(state.config.conditions||[]).find(c=>c.id===role)?.label || column;
       td.title=[td.title,title+"支持情况 · "+signal.status+" · "+Array.from(signal.sources).join("、")].filter(Boolean).join("\n");
-      if (!flagged(note) && ["远程启动","热泵空调","感应雨刷方式"].includes(column)) {
+      if (role==="city_navigation") {
+        for (const f of signal.facts) {
+          td.title+="\n"+[f.source,f.proof?.day,f.label+" "+f.text].filter(Boolean).join(" · ");
+        }
+      }
+      if (!flagged(note) && ["远程启动","热泵空调","感应雨刷方式","NOA城市领航"].includes(column)) {
         td.dataset.fieldSource=signal.negative ? "冲突" : signal.sources.size>1 ? "支持情况一致" : Array.from(signal.sources)[0];
         if (!note?.official && !note?.panelStatus) return;
       }
@@ -19522,6 +19552,11 @@ const CarsCore = (() => {
     });
     if (cityCondition) {
       state.rows.forEach(function (row) {
+        const official=row[AUDIT].notes.get("NOA城市领航")?.official;
+        if (official?.trimVerified && typeof official.value==="string") {
+          captureCapability(row[AUDIT].capabilities,"NOA城市领航",official.value,"车企",
+            {day:official.date,url:official.url});
+        }
         var displayed = String(row["NOA城市领航"] || "").trim();
         if (!displayed || isMissingColumnObservation(displayed)) {
           var marker = cityNavigationMarker(row, cityCondition);
