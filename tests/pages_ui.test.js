@@ -11854,3 +11854,77 @@ test("market evidence follows the live column list and preserves a local field w
   h.state.columns=[];
   assert.throws(()=>model.snapshot(h.state.rows,key),/Unknown evidence field/);
 });
+
+test("常见条件按硬件归并车载冰箱、磁吸点位和螺纹供电，排除相似配件",()=>{
+  for (const [id,yes,no] of [
+    ["vehicle_fridge",[
+      {"车载冰箱功能":"加热|冷藏|冷冻"},{"中央冷暖箱":"●"},{"车载冷藏箱":"○ 3000元"},
+      {"8.2L车载冷暖箱(-6°C-50°C)":"标配"},{"冰箱":"压缩机式"},
+      {"冰箱包":"○ 1000元"},{"冰箱+越野包":"选配"},{"豪华座舱套装（含冰箱）":"●"},
+      {"选装包列表":JSON.stringify({"舒享升级包":{状态:"○ 18000元",描述:"座椅按摩、6.9L智能冷暖冰箱"}})}
+    ],[
+      {"车载冰箱_1":"压缩机冷藏，5L","车载冰箱_2":"-"},{"车载冰箱_1":"●5L","车载冰箱_2":"×"},
+      {"车载冰箱":"不支持"},{"车载冰箱功能":"-"},{"冰箱饰板":"标配"},{"车载冰箱插座":"●"},
+      {"加热/制冷杯架":"●"},{"冷暖箱控制":"●"},{"便携车载冰箱":"●"},
+      {"选装包列表":JSON.stringify({"舒享升级包":{状态:"-",描述:"6.9L智能冷暖冰箱"}})}
+    ]],
+    ["magnetic_mount",[
+      {"全车9处磁吸生态接口":"●"},{"磁吸生态接口数量(个)":9},{"IM MAG磁吸拓展坞_2":"支持"},
+      {"座椅磁吸拓展接口":"标配"},{"前排椅背带电磁吸多功能接口":"●右侧"},{"磁吸点*5":"●"}
+    ],[
+      {"磁吸接口数量":"0"},{"磁吸点位":"未配备"},{"磁吸无线充电面板":"●"},{"磁吸手机支架":"●"},
+      {"磁吸点位拓展件":"○"},{"磁吸眼镜盒":"支持"},{"后桥磁吸式机械差速锁":"●"}
+    ]],
+    ["powered_threaded_port",[
+      {"主驾螺纹生态接口（带电）":"●"},{"螺纹拓展口":"●3个（含1个带电螺纹孔）"},
+      {"螺纹接口":"支持供电"},{"螺纹接口":"可供电"},{"螺纹接口":"支持12W"},
+      {"车内50W1/4螺纹接口":"2个"},{"螺纹接口":"支持27W供电"},{"螺纹供电接口":"选装"}
+    ],[
+      {"螺纹接口":"●","USB供电接口":"27W"},{"螺纹生态接口":"3个"},{"全车5个1/4英寸标准螺纹接口":"●"},
+      {"非带电螺纹接口":"●"},{"非供电螺纹接口":"选装"},{"螺纹接口充电器":"●"},{"螺纹接口电源适配器":"选装"},
+      {"不支持供电的螺纹接口":"●","螺纹供电接口":"支持"},
+      {"螺纹供电接口":"汽车之家:●|懂车帝:不支持供电"},{"螺纹接口":"汽车之家:支持12W|懂车帝:无法供电"},
+      {"螺纹接口":"不支持供电"},{"螺纹供电转接环":"○"},{"电动磁吸接口":"●"},{"螺纹供电接口":"无"}
+    ]]
+  ]) {
+    const {hooks:h,condition,config}=strictFilterContext(id);
+    assert.equal(condition.defaultEnabled,false);
+    assert.equal(config.filterTaxonomy.flatMap(c=>c.sections).filter(s=>s.conditionIds.includes(id)).length,1);
+    for(const values of yes) assert.equal(h.conditionMatches(values,condition),true,JSON.stringify(values));
+    for(const values of [...no,{}, {[condition.label]:"汽车之家:●|懂车帝:不支持"}])
+      assert.equal(h.conditionMatches(values,condition),false,JSON.stringify(values));
+  }
+});
+
+test("座舱条件保留原数据、同年款证据、可选状态和旧筛选历史",()=>{
+  const {hooks:h,condition}=strictFilterContext("powered_threaded_port");
+  const base={...row("懂车帝",2026,"样本"),品牌:"小米汽车",车系:"小米SU7",车型名称:"2026款 902km 后驱Pro",
+    年款:"2026",车载冰箱功能:"冷藏|冷冻", "智能冷暖冰箱":"○"};
+  h.initializeRows([base]);
+  const car=h.state.rows[0];
+  assert.equal(h.state.featureFilters.powered_threaded_port,undefined);
+  assert.equal(car["车载冰箱"],"选配");
+  assert.ok(!h.state.columns.includes("智能冷暖冰箱"));
+  assert.match(car["车载冰箱功能"],/冷藏/);
+  assert.ok(h.state.columns.includes("螺纹供电接口"));
+  assert.equal(h.columnPath("可磁吸点位").id,"interior/convenience");
+  h.state.featureFilters={powered_threaded_port:true};
+  assert.ok(h.conditionMatches(car,condition));
+  const evidence=h.marketEvidence.snapshot([car],"local:螺纹供电接口").variants[0].cells["local:螺纹供电接口"];
+  assert.match(evidence.evidence[0].reference,/ithome/);
+  h.initializeRows([{...base,"不支持供电的螺纹接口":"●"}]);
+  assert.equal(h.state.rows[0]["螺纹供电接口"],"冲突");
+  for (const claim of ["无法供电","不支持供电"]) {
+    h.initializeRows([{...base,"螺纹供电接口":claim}]);
+    const disputed=h.state.rows[0];
+    h.state.featureFilters={powered_threaded_port:true};
+    assert.equal(disputed["螺纹供电接口"],"冲突");
+    assert.equal(h.conditionMatches(disputed,condition),false);
+    const cell=h.marketEvidence.snapshot([disputed],"local:螺纹供电接口").variants[0].cells["local:螺纹供电接口"];
+    assert.ok(cell.evidence.some(f=>f.value.includes(claim)));
+    assert.ok(cell.evidence.some(f=>f.reference?.includes("ithome")));
+  }
+  h.initializeRows([{...base,年款:"2024",车型名称:"2024款 后驱Pro"}]);
+  h.state.featureFilters={powered_threaded_port:true};
+  assert.equal(h.conditionMatches(h.state.rows[0],condition),false);
+});

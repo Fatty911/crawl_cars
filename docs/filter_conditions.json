@@ -1337,6 +1337,36 @@
       "defaultEnabled": false
     },
     {
+      "id": "vehicle_fridge",
+      "type": "pagesEquipment",
+      "label": "车载冰箱",
+      "description": "含原厂可选装的冰箱、车载冷藏箱及主动制冷的冷暖箱。普通保温箱和制冷杯架不计。",
+      "fields": [
+        "车载冰箱"
+      ],
+      "defaultEnabled": false
+    },
+    {
+      "id": "magnetic_mount",
+      "type": "pagesEquipment",
+      "label": "可磁吸点位",
+      "description": "含原厂磁吸点位、磁吸生态接口及磁吸拓展坞。仅有磁吸无线充电或磁吸配件不计。",
+      "fields": [
+        "可磁吸点位"
+      ],
+      "defaultEnabled": false
+    },
+    {
+      "id": "powered_threaded_port",
+      "type": "pagesEquipment",
+      "label": "螺纹供电接口",
+      "description": "须明确螺纹口本身可供电，普通螺孔、挂钩或独立 USB 供电不计。含原厂选装。",
+      "fields": [
+        "螺纹供电接口"
+      ],
+      "defaultEnabled": false
+    },
+    {
       "id": "mirror_memory",
       "label": "外后视镜记忆",
       "type": "feature",
@@ -2148,7 +2178,8 @@
         {
           "id": "convenience",
           "label": "内饰与便利",
-          "conditionIds": [],
+          "desktopGroupId": "comfort",
+          "conditionIds": ["vehicle_fridge", "magnetic_mount", "powered_threaded_port"],
           "columnPatterns": [
             "内饰|材质|氛围|^踏板|杯架|手套箱|^无线充电|冰箱|冷暖箱|电源|^后排娱乐|^主动降噪|^健康|触屏振动"
           ],
@@ -2161,7 +2192,8 @@
             "空间模式",
             "石墨烯膝部热辐射",
             "前排膝部红外加热系统",
-            "车载冰箱功能"
+            "车载冰箱功能",
+            "车载冰箱", "可磁吸点位", "螺纹供电接口"
           ]
         }
       ]
@@ -2296,6 +2328,7 @@
       "车内化妆镜", "空间模式"
     ],
     "equipment": [
+      "车载冰箱", "可磁吸点位", "螺纹供电接口",
       "发动机启停技术", "模拟声浪", "可变排气声浪", "快充功能", "能量回收系统",
       "电池预加热", "高压快充", "随车充电枪", "换电", "电池温控(冷却)",
       "电池温控(加热)", "快充接口", "电池租用服务", "双枪充电", "整车无线充电",
@@ -3293,6 +3326,38 @@
     ]
   },
   "reviewedEvidence": {
+    "cabinInterfaces": [
+      {
+        "brand": "小米汽车",
+        "series": "小米YU7",
+        "year": 2025,
+        "versions": [
+          "后驱长续航版",
+          "四驱Pro",
+          "四驱Max"
+        ],
+        "url": "https://www.xiaomiev.com/yu7",
+        "features": {
+          "magnetic_mount": "全车多处隐藏式磁吸点位",
+          "powered_threaded_port": "主副驾 1/4 英寸螺纹口支持 27W 供电"
+        }
+      },
+      {
+        "brand": "小米汽车",
+        "series": "小米SU7",
+        "year": 2026,
+        "versions": [
+          "后驱标准版",
+          "后驱Pro",
+          "四驱Max"
+        ],
+        "url": "https://www.ithome.com/0/930/804.htm",
+        "features": {
+          "magnetic_mount": "新一代 SU7 车内 9 处磁吸点位",
+          "powered_threaded_port": "新一代 SU7 车内 1/4 英寸螺纹接口支持 27W 供电"
+        }
+      }
+    ],
     "batteryVariantReferences": [
       {
         "brand":"智界","series":"智界S7","year":"2026","price":"22.98万","month":"2025-08",
