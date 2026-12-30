@@ -6210,9 +6210,123 @@ const CarsCore = (() => {
       !positive ? "不支持" : sources.size>1 ? "多源一致" : sources.size===1 ? "单源提供" : "待补证"};
   }
 
+  const cabinFields = {
+    vehicle_fridge:"车载冰箱", magnetic_mount:"可磁吸点位", powered_threaded_port:"螺纹供电接口"
+  };
+  function cabinConfigured(id) {
+    return (state.config?.conditions||[]).some(c=>c.id===id);
+  }
+  const cabinHiddenInputs=new Set(["下沉式车载冰箱_2","冰箱+越野包","冰箱包","智享冰箱桌板套装","智能冷暖冰箱","豪华座舱套装(含冰箱)"]);
+  const cabinHint=/冰箱|冷暖箱|冷藏箱|冷藏柜|磁吸|螺纹/;
+  const powerDenied=/(?:非|未|不|无|无法|没有|不含|不支持|不带|不可|不能|未提供|不提供)(?:带电|取电|供电|充电|通电|电源|支持供电)|无源|(?:^|[^0-9])0个带电螺纹/;
+  const powerClaim=/^(?:[●○])?(?:可|自带|支持)?(?:带电|供电|取电|[1-9]\d*(?:\.\d+)?W)(?:供电)?$/i;
+  function cabinKind(name, value) {
+    // A control, the trim around an appliance and a separately sold accessory
+    // do not establish that the vehicle has the corresponding hardware.
+    if (/便携|移动式|外接|改装|预留|预装位|安装位|选购附件|冰箱(?:贴|饰板|面板|支架|电源|插座|接口|控制|开关|盖板)|(?:冷暖箱|冷藏箱)控制/.test(name)) return;
+    if (/^(?:不含|不带|无|未配备)(?!菌|痕)/.test(name) && !(powerDenied.test(name) && /螺纹/.test(name))) return;
+    if (/^(?:冰箱包|冰箱\+越野包|(?:豪华)?座舱套装\(含冰箱\)|智[能享]冰箱桌板套装\d*)$/.test(name)) return "vehicle_fridge";
+    if (/(?:车载|内置|中央|中控|扶手|集成|冷热|冷暖|压缩机|智能|恒冷|双温|冷藏|后排|[0-9](?:L|升)).{0,16}(?:冰箱|冷暖箱|冷藏箱|冷藏柜)|^(?:冰箱|冷暖箱|冷藏箱|冷藏柜)$/.test(name)) {
+      return "vehicle_fridge";
+    }
+    if (!/非磁吸|不支持磁吸|无磁吸/.test(name) && /磁吸(?:点位?|安装点|挂点|固定点|位|[1-9]\d*个|(?:生态|多功能)?(?:拓展|扩展)?(?:接口|点位?|位置|空间|位|坞))/.test(name) &&
+        !/拓展件|扩展件|磁吸(?:式)?无线充|手机支架|磁吸.*差速锁|MagSafe/i.test(name)) return "magnetic_mount";
+    // Require a power claim on the same connector, not a wattage from a
+    // neighbouring charger. A count of mechanical threads alone is neutral.
+    if (!/螺纹/.test(name)) return;
+    if (/挂钩|转接|适配器|充电器|支架|拓展件|扩展件|电源线|延长线|充电线|保护盖|防尘盖|数据线/.test(name+value)) return;
+    if (/螺纹(?:式|生态)?(?:供电|取电|带电|电源)(?:接)?(?:口|孔|座)/.test(name)) return "powered_threaded_port";
+    const port=/螺纹(?:生态|拓展|扩展|安装|标准)?(?:接)?(?:口|孔|座|点位?)/;
+    if (!port.test(name)) return;
+    // An explicit denial on the connector is counter-evidence, even if
+    // another source lists powered threads for this trim.
+    if (powerDenied.test(name) || powerDenied.test(value)) return "powered_threaded_port";
+    const power=/(?:带电|供电|取电|充电|电源|[1-9]\d*(?:\.\d+)?W)(?:的|式|1\/4["″]?(?:英寸)?|标准|生态)*螺纹|螺纹(?:生态|拓展|扩展|标准)?(?:接)?(?:口|孔|座|点位?)[(,，:：]*(?:本身|可|自带|新增|带有|支持|内置)*(?:[1-9]\d*(?:\.\d+)?W|供电|带电|取电|充电|电源)/i;
+    if (power.test(name) || power.test(value) || /螺纹接口(?:供电)?功率\(W\)/i.test(name) ||
+        powerClaim.test(value)) return "powered_threaded_port";
+  }
+  function captureCabin(facts, field, raw, origin, reference, packaged=false) {
+    // _1 is a package description. Only _2 or a structured package
+    // status can show whether the package is offered on this particular SKU.
+    if (!cabinHint.test(field) || /_1$/.test(field) || raw==null || typeof raw==="object") return;
+    packaged=packaged || /_2$/.test(field);
+    const label=field.normalize("NFKC").replace(/\s+/g,"").replace(/_\d+$/,"");
+    for (const part of splitDisplaySegments(raw)) {
+      const source=/^(汽车之家|懂车帝|易车)\s*[:：]/.exec(part)?.[1] || origin;
+      const text=stripSourceSegmentPrefix(part).trim();
+      const value=text.normalize("NFKC").replace(/\s+/g,"");
+      if (!value || /^(?:[-—―━–－]+|暂无|待查|未知|待定|未公布|未提供|N\/A|null)$/i.test(value)) continue;
+      const id=cabinKind(label,value);
+      if (!id) continue;
+      const unavailable=/^(?:[×✕✖]|无$|否$|没有|未配|不配|不提供|不支持|不带|不含|不可选|无法选|停止选|已取消|0(?:个|处|组|L|W)?$)/i.test(value);
+      const deniesPower=id==="powered_threaded_port" && powerDenied.test(label);
+      if (deniesPower && unavailable) continue;
+      const negative=unavailable || deniesPower || (id==="powered_threaded_port" && powerDenied.test(value));
+      // A missing package does not deny the same equipment in another bundle.
+      if (negative && (packaged || /套装|冰箱包|配置包|升级包|座椅|空调|扬声器|\+/.test(label))) continue;
+      if (!negative && /不支持|不供电|无供电|无电|无源|未配备|不带电|仅预留|预告|暂未|需另购|商城购买|待开放|不含/.test(label+value)) continue;
+      const optional=/^(?:○|选装|选配|可选|可选装|¥[1-9]|[1-9][\d,]*元)/.test(value);
+      const standard=/^(?:●|标配|标准配置)/.test(value);
+      const offered=/^(?:是|有|支持|配备|具备|提供|已配备|可用)$/.test(value);
+      const present=/^(?:带电|供电|取电)$/.test(value) ||
+        (id==="powered_threaded_port" && powerClaim.test(value)) ||
+        (id==="vehicle_fridge" && /^(?:冷藏|冷冻|制冷|保鲜|压缩机|电动开[合启]|[1-9]\d*(?:\.\d+)?(?:L|升))/i.test(value)) ||
+        (id!=="vehicle_fridge" && /^(?:[1-9]\d*(?:个|处|组|W)?(?:\(|$)|(?:支持)?[1-9]\d*W供电|.*带电螺纹孔)/i.test(value));
+      if (!(negative || standard || optional || offered || (!packaged && present))) continue;
+      const grade=negative?"absent":optional?"optional":standard?"standard":"reported";
+      if (!facts.has(id)) facts.set(id,[]);
+      const list=facts.get(id);
+      if (!list.some(f=>f.source===source && f.label===field && f.text===text))
+        list.push({source,label:field,text,grade,reference});
+    }
+  }
+  function cabinInput(facts,item,source) {
+    for (const key of Object.keys(item)) {
+      if (cabinHint.test(key)) captureCabin(facts,key,item[key],source);
+    }
+    // The description alone says nothing about availability on this trim.
+    for (const [name,pack] of Object.entries(readOptionPackages(item["选装包列表"]))) {
+      if (!pack || !pack["状态"]) continue;
+      for (const part of [name,...String(pack["描述"]||"").split(/[、，,;；+\n]/)]) {
+        if (cabinHint.test(part) && !/不含|未配|不提供|不支持|另购/.test(part))
+          captureCabin(facts,part,pack["状态"],source,null,true);
+      }
+    }
+  }
+  function cabinGrade(id,list) {
+    return CarsCore.resolveAvailability(list,id,f=>[id,f.grade==="reported"?"standard":f.grade]);
+  }
+  function projectCabin(row) {
+    const facts=row[AUDIT].cabin;
+    const panel=row[OEM_PANEL];
+    if (panel && !panel.trim.highlights) {
+      for (const [name,raw] of panel.entries) captureCabin(facts,name,raw,"车企",panel.url);
+    }
+    for (const rule of reviewedRules("cabinInterfaces")) {
+      if (!matchesTrimScope(row,rule)) continue;
+      const trim=cleanText(row["车型名称"]).replace(/\s/g,"").replace(/^(?:小米)?(?:YU7|SU7)/i,"")
+        .replace(/^(?:20\d\d款)?(?:\d+km)?/i,"");
+      if (!rule.versions.some(name=>cleanText(name)===trim)) continue;
+      for (const [id,label] of Object.entries(rule.features)) {
+        if (Object.hasOwn(cabinFields,id)) captureCabin(facts,label,"支持","车型资料",rule.url);
+      }
+    }
+    for (const [id,list] of facts) {
+      if (!cabinConfigured(id)) continue;
+      const field=cabinFields[id], grade=cabinGrade(id,list);
+      const conflict=grade==="absent" && list.some(f=>f.grade!=="absent");
+      const status=conflict?"冲突":grade==="absent"?"未配备":grade==="optional"?"选配":
+        list.some(f=>f.grade==="standard")?"标配":"支持";
+      row[field]=status;
+      row[AUDIT].notes.set(field,{column:field,status:conflict?"冲突":"原始记录",
+        facts:list.map(f=>({source:f.source,text:f.label+" · "+f.text,reference:f.reference}))});
+    }
+  }
+
   function fieldAudit(row, aliases, reverseAliases, page) {
     var items = row[SKU_INPUTS] || [];
     var capabilities = new Map();
+    const cabin=new Map();
     var watched = featureColumns();
     var reports = new Map();
     var notes = new Map();
@@ -6229,6 +6343,7 @@ const CarsCore = (() => {
     items.forEach(function (item) {
       var sources = atomicSources(item["数据来源"]);
       var origin = sources.length === 1 && !seriesOnlySources(item["数据来源"]).has(sources[0]) ? sources[0] : "来源未细分";
+      cabinInput(cabin,item,origin);
       Object.keys(item).forEach(function (field) {
         var raw = item[field];
         if (raw == null || raw === "" || raw === "-" || typeof raw === "object") { return; }
@@ -6707,7 +6822,7 @@ const CarsCore = (() => {
         Object.keys(map).forEach(function (field) { recordRawPrecision(field, map[field]); });
       }
     });
-    row[AUDIT] = {notes:notes, agrees:witnesses, origins, capabilities, rawPrecision};
+    row[AUDIT] = {notes:notes, agrees:witnesses, origins, capabilities, rawPrecision,cabin};
     restoreObservedFields(row,reports,notes);
     reconcileHybridOutputs(row,items);
     return row;
@@ -7977,6 +8092,10 @@ const CarsCore = (() => {
   }
 
   function shouldHideColumn(column, rows, equipmentColumns) {
+    if (cabinHiddenInputs.has(column.normalize("NFKC"))) return true;
+    for (const [id,field] of Object.entries(cabinFields)) {
+      if (field===column && cabinConfigured(id)) return false;
+    }
     if (internalColumn(column)) { return true; }
     var defaultVisible = state.config.defaultVisibleColumns || [];
     var hidden = state.config.hiddenByDefault || [];
@@ -9440,6 +9559,12 @@ const CarsCore = (() => {
     }
 
     if (isFeatureCondition(condition)) {
+      if (Object.hasOwn(cabinFields,id)) {
+        let facts=row[AUDIT]?.cabin;
+        if (!facts) { facts=new Map(); cabinInput(facts,row,"来源未细分"); }
+        const grade=cabinGrade(id,facts.get(id)||[]);
+        return grade==="standard" || grade==="optional";
+      }
       var capability=capabilityVerdict(row,id);
       var witnessed=capability?.facts.some(f=>f.positive && f.proof);
       if (capability && (id!=="bev_heat_pump" || energyClassOf(row["能源类型"])==="bev")) {
@@ -17374,6 +17499,7 @@ const CarsCore = (() => {
       input2.dataset.conditionType = "feature";
       input2.checked = hasActiveFeatureFilter(condition.id);
       input2.disabled = lockedInCenter(condition.id);
+      if (condition.description) label2.title=condition.description;
       if (input2.disabled) { label2.title = "筛选中心要求支持远程启动，可切换到数据表查看其它车型"; }
       label2.appendChild(input2);
       label2.appendChild(document.createTextNode(condition.label));
@@ -17958,7 +18084,7 @@ const CarsCore = (() => {
         const links=(row[SKU_SOURCE_LINKS]||[]).filter(link=>link.source===fact.source);
         const link=links.length===1 ? links[0] : null;
         return {source:fact.source,sourceId:link?.id,value:fact.text||fact.raw,scope:field,
-          date:fact.date,reference:link?.url,status:note.status};
+          date:fact.date,reference:fact.reference||link?.url,status:note.status};
       });
       for (const official of [note?.official,...(note?.alternatives||[])]) {
         if (official?.value!=null) reports.push({source:"官网",value:official.value,scope:field,
@@ -19292,6 +19418,7 @@ const CarsCore = (() => {
     state.rows.forEach(row=>fillMissingMetrics(row,metrics.get(row)));
     verifyPlatformRadii(state.rows,[...(state.trimFeeds || []),state.radiusFeed]);
     attachManufacturerPanels(state.rows,state.trimFeeds || []);
+    if (Object.keys(cabinFields).some(cabinConfigured)) state.rows.forEach(projectCabin);
     state.rows.forEach(confirmProfileFields);
     state.rows.forEach(projectConditionSupport);
     var cityCondition = (state.config.conditions || []).find(function (condition) {
