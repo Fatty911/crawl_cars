@@ -4140,6 +4140,44 @@ test("a later partial native group supersedes only its own capability on the sam
   }
 });
 
+test("an exact feature refresh keeps dated specifications separate from current equipment",()=>{
+  const {hooks:h}=catalogueApp();
+  const size={"长(mm)":"4560","宽(mm)":"1750","高(mm)":"1560"};
+  const row={...rowWithoutStartup("汽车之家+易车",2026,"2026款 智享版"),...size,车款ID_汽车之家:"201",
+    车款ID_易车:"990",能源类型:"纯电动","整备质量(kg)":"1650",自动大灯:"易车:●"};
+  const record={source:"汽车之家",series:"测试车系",seriesId:"88",id:"201",year:"2026",name:"智享版",
+    price:"20",sha256:"a".repeat(64),values:{...size,能源类型:"纯电动","整备质量(kg)":"1650",自动大灯:"○",远程启动:"●"}};
+  const tag="aws-raw-20261015T091000Z",sample=[tag,"2026款 智享版","20",{远程启动:"×"}];
+  function run(change={},batch=sample,trimIdentity) {
+    h.state.conditionFeed={version:1,observedOn:"2026-10-12",records:[record]};
+    h.state.marketFeed={"汽车之家|201|测试品牌|测试车系|2026":{filterReadings:batch,trimIdentity}};
+    h.initializeRows([{...row,...change}]);
+    return h.state.rows[0];
+  }
+  const r=run();
+  for (const field of ["官方指导价","能源类型","长(mm)","高(mm)","整备质量(kg)"]) {
+    const proof=h.profileMatches(r,field).get("汽车之家");
+    assert.equal(proof.id,"201");
+    assert.equal(proof.day,"2026-10-12");
+  }
+  const start=h.capabilityVerdict(r,"remote_start");
+  assert.equal(start.negative,true);
+  assert.equal(start.positive,false);
+  assert.equal(start.facts[0].proof.day,"2026-10-15");
+  assert.equal(h.capabilityVerdict(r,"auto_headlight").status,"单源提供");
+  for (const change of [{"宽(mm)":""},{"高(mm)":"1500"},{能源类型:"汽油"},{官方指导价:"21万"},
+      {车型名称:"2026款 智享改款版"}]) {
+    assert.equal(h.profileMatches(run(change),"长(mm)"),undefined);
+  }
+  for (const [series,name] of [["89","智享版"],["88","畅享版"]]) {
+    const other=[tag,series,name,"20","b".repeat(64)];
+    assert.equal(h.profileMatches(run({},sample,other),"长(mm)"),undefined);
+  }
+  for (const bad of [{远程启动:"易车:●"},{},["●"],{任意字段:"●"}]) {
+    assert.equal(h.profileMatches(run({},[...sample.slice(0,3),bad]),"长(mm)"),undefined);
+  }
+});
+
 test("independent core evidence survives named list members without inferring unrelated features",()=>{
   const {hooks:h}=catalogueApp();
   const car=(source,fields)=>({...rowWithoutStartup(source,2026,"同款"),能源类型:"纯电动",...fields});

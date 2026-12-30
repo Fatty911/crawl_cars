@@ -5915,10 +5915,22 @@ const CarsCore = (() => {
           names.has(metricEdition(series,year,sample[1],sample[2])) && sample[3] && typeof sample[3]==="object";
         if (live && (!exact || day>=ref.day)) keep(row,{...link,day,values:sample[3]});
         if (exact && (!live || day<ref.day || day===ref.day && !batch)) keep(row,{...ref,url:link.url});
-        else if (exact && live && day>ref.day && batch===undefined && link.source==="汽车之家" &&
-            identity[1]===ref.seriesId && aligned(row,ref.values,3) && !contraryProfile(row,ref.values) &&
+        else if (exact && live && aligned(row,ref.values,3) && !contraryProfile(row,ref.values) &&
             metricEdition(series,year,sample[1],sample[2])===metricEdition(series,year,ref.name,ref.price)) {
-          keep(row,{...ref,url:link.url,values:earlierFilterFields(ref.values,sample[3])});
+          if (batch===undefined && link.source==="汽车之家" && identity[1]===ref.seriesId) {
+            keep(row,{...ref,url:link.url,values:earlierFilterFields(ref.values,sample[3])});
+          } else if (Array.isArray(batch) && batch.length===4 && !Array.isArray(sample[3]) &&
+              (identity?.[0]!==sample[0] || Array.isArray(identity) && identity[1]===ref.seriesId &&
+                metricEdition(series,year,identity[2],identity[3])===metricEdition(series,year,ref.name,ref.price)) &&
+              Object.keys(sample[3]).length && Object.entries(sample[3]).every(([field,text])=>
+                featureColumns().has(field) && typeof text==="string" && text.length && text.length<=800 &&
+                !/[:：<>\x00-\x1f]/.test(text))) {
+            // capture_wide intentionally omits dimensions and specifications.
+            // Keep their original timestamp and price. A new feature list
+            // still replaces every earlier feature, even an omitted one.
+            const specs=Object.entries(ref.values).filter(([field])=>EDITION_FIELDS.has(field));
+            keep(row,{...ref,url:link.url,values:Object.fromEntries(specs)});
+          }
         }
       }
       for (var it of inputs) {
