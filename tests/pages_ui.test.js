@@ -5967,7 +5967,7 @@ test("data source explains center eligibility and sales scope only explains unkn
   assert.match(source, /远程启动/);
 });
 
-test("center requires startup and excludes fuel MT through changes, refresh, history and export", async () => {
+test("preset requires startup and excludes fuel MT through changes, refresh, history and export", async () => {
   const {hooks:h, elements, downloads} = catalogueApp();
   const car = (name, fields) => ({...rowWithoutStartup("懂车帝",2026,name), 能源类型:"汽油", ...fields});
   const source = [
@@ -5983,7 +5983,7 @@ test("center requires startup and excludes fuel MT through changes, refresh, his
   ];
   const original = JSON.stringify(source);
   h.initializeRows(source);
-  h.clearAllFilters();
+  h.applySnapshot({saleScope:"all",featureFilters:{}});
   const core = elements.get("coreConditionList");
   const checkbox = () => descendants(core).find(el => el.type==="checkbox" && el.dataset.conditionId==="remote_start");
   const names = () => Array.from(h.getFilteredRows(), x=>x.车型名称).sort();
@@ -6019,7 +6019,7 @@ test("center requires startup and excludes fuel MT through changes, refresh, his
   h.applySnapshot({...saved,mode:"table"});
   assert.ok(checkbox().checked && checkbox().disabled);
   assert.deepEqual(names(),tableExpected);
-  h.clearAllFilters();
+  elements.get("clearCoreFilters").dispatch("click");
   assert.ok(checkbox().checked && checkbox().disabled);
   assert.deepEqual(names(),tableExpected);
   assert.equal(h.snapshotFilters().featureFilters.remote_start,true);
@@ -6027,6 +6027,48 @@ test("center requires startup and excludes fuel MT through changes, refresh, his
   assert.ok(checkbox().checked && checkbox().disabled);
   assert.deepEqual(names(),expected);
   assert.equal(JSON.stringify(source),original);
+});
+
+test("full reset restores the published inventory and legacy snapshots keep the preset",async()=>{
+  const {hooks:h,elements,downloads}=catalogueApp();
+  const car=(name,fields={})=>({...row("懂车帝",2026,name),能源类型:"汽油",...fields});
+  const source=[car("自动"),car("手动",{变速箱类型:"5挡手动"}),car("其它级别",{级别:"皮卡"}),
+    car("停售",{易车上市状态:"停售"}),car("未确认",{易车上市状态:"-"}),
+    car("未配备",{远程启动:"不支持"}),car("未披露",{远程启动:"-"}),car("选配",{远程启动:"选装"})];
+  h.initializeRows(source);
+  const toggle=()=>descendants(elements.get("coreConditionList")).find(x=>x.type==="checkbox" && x.dataset.conditionId==="remote_start");
+  const names=()=>Array.from(h.getFilteredRows(),x=>x.车型名称).sort();
+  const all=source.map(x=>x.车型名称).sort();
+  h.applySnapshot({featureFilters:{}});
+  assert.deepEqual(names(),["自动","选配"].sort());
+  assert.match(elements.get("scopeBreakdown").textContent,/全部 8.*确认在售 6.*手动挡 5.*车型范围 4.*远程启动 2/);
+  h.state.source="易车";
+  h.state.columnFilters={"车型名称":{operator:"contains",value:"自动"}};
+  elements.get("clearAllFilters").dispatch("click");
+  assert.equal(h.state.saleScope,"all");
+  assert.deepEqual(names(),all);
+  assert.equal(elements.get("scopeBreakdown").textContent,"全部 8");
+  assert.ok(!toggle().disabled && !toggle().checked);
+  const saved=h.snapshotFilters();
+  elements.get("applyFilterRefresh").dispatch("click");
+  elements.get("tableMode").dispatch("click");
+  assert.deepEqual(names(),all);
+  h.exportCurrentJson();
+  assert.deepEqual(JSON.parse(await downloads.at(-1).text()).map(x=>x.车型名称).sort(),all);
+  elements.get("centerMode").dispatch("click");
+  toggle().checked=true;
+  elements.get("coreConditionList").dispatch("change",{target:toggle()});
+  assert.deepEqual(names(),all.filter(n=>!["未配备","未披露"].includes(n)));
+  elements.get("saleScopeOnSale").dispatch("click");
+  assert.equal(names().length,4);
+  elements.get("resetFilters").dispatch("click");
+  assert.ok(toggle().disabled && toggle().checked);
+  assert.equal(h.state.saleScope,"onSale");
+  h.applySnapshot(saved);
+  assert.deepEqual(names(),all);
+  h.applySnapshot({saleScope:"all",featureFilters:{remote_start:false}});
+  assert.ok(toggle().disabled && toggle().checked);
+  assert.equal(names().length,4);
 });
 
 test("five HIMA makes and rear torsion beams have independent default exclusions", () => {
