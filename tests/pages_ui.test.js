@@ -3984,6 +3984,12 @@ test("dated profiles use the correct grade, channel and edition without folding 
   assert.equal(h.profileMatches(row,"百公里加速(s)").get("太平洋汽车").id,"77");
   assert.equal(h.profileMatches(row,"最高车速(km/h)"),undefined);
   assert.equal(h.profileMatches(row,"官方指导价").size,1);
+  const rear=value=>h.profileMatches(load({profile:{...profile,后悬挂形式:value}},
+    {后悬挂形式:"五连杆式独立悬架"}),"后悬挂形式");
+  assert.equal(rear("五连杆独立悬挂").get("太平洋汽车").value,"五连杆独立悬挂");
+  for (const value of ["四连杆独立悬挂","五连杆非独立悬架","扭力梁式非独立悬挂","多连杆式独立悬架"]) {
+    assert.equal(rear(value),undefined,value);
+  }
   assert.equal(h.capabilityVerdict(load({features:{远程启动:"×",手机App远程控制:"×"}}),"remote_start").status,"冲突");
   assert.equal(h.capabilityVerdict(load({},{远程启动:"●"}),"remote_start").status,"冲突");
   for(const extra of [{能源类型:"汽油"},{驱动方式:"后置后驱"},{"座位数(个)":"7"}]) {
