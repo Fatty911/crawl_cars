@@ -6709,6 +6709,30 @@ test("only a unique dated edition can label both distances on another listing",(
     h.initializeRows([source,{...raw,...patch},...extra]);
     return h.state.rows.find(r=>r.车型名称===(patch.车型名称||raw.车型名称));
   };
+  function shortTitle(title,variant="智享版",patch={},third) {
+    const edition="2025款 "+title+" 智享版 5座";
+    h.state.marketFeed={[key]:{rangeCycles:[[tag,"8866",edition,"20万",meta[4]],attrs.能源类型,values]}};
+    const power={"排量(L)":"1.5",进气形式:"涡轮增压"};
+    const extra={...row("仅易车",2025,label),...attrs,...power,车款ID_易车:"789",
+      易车车型链接:"https://car.yiche.com/demo/m789/peizhi/",[k]:"CLTC:160 / WLTC:120",...third};
+    const group=[{...anchor,...power,车型名称:edition},{...raw,...power,车型名称:variant,...patch}];
+    h.initializeRows(third ? [extra,...group] : group);
+    if (third) assert.equal(h.state.rows.length,3);
+    const found=h.state.rows.find(r=>r.车型名称===variant);
+    assert.ok(found);
+    return h.fieldNotes(found).get(k)?.resolution?.value;
+  }
+  assert.equal(shortTitle("160KM"),"CLTC:160 · WLTC:120");
+  assert.equal(shortTitle("160KM","智享版",{},{}),"CLTC:160 · WLTC:120");
+  for (const third of [{车型名称:"1.5T 160km 智享版+"},{车型名称:"1.6T 160km 智享版"},
+      {[k]:"CLTC:120 / WLTC:160"},{[k]:"120|160"},{[k]:""},{"电池容量(kWh)":"27.2"},
+      {"电动机总功率(kW)":""},{进气形式:"自然吸气"}]) {
+    assert.equal(shortTitle("160KM","智享版",{},third),undefined,JSON.stringify(third));
+  }
+  for (const title of ["160","120km","180km","160km 改款"]) assert.equal(shortTitle(title),undefined,title);
+  assert.equal(shortTitle("160km","智享版+"),undefined);
+  assert.equal(shortTitle("160km","智享版",{[k]:"159|120"}),undefined);
+  assert.equal(shortTitle("160km","智享版",{上市时间:"2025-03"}),undefined);
   const car=show(),note=h.fieldNotes(car).get(k);
   assert.equal(h.state.rows.length,2);
   assert.equal(car[k],"CLTC:160 · WLTC:120");

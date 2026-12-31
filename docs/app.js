@@ -5169,21 +5169,41 @@ const CarsCore = (() => {
   // An explicitly labelled range on a separate listing can corroborate
   // the same distances. Never transfer a trim ID or infer cycles by order.
   function cyclePeer(peers) {
-    if (peers.length!==2 || !profileListingsCompatible(peers,null) || !consistentEquipment(peers)) return;
+    if (!consistentEquipment(peers)) return;
     const owner=peers.find(row=>row[SKU_SOURCE_LINKS].some(link=>link.source==="汽车之家"));
     if (!owner) return;
-    const other=peers.find(row=>row!==owner);
-    if (other[SKU_SOURCE_LINKS].length!==1) return;
+    const others=peers.filter(row=>row!==owner);
+    const other=others.find(row=>String(row[ELECTRIC_RANGE_STANDARD]).includes("/"));
+    if (!other || other[SKU_SOURCE_LINKS].length!==1 || !profileListingsCompatible([owner,other],null)) return;
     // The cohort already requires identical seats, launch month, price,
     // year, energy, drive, dimensions and curb mass.
-    const names=peers.map(row=>{
+    function name(row) {
       const key=metricEdition(row["车系"],modelYear(row),row["车型名称"],row["官方指导价"]);
       if (!key) return "";
       const grade=JSON.parse(key)[2], seats=/(\d+)座$/.exec(grade);
       if (seats && Number(seats[1])!==Number(row["座位数(个)"])) return "";
       return seats ? grade.slice(0,seats.index) : grade;
-    });
-    if (names[0] && names[0]===names[1]) return [owner,other];
+    }
+    const title=name(owner), grade=name(other);
+    if (peers.length===2 && title && title===grade) return [owner,other];
+    // Drop only a labelled CLTC prefix from the dated title. The second
+    // listing must have exactly the remaining grade. Both raw distances are
+    // checked against the dated CLTC and WLTC readings before use.
+    const named=/^(\d{2,4})km([\u4e00-\u9fff].+)$/.exec(title);
+    if (!named || named[2]!==grade ||
+        !parseMeasurementValues(owner[ELECTRIC_RANGE_STANDARD],true)?.some(m=>m.standard==="CLTC" && m.number===named[1])) return;
+    if (peers.length===3) {
+      // The extra listing can veto this pair, never supply its evidence.
+      // Require the full tagged pair, measured powertrain and exact grade.
+      const extra=others.find(row=>row!==other);
+      if (unreported(extra[ELECTRIC_RANGE_STANDARD]) || !sameConditionHardware([owner,extra]) || !skuCompatible(other,extra) ||
+          !peers.every(row=>Number(row["电动机总功率(kW)"])>0 &&
+            Number(row["电池容量(kWh)"] || row["电池能量(kWh)"])>0)) return;
+      const full=name(extra), prefix=/^(\d\.\d)t/.exec(full);
+      if (!prefix || full.slice(prefix[0].length)!==title ||
+          !peers.every(row=>row["排量(L)"]===prefix[1] && row["进气形式"]==="涡轮增压")) return;
+    }
+    return [owner,other];
   }
 
   function datedCycleEvidence(rows, byRow, field, peers) {
