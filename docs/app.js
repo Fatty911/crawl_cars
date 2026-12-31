@@ -6599,6 +6599,25 @@ const CarsCore = (() => {
     if (/选装包|套装|套餐|权益|赠送|升级包|需另|可订阅|即将|后续|暂未|待开放|需开通/.test(name+val)) return;
     var mark=rawTrim==="〇" || /^(?:●|标配|标准配置|支持|是|○|选配|选装)$/.test(val);
     var absent=/^(?:×|不支持|未配备)$/.test(val);
+    // A sheet can concatenate graded members without a separator. Accept
+    // complete, positive lists only. Keep the original text and its grades.
+    if (/^(?:钥匙类型|车钥匙|遥控钥匙类型)$/.test(name) &&
+        /^(?:[●○]?(?:智能|机械|遥控|NFC|(?:手机)?蓝牙|UWB数字)钥匙)(?:(?:[+、][●○]?|[●○])(?:智能|机械|遥控|NFC|(?:手机)?蓝牙|UWB数字)钥匙)+$/i.test(val) &&
+        /(?:蓝牙|UWB数字)钥匙/i.test(val)) return ["bluetooth_key",true];
+    if (/^(?:胎压监测(?:功能|系统|装置)?|TPMS)$/i.test(name) &&
+        /^(?:[●○](?:胎压显示|胎压胎温显示|胎压报警)){2,3}$/.test(val) &&
+        /胎压(?:胎温)?显示/.test(val)) return ["tire_pressure_display",true];
+    if (mark && /^(?:(?:驾乘便利性·)?手机无感蓝牙钥匙|手机蓝牙无钥匙进入功能|手机UWB钥匙功能|手机蓝牙无感车钥匙(?:\(主驾\)|\(全车\)|\/NFC车钥匙\/云钥匙))$/i.test(name)) {
+      return ["bluetooth_key",true];
+    }
+    if (mark && /^(?:自动大灯控制|(?:盈羽)?LED自动前大灯|星芒透镜大灯\(LED自动大灯\))$/i.test(name)) {
+      return ["auto_headlight",true];
+    }
+    if (mark && name==="车速雨量双感应无骨雨刷") return ["rain_sensor_wiper",true];
+    if (mark && /^远程车控\(发动机启动、车窗、天窗、空调等\)$/.test(name)) {
+      additional.push(["remote_control",true]);
+      return ["remote_start",true];
+    }
     if (mark && /^(?:车辆控制·)?APP智能远程控制\(主要包括远程启动车辆\/控制车门\/空调\/(?:鸣笛\/)?近光灯(?:\/双闪)?等\)$/i.test(name)) {
       additional.push(["remote_control",true]);
       return ["remote_start",true];

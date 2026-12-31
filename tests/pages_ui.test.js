@@ -11641,6 +11641,31 @@ test("manufacturer wording distinguishes explicit core functions from adjacent c
   assert.equal(h.officialCapability("自动大灯带延时照明","×"),undefined);
 });
 
+test("joined OEM key and pressure lists require complete marked members",()=>{
+  const {hooks:h}=catalogueApp();
+  for (const [label,value,id] of [
+    ["钥匙类型","●智能钥匙●机械钥匙○蓝牙钥匙●NFC钥匙","bluetooth_key"],
+    ["钥匙类型","智能钥匙+蓝牙钥匙","bluetooth_key"],
+    ["手机蓝牙无钥匙进入功能","○","bluetooth_key"],
+    ["驾乘便利性·手机无感蓝牙钥匙","●","bluetooth_key"],
+    ["手机UWB钥匙功能","●","bluetooth_key"],
+    ["胎压监测功能","●胎压显示●胎压报警","tire_pressure_display"],
+    ["TPMS","●胎压报警○胎压胎温显示","tire_pressure_display"],
+    ["自动大灯控制","●","auto_headlight"],
+    ["车速雨量双感应无骨雨刷","○","rain_sensor_wiper"]
+  ]) assert.deepEqual([...h.officialCapability(label,value)],[id,true],label);
+  const extra=[];
+  assert.equal(h.officialCapability("远程车控(发动机启动、车窗、天窗、空调等)","○",extra)[0],"remote_start");
+  assert.deepEqual(extra.map(x=>[...x]),[["remote_control",true]]);
+  for (const [label,value] of [
+    ["钥匙类型","智能钥匙+手表蓝牙钥匙"],["钥匙类型","●智能钥匙×蓝牙钥匙"],
+    ["钥匙类型","●机械钥匙●蓝牙钥匙(待开放)"],["手机蓝牙无钥匙进入功能","×"],
+    ["蓝牙钥匙预留","●"],["胎压监测功能","●胎压报警(仪表显示)"],
+    ["胎压监测功能","×胎压显示●胎压报警"],["胎压监测功能","●胎压报警●胎压报警"],
+    ["自动大灯控制器","●"],["车速感应无骨雨刷","●"],["远程车控(空调启动、车窗、天窗、空调等)","●"]
+  ]) assert.equal(h.officialCapability(label,value),undefined,label);
+});
+
 test("expanded OEM capability labels preserve exact wording boundaries",()=>{
   const {hooks:h}=catalogueApp();
   for(const [label,value,id] of [
