@@ -5931,6 +5931,7 @@ const CarsCore = (() => {
     if (profileEnergy(info)==="油电混合" && row["能源类型"]==="油电混合" &&
         Number(info["发动机最大功率(kW)"])>0 && !unreported(row["发动机最大功率(kW)"]) &&
         Number(info["电动机总功率(kW)"])>0 && Number(row["电动机总功率(kW)"])===Number(info["电动机总功率(kW)"])) {
+      if (/^hev\d\.\d[tl]/.test(text) && !/^hev/.test(otherText) && out.startsWith("hev")) out=out.slice(3);
       out=out.replace(/(?:^混动(?=\d\.\d[tl])|(?<=超擎)混动(?=[\u4e00-\u9fff]))/,"");
     }
     // Keep the number of each revision and the exact drivetrain. A missing
@@ -5992,6 +5993,26 @@ const CarsCore = (() => {
     return false;
   }
 
+  // Only a separate trailing specification can be redundant. The PCauto
+  // column supplies battery capacity in its title, not its profile, so a
+  // capacity in the local title alone cannot identify the remote edition.
+  function verifiedElectricSuffix(title,grade,other,row,info,fromProfile) {
+    const token=/\s([1-9]\d{0,3}(?:\.\d{1,3})?)\s*(kwh?)$/i.exec(String(title).trim());
+    if (!token || !grade.endsWith(cleanText(token[0])) || /kw/.test(other)) return grade;
+    const electric=energyClassOf(profileEnergy(info));
+    const power=Number(info["电动机总功率(kW)"]);
+    if (!/^(?:bev|phev|erev)$/.test(electric) || !(power>0) || Number(row["电动机总功率(kW)"])!==power) return grade;
+    const amount=Number(token[1]);
+    if (cleanText(token[2])==="kw") {
+      if (electric!=="bev" || amount!==power) return grade;
+    } else {
+      const batteries=[row["电池容量(kWh)"],row["电池能量(kWh)"]].filter(x=>!unreported(x));
+      if (!fromProfile || !batteries.length || !batteries.every(x=>/^\d+(?:\.\d+)?$/.test(x) && Number(x)===amount)) return grade;
+    }
+    const rest=grade.slice(0,-cleanText(token[0]).length);
+    return rest.length>=2 && !/kw/.test(rest) ? rest : grade;
+  }
+
   function matchesProfile(row,ref,allowCanonical=false) {
     var info=ref.profile;
     var refSeries=cleanText(ref.series);
@@ -6028,6 +6049,8 @@ const CarsCore = (() => {
     var b=profileTrim(refSeries,ref.name,ref.year,ref.price,info);
     if (!!a && a===b) return true;
     if (!allowCanonical || !a || !b) return false;
+    a=verifiedElectricSuffix(row["车型名称"],a,b,row,info,false);
+    b=verifiedElectricSuffix(ref.name,b,a,row,info,true);
     var ca=canonicalProfileTrim(refSeries,a,info,row,b);
     var cb=canonicalProfileTrim(refSeries,b,info,row,a);
     if (!ca || !cb) return false;

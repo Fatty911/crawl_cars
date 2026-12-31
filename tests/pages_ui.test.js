@@ -12064,6 +12064,23 @@ test("dated electrified profiles keep the edition, cycle and fuel when the serie
     assert.equal(check({},patch),"单源提供",JSON.stringify(patch));
   }
   assert.equal(check({},{},[{...entry,id:"90002"}]),"单源提供");
+  const motor={"电动机总功率(kW)":"270"};
+  const powered={profile:{...info,...motor}};
+  const withPack={...powered,name:"EV 520KM 智享版 72.5kWh"};
+  const local={...motor,"电池容量(kWh)":"72.50"};
+  assert.equal(check(local,withPack),"多源一致");
+  assert.equal(check({...motor,车型名称:vehicle.车型名称+" 270kW"},powered),"多源一致");
+  assert.equal(check(motor,{...powered,name:entry.name+" 270kW"}),"多源一致");
+  assert.equal(check({...local,车型名称:vehicle.车型名称+" 72.5kWh"},powered),"单源提供");
+  for (const patch of [{"电池能量(kWh)":"72.4"},{"电池容量(kWh)":"72.5|73"},{"电池容量(kWh)":""},
+      {"电动机总功率(kW)":"260"},{车型名称:vehicle.车型名称+" 270kW"}]) {
+    assert.equal(check({...local,...patch},withPack),"单源提供",JSON.stringify(patch));
+  }
+  for (const suffix of [" 271kW"," 270kWh"," 72.5kW"," 运动版 72.5kWh","72.5kWh"," 270kW 270kW"]) {
+    assert.equal(check(local,{...powered,name:entry.name+suffix}),"单源提供",suffix);
+  }
+  assert.equal(check(local,{...withPack,profile:info}),"单源提供");
+  assert.equal(check(local,withPack,[{...entry,...withPack,id:"90002"}]),"单源提供");
 });
 
 test("power and gearbox shorthand requires a compatible measured powertrain on a dated trim",()=>{
@@ -12098,6 +12115,11 @@ test("power and gearbox shorthand requires a compatible measured powertrain on a
   const hybrid={...profile,能源类型:"油电混合","电动机总功率(kW)":"140"};
   const changes={...hybrid,车型名称:"1.5T 超擎混动舒适型",变速箱类型:"DHT"};
   assert.equal(check(changes,"1.5T 超擎舒适型",hybrid),"多源一致");
+  assert.equal(check(changes,"HEV 1.5T 超擎舒适型",hybrid),"多源一致");
+  for (const name of ["PHEV 1.5T 超擎舒适型","HEV 1.5T 超擎运动型","HEV 1.6T 超擎舒适型"]) {
+    assert.equal(check(changes,name,hybrid),"单源提供",name);
+  }
+  assert.equal(check({...changes,"电动机总功率(kW)":""},"HEV 1.5T 超擎舒适型",hybrid),"单源提供");
   assert.equal(check({...changes,"电动机总功率(kW)":"145"},"1.5T 超擎舒适型",hybrid),"单源提供");
   assert.equal(check({...changes,车型名称:"1.5T 超擎轻混动舒适型"},"1.5T 超擎舒适型",hybrid),"单源提供");
 });
