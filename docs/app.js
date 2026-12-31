@@ -10256,8 +10256,7 @@ const CarsCore = (() => {
       }
       if (id === "exclude_hima") {
         var brand = normBrand(row["品牌"], row["车系"]);
-        return !HIMA_SERIES_BRANDS.some(([name, canonical]) => brand === canonical || brand === name) &&
-          !/^(?:鸿蒙智行|HIMA|AITO(?:问界)?|LUXEED(?:智界)?|STELATO(?:享界)?|MAEXTRO(?:尊界)?|SAIC尚界)$/i.test(cleanText(brand));
+        return !himaUmbrella(brand) && !HIMA_MAKES_DISPLAY.includes(brand);
       }
       if (id === "exclude_rear_torsion_beam") {
         return !/扭[力转]梁/.test(cleanText(row["后悬挂形式"]));
@@ -10550,6 +10549,13 @@ const CarsCore = (() => {
     "AITO": "AITO 问界",
     "AITO问界": "AITO 问界",
     "问界": "AITO 问界",
+    "LUXEED": "智界",
+    "LUXEED智界": "智界",
+    "STELATO": "享界",
+    "STELATO享界": "享界",
+    "MAEXTRO": "尊界",
+    "MAEXTRO尊界": "尊界",
+    "SAIC尚界": "尚界",
     "岚图": "岚图汽车",
     "MG": "名爵MG",
     "名爵": "名爵MG",
@@ -10574,20 +10580,22 @@ const CarsCore = (() => {
     return brandSpellings.has(brand) ? Array.from(brandSpellings.get(brand)) : [brand];
   }
 
-  var HIMA_SERIES_BRANDS = [
-    ["问界", "AITO 问界"],
-    ["智界", "智界"],
-    ["享界", "享界"],
-    ["尊界", "尊界"],
-    ["尚界", "尚界"]
-  ];
+  // The alliance is an exclusion group, never a selectable make. Resolve
+  // only explicit make prefixes, leaving an unknown series unassigned.
+  const HIMA_MAKES_DISPLAY=["AITO 问界","智界","享界","尊界","尚界"];
+  function himaUmbrella(brand) {
+    return /^(?:鸿蒙智行|hima|鸿蒙智行hima|hima鸿蒙智行)$/.test(cleanText(brand));
+  }
   function normBrand(b, series) {
     var text = String(b || "").trim();
     var mapped = brandKeys.get(cleanText(text)) || text;
     var s = String(series || "").trim();
-    if (mapped === "鸿蒙智行") {
-      for (var i = 0; i < HIMA_SERIES_BRANDS.length; i += 1) {
-        if (s.indexOf(HIMA_SERIES_BRANDS[i][0]) === 0) { return HIMA_SERIES_BRANDS[i][1]; }
+    if (himaUmbrella(mapped)) {
+      const label=cleanText(s).replace(/^(?:鸿蒙智行|hima)[·-]?/,"");
+      if (!/[|/]/.test(label)) {
+        for (const make of HIMA_MAKES_DISPLAY) {
+          if (vehicleBrandNames(make).some(alias=>label.startsWith(cleanText(alias)))) return make;
+        }
       }
     }
     if (mapped === "道朗格" && /太浩/.test(s)) { return "雪佛兰"; }
@@ -11049,7 +11057,10 @@ const CarsCore = (() => {
 
   function modelFacetText(row, name) {
     var text = String(row[name] || "").trim();
-    if (name==="品牌") return normBrand(text,row["车系"]);
+    if (name==="品牌") {
+      const brand=normBrand(text,row["车系"]);
+      return himaUmbrella(brand) ? "" : brand;
+    }
     if (name==="车系" && text) {
       const brand=normBrand(row["品牌"],text);
       return reviewedSeriesName(brand,text.replace(/\s+/g,""),skuEnergy(row)) || text;
@@ -18465,7 +18476,7 @@ const CarsCore = (() => {
     fields.forEach(function (field) {
       var values = [];
       rows.forEach(function (row) {
-        var v = field === "品牌" ? normBrand(row[field], row["车系"]) : row[field];
+        var v = field === "品牌" ? modelFacetText(row,field) : row[field];
         if (v == null) { return; }
         var s = String(v).trim();
         if (s === "" || s === "-") { return; }
@@ -19030,9 +19041,15 @@ const CarsCore = (() => {
         if (!rule) { return; }
         var terms = rule.operator === "oneOf" ? rule.values : rule.operator === "equals" ? [rule.value] : [];
         if (!Array.isArray(terms) || !terms.length) { return; }
-        terms.forEach(term => values.add(name + "：" + modelFacetText({[name]:term},name)));
+        terms.forEach(term => values.add(name + "：" + (name==="品牌" ? normBrand(term) : modelFacetText({[name]:term},name))));
         delete restored[name];
       });
+      for (const term of values) {
+        if (typeof term==="string" && term.startsWith("品牌：") && himaUmbrella(term.slice(3))) {
+          values.delete(term);
+          HIMA_MAKES_DISPLAY.forEach(make=>values.add("品牌："+make));
+        }
+      }
       if (values.size) { restored["车型名称"] = {operator:"oneOf",values:Array.from(values)}; }
     }
     Object.keys(restored).forEach(function (column) {
@@ -19106,7 +19123,13 @@ const CarsCore = (() => {
     state.search = snapshot.search || "";
     state.brand = normBrand(snapshot.brand);
     state.series = snapshot.series || "";
-    state.columnFilters = restoreColumnFilters(snapshot.columnFilters);
+    const filters=snapshot.columnFilters || {};
+    if (himaUmbrella(state.brand) && !filters["品牌"] && !filters["车型名称"]) {
+      state.columnFilters=restoreColumnFilters({...filters,品牌:{operator:"equals",value:state.brand}});
+      state.brand="";
+    } else {
+      state.columnFilters=restoreColumnFilters(filters);
+    }
     Object.keys(state.columnFilters).forEach(function (column) {
       var f = state.columnFilters[column];
       if (!f || f.operator !== "range") { return; }

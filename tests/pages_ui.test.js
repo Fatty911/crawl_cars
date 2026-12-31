@@ -6058,6 +6058,50 @@ test("center requires startup and excludes fuel MT through changes, refresh, his
   assert.equal(JSON.stringify(source),original);
 });
 
+test("disabling the HIMA exclusion exposes five independent makes, never the alliance as a brand",()=>{
+  const {hooks:h,elements}=catalogueApp();
+  const makes=[
+    ["AITO 问界","问界M7","AITO"],["智界","智界R7","LUXEED 智界"],
+    ["享界","享界S9","STELATO"],["尊界","尊界S800","MAEXTRO 尊界"],["尚界","尚界H5","SAIC 尚界"]
+  ];
+  const vehicles=makes.flatMap(([make,series,alias])=>["鸿蒙智行",alias].map((品牌,i)=>({
+    ...row("易车",2026,series+(i?" 豪华版":" 标准版")),品牌,车系:series
+  })));
+  h.initializeRows(vehicles.concat([
+    {...row("汽车之家",2026,"未识别"),品牌:"HIMA",车系:"待确认"},
+    {...row("汽车之家",2026,"车系未明"),品牌:"鸿蒙智行",车系:"待确认"},
+    {...row("汽车之家",2026,"英文前缀"),品牌:"HIMA",车系:"LUXEED 智界S7"}
+  ]));
+  h.state.rangeFilters={};h.state.featureFilters={remote_start:true,exclude_hima:true};
+  h.renderEverything();
+  assert.equal(h.getFilteredRows().length,0);
+  const core=elements.get("coreConditionList");
+  const target=descendants(core).find(el=>el.type==="checkbox"&&el.dataset.conditionId==="exclude_hima");
+  target.checked=false;core.dispatch("change",{target});
+  assert.equal(h.getFilteredRows().length,13);
+  const options=Array.from(h.enumChoices("车型名称")).filter(v=>v.startsWith("品牌："));
+  assert.deepEqual(options.sort(),makes.map(([make])=>"品牌："+make).sort());
+  for(const [make,series,alias] of makes){
+    h.state.brand=make;
+    const expected=make==="智界" ? 3 : 2;
+    assert.equal(h.getFilteredRows().length,expected);
+    h.state.brand="";
+    h.state.columnFilters={车型名称:{operator:"oneOf",values:["品牌："+alias]}};
+    assert.equal(h.getFilteredRows().length,expected);
+    assert.ok(h.getFilteredRows().every(r=>r.车系===series || (make==="智界" && r.车系.includes("智界S7"))));
+    h.state.columnFilters={};
+  }
+  const saved=h.snapshotFilters();
+  for(const old of [{brand:"鸿蒙智行"},{columnFilters:{车型名称:{operator:"oneOf",values:["品牌：HIMA"]}}},
+      {columnFilters:{品牌:{operator:"equals",value:"鸿蒙智行"}}}]) {
+    h.applySnapshot({...saved,...old});
+    assert.deepEqual(Array.from(h.state.columnFilters.车型名称.values).sort(),options);
+    assert.equal(h.getFilteredRows().length,11);
+  }
+  h.state.featureFilters.exclude_hima=true;
+  assert.equal(h.getFilteredRows().length,0);
+});
+
 test("five HIMA makes and rear torsion beams have independent default exclusions", () => {
   const {hooks:h,elements} = catalogueApp();
   const examples = [
