@@ -993,7 +993,7 @@ test("core energy, dimensions and rear-wheel steering have the requested default
   toggle.checked = true;
   center.dispatch("change", { target: toggle });
   assert.equal(hooks.state.rangeFilters.vehicle_length.max, "5000");
-  assert.equal(hooks.state.rangeFilters.vehicle_height.max, "1500");
+  assert.equal(hooks.state.rangeFilters.vehicle_height.max, "1600");
   assert.ok(!hooks.state.featureFilters.rear_wheel_steering);
   assert.ok(hooks.conditionMatches(hooks.state.rows[0], conditions.vehicle_length));
   assert.ok(hooks.conditionMatches(hooks.state.rows[0], conditions.vehicle_height));
@@ -1002,7 +1002,11 @@ test("core energy, dimensions and rear-wheel steering have the requested default
   assert.equal(lengthToggle().checked, false);
   assert.equal(hooks.state.rangeFilters.vehicle_length, undefined);
   assert.equal(hooks.state.rangeFilters.curb_weight.max, "2200");
-  assert.equal(hooks.conditionMatches({ "高(mm)": "1501" }, conditions.vehicle_height), false);
+  assert.equal(hooks.state.rangeFilters.vehicle_height.max, "1600");
+  for (const height of ["1501", "1510", "1600"]) {
+    assert.ok(hooks.conditionMatches({ "高(mm)": height }, conditions.vehicle_height));
+  }
+  assert.equal(hooks.conditionMatches({ "高(mm)": "1601" }, conditions.vehicle_height), false);
   assert.equal(hooks.conditionMatches({}, conditions.vehicle_height), false);
   assert.ok(hooks.conditionMatches({ "能源类型": "增程式" }, conditions.energy_type));
   hooks.state.featureFilters.energy_type = ["bev"];
@@ -2166,7 +2170,7 @@ test("Pages restore-default semantics are schema-driven for range and energy con
     top_speed: { min: "180", max: "" },
     turning_radius: { min: "", max: "5.7" },
     drag_coefficient: { min: "", max: "0.25" },
-    vehicle_height: { min: "", max: "1500" },
+    vehicle_height: { min: "", max: "1600" },
     curb_weight: { min: "", max: "2200" }
   });
   assert.equal(hooks.state.featureFilters.energy_type, undefined);

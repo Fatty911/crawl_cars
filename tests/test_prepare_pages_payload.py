@@ -1082,6 +1082,59 @@ def test_prepare_rows_drops_explicit_acceleration_over_10s_and_keeps_missing_or_
     prepared, stats = MODULE.prepare_rows_with_stats(rows, 2022)
     assert [r["车型名称"] for r in prepared] == ["压线车 2026款", "缺加速车 2026款"]
     assert stats["droppedAccelerationOver10s"] == 1
+def test_confirmed_short_year_matches_spaced_grades_without_replacing_source_names():
+    rows = []
+    for n, (distance, grade) in enumerate([(560, "Max"), (640, "Max"), (630, "Ultra"), (560, "Pro")]):
+        spec = dict(品牌="样本", 车系="样本S5", 年款="2027", 官方指导价="12.80万", 能源类型="纯电动")
+        rows.extend([
+            component_row("仅懂车帝", f"{distance} {grade}", 懂车帝车型ID=str(90100+n), **spec),
+            component_row("仅汽车之家", f"样本S5 2027款 {distance} {grade}", model_id=str(80100+n), **spec),
+            component_row("仅易车", f"27款 {distance}{grade}", model_id=str(70100+n), **spec),
+        ])
+    original = [dict(row) for row in rows]
+    linked, stats = MODULE._annotate_strict_model_components(rows)
+    assert rows == original
+    assert stats["visibleFStrictModelThreeSourceComponents"] == 4
+    assert len({row["跨源归并ID"] for row in linked}) == 4
+    for i in range(0, len(linked), 3):
+        group = linked[i:i+3]
+        assert len({row["跨源归并ID"] for row in group}) == 1
+        proof = json.loads(group[0]["跨源归并证据"])
+        assert {v["model"] for v in proof["members"]} == {r["车型名称"] for r in original[i:i+3]}
+        assert "confirmed_short_model_year" in group[0]["跨源归并证据"]
+    reversed_rows, _ = MODULE._annotate_strict_model_components(list(reversed(rows)))
+    assert [r["跨源归并ID"] for r in reversed(reversed_rows)] == [r["跨源归并ID"] for r in linked]
+
+
+def test_short_year_conflicts_keep_an_existing_pair_and_reject_ambiguous_editions():
+    spec = dict(品牌="样本", 车系="样本S5", 年款="2027", 能源类型="纯电动", 官方指导价="12万")
+    ah = component_row("仅汽车之家", "样本S5 2027款 560 Max", model_id="80001", **spec)
+    dcd = component_row("仅懂车帝", "560 Max", 懂车帝车型ID="90001", **spec)
+    yc = component_row("仅易车", "27款 560Max", model_id="70001", **spec)
+    first, _ = MODULE._annotate_strict_model_components([ah, dcd])
+    keep = first[0]["跨源归并ID"]
+    for extra in [
+        [dict(yc, 年款="2026")], [dict(yc, 年款="")], [dict(yc, 车型名称="26款 560Max")],
+        [dict(yc, 车型名称="27款 560Max+")], [dict(yc, 车型名称="27款 改款 560Max")],
+        [dict(yc, 车型名称="27款 56 0Max")], [dict(yc, 车型名称="27款 56.0Max")],
+        [dict(yc, 车型名称="127款 560Max")], [dict(yc, 官方指导价="12.01万")],
+        [dict(yc, 座位数="7", **{"座位数(个)":"7"})], [dict(yc, 能源类型="汽油")],
+        [dict(yc, 车款ID="")], [yc, dict(yc, 车款ID="70002")],
+        [yc, dict(yc, 车型名称="27款 760Ultra")],
+    ]:
+        linked, _ = MODULE._annotate_strict_model_components([ah, dcd, *extra])
+        assert [r.get("跨源归并ID") for r in linked] == [keep, keep] + [None] * len(extra), extra
+    linked, _ = MODULE._annotate_strict_model_components([ah, dcd, dict(yc, 车型名称="样本S5 27款 560MAX")])
+    assert len({r["跨源归并ID"] for r in linked}) == 1
+
+
+def test_short_year_marker_is_not_a_numeric_series_prefix_or_a_range_digit():
+    spec = {"品牌": "样本", "车系": "5", "年款": "2027"}
+    assert MODULE._year_trim_key(dict(spec, 车型名称="560 Max")) == ("560max", False)
+    assert MODULE._year_trim_key(dict(spec, 车型名称="5 27款 560Max")) == ("560max", True)
+    assert MODULE._year_trim_key(dict(spec, 车型名称="27款 5 60 Max")) != ("560max", True)
+
+
 def test_strict_model_links_exact_name_dead_zone_and_blocks_conflicts():
     ah = component_row("仅汽车之家", "银河TT 2026款 Ultra", 品牌="吉利银河", 车系="银河TT", model_id="77841", 官方指导价="19.59万", 能源类型="纯电动")
     ah["车款ID_汽车之家"] = "77841"

@@ -2470,6 +2470,56 @@ def _annotate_complementary_bsyp_components(
     return annotated, {k: v for k, v in stats.items() if v}
 
 
+def _year_trim_key(row: dict[str, Any]) -> tuple[str, bool] | None:
+    """Read a leading NN款 only when the separate year field confirms it."""
+    year = str(row.get("年款") or "").strip()
+    if not YEAR_RE.fullmatch(year) or not canonical_brand_series(row):
+        return None
+    name = str(row.get("车型名称") or "").strip().casefold()
+    series = str(row.get("车系") or "").strip().casefold()
+    if series and name.startswith(series):
+        suffix = name[len(series):]
+        if suffix[:1].isspace() or re.match(r"^(?:19|20)?[0-9]{2}\s*款", suffix):
+            name = suffix.lstrip()
+    match = re.match(r"^((?:19|20)?[0-9]{2})\s*款", name)
+    short = False
+    if match:
+        token = match.group(1)
+        if token not in (year, year[-2:]):
+            return None
+        short = len(token) == 2
+        name = name[match.end():].strip()
+    if not name or re.search(r"\d\s*款", name):
+        return None
+    # Ignore spacing between range and grade, but preserve distinct numbers,
+    # decimal points, '+', 改款 and every other trim qualifier.
+    trim = re.sub(r"(?<!\d) | (?!\d)", "", " ".join(name.split()))
+    return trim, short
+
+
+def _strict_model_candidates(nodes, rows):
+    """Try whole equivalent name groups first; preserve exact groups on conflict."""
+    buckets = {}
+    shortened = set()
+    for index, node in enumerate(nodes):
+        if node["row"].get(VISIBLE_COMPONENT_ID):
+            continue
+        labels = [_year_trim_key(rows[i]) for i in node["indexes"]]
+        if None in labels or len({label[0] for label in labels}) != 1:
+            continue
+        key = (canonical_series_year_key(node["row"]), labels[0][0])
+        buckets.setdefault(key, []).append(index)
+        if any(label[1] for label in labels):
+            shortened.add(key)
+    for key, indexes in buckets.items():
+        if key in shortened and len(indexes) > 1:
+            yield indexes, "strict-year|" + json.dumps(key, ensure_ascii=False)
+    # Rows already accepted by an expanded group are skipped by the normal
+    # component-ID guard. A failed expansion never breaks an exact match.
+    for index, node in enumerate(nodes):
+        yield [index], node["key"]
+
+
 def _annotate_strict_model_components(
     rows: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
@@ -2477,9 +2527,14 @@ def _annotate_strict_model_components(
     annotated = [dict(row) for row in rows]
     nodes = _frontend_nodes(annotated, key_function=_strict_frontend_visible_key)
     series_multi_nodes: dict[str, list[int]] = {}
+    provider_owners: dict[tuple[str, str], set[int]] = {}
     for index, node in enumerate(nodes):
         row = node["row"]
         sy_key = canonical_series_year_key(row)
+        for i in node["indexes"]:
+            ids, _ = _unit_exact_provider_ids([annotated[i]])
+            for identity in ids.items():
+                provider_owners.setdefault(identity, set()).add(index)
         if sy_key and (str(row.get(VISIBLE_COMPONENT_ID, "") or "").strip() or len(node["sources"]) > 1):
             series_multi_nodes.setdefault(sy_key, []).append(index)
 
@@ -2487,10 +2542,12 @@ def _annotate_strict_model_components(
     assigned_rows = 0
     two_source = 0
     three_source = 0
-    for index, node in enumerate(nodes):
-        if len(node["indexes"]) < 2 or len(node["sources"]) < 2:
+    for component, key in _strict_model_candidates(nodes, annotated):
+        indexes = [i for n in component for i in nodes[n]["indexes"]]
+        union_sources = set().union(*(nodes[n]["sources"] for n in component))
+        if len(indexes) < 2 or len(union_sources) < 2:
             continue
-        node_rows = [annotated[i] for i in node["indexes"]]
+        node_rows = [annotated[i] for i in indexes]
         if any(str(r.get(VISIBLE_COMPONENT_ID, "") or "").strip() for r in node_rows):
             continue
         _exact_ids, id_conflict = _unit_exact_provider_ids(node_rows)
@@ -2508,11 +2565,19 @@ def _annotate_strict_model_components(
             or "" in prices
         ):
             continue
-        if _raw_component_conflict_reason([index], nodes, annotated):
+        if _raw_component_conflict_reason(component, nodes, annotated):
             continue
         row_sources = [set(atomic_source_names(r.get("数据来源"))) for r in node_rows]
         row_exact_ids = [_unit_exact_provider_ids([r])[0] for r in node_rows]
-        union_sources = node["sources"]
+        if len(component) > 1:
+            # Never let an abbreviated label claim an ID owned by a
+            # different edition, even if that other node is single-source.
+            if any(not any(source in sources and re.fullmatch(r"[1-9][0-9]*", ident)
+                           for source, ident in ids.items())
+                   for sources, ids in zip(row_sources, row_exact_ids)):
+                continue
+            if any(provider_owners[identity].difference(component) for identity in _exact_ids.items()):
+                continue
         union_exact_keys = set(_exact_ids)
         if not all(
             row_sources[pos] < union_sources or set(row_exact_ids[pos]) < union_exact_keys
@@ -2536,15 +2601,15 @@ def _annotate_strict_model_components(
                 break
         if overlap_rejected:
             continue
-        sy_key = canonical_series_year_key(node["row"])
+        sy_key = canonical_series_year_key(node_rows[0])
         node_model_ids = {mid for r in node_rows for mid in _model_ids(r)}
         node_raw_ids = {rid for r in node_rows for rid in _raw_car_id(r)}
         external_conflict = False
         for other_index in series_multi_nodes.get(sy_key, ()):
-            if other_index == index:
+            if other_index in component:
                 continue
             other_node = nodes[other_index]
-            if not (node["sources"] & other_node["sources"]):
+            if not (union_sources & other_node["sources"]):
                 continue
             other_rows = [annotated[i] for i in other_node["indexes"]]
             other_model_ids = {mid for r in other_rows for mid in _model_ids(r)}
@@ -2561,7 +2626,7 @@ def _annotate_strict_model_components(
                     row_sources[pos],
                     key=lambda source: _SOURCE_ORDER.get(source, 99),
                 ),
-                "key": node["key"],
+                "key": key,
                 "ids": _model_id_fields(row),
             }
             for pos, row in sorted(
@@ -2594,6 +2659,8 @@ def _annotate_strict_model_components(
                 else:
                     score, pair_reasons = _component_pair_score(member_nodes[left], member_nodes[right])
                     reasons = [*pair_reasons, "strict_model_exact_bsyp"]
+                if len(component) > 1:
+                    reasons.append("confirmed_short_model_year")
                 edges.append((left, right, score, reasons))
         evidence = _component_evidence(
             component_id,
@@ -2601,14 +2668,14 @@ def _annotate_strict_model_components(
             edges,
             schema=VISIBLE_STRICT_MODEL_SCHEMA,
         )
-        for row_index in node["indexes"]:
+        for row_index in indexes:
             annotated[row_index][VISIBLE_COMPONENT_ID] = component_id
             annotated[row_index][VISIBLE_COMPONENT_EVIDENCE] = evidence
             assigned_rows += 1
         accepted += 1
-        if len(node["sources"]) == 2:
+        if len(union_sources) == 2:
             two_source += 1
-        elif len(node["sources"]) >= 3:
+        elif len(union_sources) >= 3:
             three_source += 1
 
     stats = {

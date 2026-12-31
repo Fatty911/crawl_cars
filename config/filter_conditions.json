@@ -1070,7 +1070,7 @@
       "field": "高(mm)",
       "unit": "mm",
       "defaultMin": "",
-      "defaultMax": "1500"
+      "defaultMax": "1600"
     },
     {
       "id": "curb_weight",
