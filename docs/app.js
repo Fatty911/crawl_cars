@@ -2875,7 +2875,7 @@ const CarsCore = (() => {
   };
 
   const catalogueLabels={
-    coreHeading:"核心条件",commonHeading:"常见条件",clearCoreFilters:"清空常见和字段条件",restoreCoreDefaults:"恢复常见条件默认值",
+    coreHeading:"核心条件",commonHeading:"常见条件",clearCoreFilters:"清空筛选条件",restoreCoreDefaults:"恢复默认筛选条件",
     applyFilterRefresh:"应用刷新",displayLabel:"SKU 显示方式",rowsPerPage:"每页条数",applyPageSize:"应用每页条数",
     fieldHeading:"字段筛选",applyFieldFilter:"添加条件",applyObservedFieldFilter:"有有效值",clearFieldFilters:"清空筛选",
     historyHeading:"筛选历史",historyCode:"同步码",copySyncId:"复制",loadHistory:"载入",
@@ -2974,7 +2974,7 @@ const CarsCore = (() => {
   }
 
   function lockedInCenter(id) {
-    return id === "remote_start" && state.usePresetLimits !== false;
+    return id === "remote_start";
   }
 
   function applyFeatureCheckbox(input, id) {
@@ -10439,7 +10439,6 @@ const CarsCore = (() => {
       sortField: state.sortField,
       sortDir: state.sortDir,
       sortLevels: state.sortLevels,
-      usePresetLimits: state.usePresetLimits !== false,
       saleScope: state.saleScope
     });
   }
@@ -11065,18 +11064,17 @@ const CarsCore = (() => {
   }
 
   function getFilteredRows() {
-    const cutoff = currentYearMonthKey();
-    const limits = [];
-    if (state.mode !== "table") limits.push(["manual", row => !fuelManual(row)]);
-    limits.push(["types", rowMatchesDefaultRowType]);
-    const scope = CarsCore.scopeInventory(state.rows.slice(), state, row=>rowIsOnSale(row,cutoff), limits);
-    const conditions = state.config.conditions || [];
-    const startup = conditions.filter(c=>c.id==="remote_start");
-    var rows = filterByConditions(scope.rows, startup);
-    if (startup.length && hasActiveFeatureFilter("remote_start")) {
-      scope.steps.push({key:"start", removed:scope.rows.length-rows.length, count:rows.length});
+    var rows = state.rows.slice();
+    if (state.mode !== "table") { rows = rows.filter(row => !fuelManual(row)); }
+
+    // 默认隐藏越野车/货车/皮卡/大客车等用户配置的车型分类
+    rows = rows.filter(rowMatchesDefaultRowType);
+
+    // 只显示在售：状态来自逐源证据聚合后的 `上市状态`（未知不冒充在售）。
+    if (state.saleScope === "onSale") {
+      var onSaleCutoff = currentYearMonthKey();
+      rows = rows.filter(function (row) { return rowIsOnSale(row, onSaleCutoff); });
     }
-    state.scopeSteps = scope.steps;
 
     var search = normalizeText(state.search);
 
@@ -11101,7 +11099,7 @@ const CarsCore = (() => {
       });
     }
 
-    rows = filterByConditions(rows, conditions.filter(c=>c.id!=="remote_start"));
+    rows = filterByConditions(rows, state.config.conditions || []);
 
     var activeColumnFilterKeys = Object.keys(state.columnFilters).filter(function (column) {
       return isActiveColumnFilter(state.columnFilters[column]);
@@ -18018,7 +18016,7 @@ const CarsCore = (() => {
       input2.checked = hasActiveFeatureFilter(condition.id);
       input2.disabled = lockedInCenter(condition.id);
       if (condition.description) label2.title=condition.description;
-      if (input2.disabled) { label2.title = "默认要求有远程启动证据。点击“清空全部条件”后可自由选择。"; }
+      if (input2.disabled) { label2.title = "筛选中心要求支持远程启动，可切换到数据表查看其它车型"; }
       label2.appendChild(input2);
       label2.appendChild(document.createTextNode(condition.label));
       wrapper.appendChild(label2);
@@ -18626,18 +18624,6 @@ const CarsCore = (() => {
     state.page = pager.page;
     els.visibleCount.textContent = String(filtered.length);
     els.totalCount.textContent = String(state.rows.length);
-    const breakdown = document.getElementById("scopeBreakdown");
-    if (breakdown) {
-      const names = {onSale:"确认在售", manual:"排除燃油手动挡", types:"默认车型范围", start:"支持远程启动"};
-      const parts = ["全部 "+state.rows.length];
-      let count = state.rows.length;
-      for (const step of state.scopeSteps || []) {
-        parts.push(names[step.key]+" "+step.count+"（减 "+step.removed+"）");
-        count = step.count;
-      }
-      if (count !== filtered.length) parts.push("其他筛选 "+filtered.length+"（减 "+(count-filtered.length)+"）");
-      breakdown.textContent = parts.join(" → ");
-    }
     var stats = document.getElementById("factStats");
     if (stats) { stats.textContent = state.auditStats || ""; }
     els.columnCount.textContent = String(displayed.length);
@@ -18721,12 +18707,11 @@ const CarsCore = (() => {
       series: state.series,
       columnFilters: state.columnFilters,
       rangeFilters: state.rangeFilters,
-      featureFilters: {...state.featureFilters},
+      featureFilters: state.featureFilters,
       sortField: state.sortField,
       sortDir: state.sortDir,
       sortLevels: state.sortLevels,
       mode: state.mode,
-      usePresetLimits: state.usePresetLimits !== false,
       saleScope: state.saleScope,
       tableDisplayMode: state.tableDisplayMode,
       pageSize: state.pageSize,
@@ -18892,7 +18877,6 @@ const CarsCore = (() => {
     });
     state.rangeFilters = nextRanges;
     state.savedRangeFilters = {};
-    state.usePresetLimits = snapshot.usePresetLimits !== false;
     replaceFeatureFilters(Object.assign({}, snapshot.featureFilters || {}));
     if (Object.prototype.hasOwnProperty.call(state.featureFilters, "app_remote_control")) {
       state.featureFilters.remote_control = Boolean(state.featureFilters.remote_control || state.featureFilters.app_remote_control);
@@ -19165,7 +19149,6 @@ const CarsCore = (() => {
   }
 
   function restoreDefaultFilters() {
-    state.usePresetLimits = true;
     state.columnFilters = {};
     state.rangeFilters = cloneDefaultRangeFilters();
     state.savedRangeFilters = {};
@@ -19185,11 +19168,13 @@ const CarsCore = (() => {
   }
 
   function clearAllFilters() {
-    CarsCore.clearCatalogueFilters(state, {
-      columnFilters:{}, rangeFilters:{}, savedRangeFilters:{},
-      search:"", source:"", brand:"", series:""
-    });
+    state.columnFilters = {};
+    state.rangeFilters = {};
+    state.savedRangeFilters = {};
     replaceFeatureFilters({});
+    state.search = "";
+    state.brand = "";
+    state.series = "";
     state.cardLimit = 24;
     state.page = 1;
     if (els.globalSearch) { els.globalSearch.value = ""; }
@@ -19232,6 +19217,7 @@ const CarsCore = (() => {
     state.cardSort = null;
     state.cardLimit = 24;
     state.page = 1;
+    state.saleScope = "onSale";
     if (els.globalSearch) { els.globalSearch.value = ""; }
     renderEverything();
   }
@@ -19243,7 +19229,7 @@ const CarsCore = (() => {
       scope(value){state.saleScope=value;renderEverything();},
       search(value){state.search=value;state.page=1;renderResultsOnly();},
       reset:restoreDefaultFilters,save:saveRemoteHistory,refresh:syncFiltersFromDomAndRefresh,
-      clearAll:clearAllFilters,clearCommon:clearCommonFilters,resetCommon:restoreCommonDefaults,
+      clearCommon:clearCommonFilters,resetCommon:restoreCommonDefaults,
       more(){state.cardLimit+=24;renderResultsOnly();},
       order(raw){
         const separator=raw.lastIndexOf(":");
@@ -19995,7 +19981,6 @@ const CarsCore = (() => {
     state.expandedSeries.clear();
     state.seriesViewSignature = "";
     state.cardLimit = 24;
-    state.usePresetLimits = true;
     state.rangeFilters = cloneDefaultRangeFilters();
     state.savedRangeFilters = {};
     replaceFeatureFilters(cloneDefaultFeatureFilters());
