@@ -10551,7 +10551,8 @@ const CarsCore = (() => {
     "AITO问界": "AITO 问界",
     "问界": "AITO 问界",
     "岚图": "岚图汽车",
-    "MG": "名爵",
+    "MG": "名爵MG",
+    "名爵": "名爵MG",
     "iCAR": "iCAR汽车",
     "Lorinser": "Lorinser罗伦士",
     "昊铂": "广汽昊铂",
@@ -10565,6 +10566,7 @@ const CarsCore = (() => {
   const brandKeys=new Map(), brandSpellings=new Map();
   for (const [alias,brand] of Object.entries(BRAND_NORM)) {
     brandKeys.set(cleanText(alias),brand);
+    brandKeys.set(cleanText(brand),brand);
     if (!brandSpellings.has(brand)) brandSpellings.set(brand,new Set([brand]));
     brandSpellings.get(brand).add(alias);
   }
@@ -10594,7 +10596,7 @@ const CarsCore = (() => {
   }
   function reviewedSeriesName(brand, series, energy) {
     var matches = reviewedRules("seriesLabels").filter(entry => Array.isArray(entry) &&
-      entry[0] === brand && entry[1] === series && entry[2] === energy);
+      entry[1] === series && entry[2] === energy && normBrand(entry[0],series) === brand);
     return matches.length === 1 ? matches[0][3] : "";
   }
 
@@ -11320,8 +11322,11 @@ const CarsCore = (() => {
       rows = rows.filter(function (row) { return modelFacetText(row,"车系") === state.series; });
     }
     if (search) {
-      const compact=cleanText(search);
+      const compact=cleanText(search), exactBrand=brandKeys.get(compact);
       rows = rows.filter(function (row) {
+        // An exact brand alias is a make query. Substring matches in an
+        // unrelated badge (e.g. AMG) would swamp short Latin brand names.
+        if (exactBrand) return modelFacetText(row,"品牌")===exactBrand;
         if (compact && (vehicleBrandNames(modelFacetText(row,"品牌")).some(b=>cleanText(b).includes(compact)) ||
             cleanText(modelFacetText(row,"车系")).includes(compact))) return true;
         if (row[AUDIO_BRAND] && enumTerms(AUDIO_BRAND,row[AUDIO_BRAND],row).some(name=>audioSearch(name).includes(search))) {
@@ -11434,6 +11439,10 @@ const CarsCore = (() => {
         var rawCellText = column === "车型名称" ? formatTableModelDisplayName(row, visibleColsForFilter) : row[column];
         var text = normalizeText(rawCellText);
         var value = normalizeText(filter.value);
+        if (column==="车型名称" && (filter.operator==="contains" || filter.operator==="not_contains")) {
+          const brand=brandKeys.get(cleanText(value));
+          if (brand) return (modelFacetText(row,"品牌")===brand)===(filter.operator==="contains");
+        }
         if (column===AUDIO_BRAND) {
           var brandNames=enumTerms(column,row[column],row);
           if (filter.operator==="equals") {
