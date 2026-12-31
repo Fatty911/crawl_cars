@@ -11866,6 +11866,42 @@ test("a verified revision, drive badge and named distance can move but never sub
   assert.equal(pair("增程版 后驱智享版","纯电智享版","测试品牌","测试车系","增程式","后置后驱"),"单源提供");
 });
 
+test("dated electrified profiles keep the edition, cycle and fuel when the series carries the fuel label",()=>{
+  const {hooks:h}=catalogueApp();
+  const dimensions={"长(mm)":"4680","宽(mm)":"1900","高(mm)":"1660"};
+  const info={上市时间:"2025-06",能源类型:"纯电动",驱动方式:"后置后驱","整备质量(kg)":"1975",
+    "座位数(个)":"5","CLTC纯电续航(km)":"520"};
+  const vehicle={...row("仅汽车之家",2025,"测试车系 2025款 纯电动 520km 智享版"),
+    ...dimensions,...info,"纯电续航(km)":"CLTC:520",车款ID_汽车之家:"87001",自动大灯:"●"};
+  const entry={series:"测试车系新能源",seriesId:"1288",id:"90001",year:"2025",price:"20",
+    name:"EV 520KM 智享版",sha256:"c".repeat(64),day:"2026-09-01",
+    dimensions,profile:info,features:{自动大灯:"●",感应雨刷方式:"●雨量感应式"},values:{}};
+  const check=(patch={},item={},extra=[])=>{
+    h.state.conditionProfiles={version:1,records:[{...entry,...item},...extra]};
+    h.initializeRows([{...vehicle,...patch}]);
+    const car=h.state.rows[0];
+    assert.equal(car.车系,patch.车系||vehicle.车系);
+    assert.equal(car.车型名称,patch.车型名称||vehicle.车型名称);
+    return h.capabilityVerdict(car,"auto_headlight").status;
+  };
+  assert.equal(check(),"多源一致");
+  assert.equal(check({车系:"测试车系EV",车型名称:"2025款 520KM 智享版"},{series:"测试车系"}),"多源一致");
+  assert.equal(check({车型名称:"2025款 EV 520KM 智享版"},{name:"EV 智享版"}),"多源一致");
+  assert.equal(check({车型名称:"2025款 EV 520KM 智享版"},{name:"EV 550KM 智享版"}),"单源提供");
+  assert.equal(check({车系:"测试车系PHEV",车型名称:"智享版",能源类型:"插电式混合动力"},
+    {series:"测试车系插电混动",name:"智享版",profile:{...info,能源类型:"插电混动"}}),"多源一致");
+  for(const patch of [{上市时间:"2025-05"},{"座位数(个)":"6"},{"整备质量(kg)":"1980"},
+      {"长(mm)":"4681"}, {官方指导价:"20.5万"}, {驱动方式:"前置四驱"}, {能源类型:"油电混合"},
+      {车型名称:"2025款 改款 520km 智享版"},{车型名称:"2025款 520km 智享版+"}]) {
+    assert.equal(check(patch),"单源提供",JSON.stringify(patch));
+  }
+  for(const patch of [{series:"测试车系PLUS新能源"},{name:"EV 5200km 智享版"},{name:"EV 510km 智享版"},
+      {name:"EV 智享版"},{name:"HEV 520km 智享版"},{profile:{...info,"CLTC纯电续航(km)":"500"}}]) {
+    assert.equal(check({},patch),"单源提供",JSON.stringify(patch));
+  }
+  assert.equal(check({},{},[{...entry,id:"90002"}]),"单源提供");
+});
+
 test("canonical profile matching connects verified alias trims without merging distinct editions",()=>{
   const {hooks:h}=catalogueApp();
   const base={

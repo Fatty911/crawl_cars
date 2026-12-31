@@ -5742,6 +5742,20 @@ const CarsCore = (() => {
     } else if (brand==="英力士" && name==="掷弹兵") {
       add("英力士掷弹兵");
     }
+    // PCauto sometimes puts the powertrain in the series heading rather
+    // than the grade. These are lookup candidates only. The complete dated
+    // profile and the residual trim must still match unambiguously.
+    const energy=energyClassOf(row["能源类型"]);
+    if (/^(?:bev|phev|erev)$/.test(energy) && !/[|/]/.test(name)) {
+      if (!/新能源$/.test(name)) add(name+"新能源");
+      if (energy==="phev" && (m=/^(.{2,}?)(?:phev|插电混动)$/.exec(name))) {
+        add(m[1]+"插电混动");
+        add(m[1]+"新能源");
+      }
+      if (energy==="bev" && !/(?:h|er)ev$/.test(name) && (m=/^(.{2,})ev$/.exec(name))) add(m[1]);
+      if (brand==="江淮钇为" && /^江淮钇为[0-9]/.test(name)) add(name.slice(2));
+      if (brand==="东风风神" && /^风神[a-z]/.test(name)) add(name.slice(2));
+    }
     return out;
   }
 
@@ -5797,7 +5811,7 @@ const CarsCore = (() => {
     var norm=normalizeTurbodieselToken(String(text||"").toLowerCase());
     return Array.from(new Set(norm.match(/(?<!\d)\d\.\d[tl](?=xwd|awd|fwd|rwd|dct|dsg|dht|e-?cvt|cvt|amt|at|mt|[^a-z]|$)/g) || []));
   }
-  function stripVerifiedNonPowertrain(series,text,info) {
+  function stripVerifiedNonPowertrain(series,text,info,otherText) {
     var out=text;
     var code=/([a-z]{2,5})$/.exec(series);
     if (code && out.startsWith(code[1]) && /^\d/.test(out.slice(code[1].length))) {
@@ -5810,7 +5824,15 @@ const CarsCore = (() => {
       out=out.replace(new RegExp("(?:"+seats+"|["+SEAT_CN_WORDS[seats]+"])座","g"),"");
     }
     var energy=energyClassOf(profileEnergy(info));
-    if (energy==="bev") out=out.replace(/纯电版?/g,"");
+    if (energy==="bev") {
+      out=out.replace(/纯电(?:动)?版?/g,"");
+      // Ignore an EV prefix only before a confirmed CLTC figure, never
+      // inside a model code or when the named distance disagrees.
+      // When both grades say EV, retain it on both sides even if only
+      // one includes the distance. The later cycle check handles that case.
+      if (!otherText.startsWith("ev") && /^\d{2,4}$/.test(range) &&
+          new RegExp("^ev"+range+"(?!\\d)").test(out)) out=out.slice(2);
+    }
     else if (energy==="erev") out=out.replace(/增程版?/g,"");
     else if (energy==="phev") out=out.replace(/插电混动|插混|phev|dm-?i/g,"");
     else if (energy==="hev") out=out.replace(/智能电混双擎|双擎/g,"");
@@ -5825,8 +5847,8 @@ const CarsCore = (() => {
     // Strip only verified non-powertrain tokens first, then guard manual/MT,
     // displacement, intake, gearbox family, and gear count before stripping
     // gearbox or displacement tokens.
-    var out=stripVerifiedNonPowertrain(series,text,info);
-    var otherOut=stripVerifiedNonPowertrain(series,otherText,info);
+    var out=stripVerifiedNonPowertrain(series,text,info,otherText);
+    var otherOut=stripVerifiedNonPowertrain(series,otherText,info,text);
     var gearFields=Object.keys(row).filter(k=>k.includes("变速")).map(k=>String(row[k]||"")).join(" ");
     var speedFields=Object.keys(row).filter(k=>k.includes("挡位") || k.includes("档位")).map(k=>{
       var v=cleanText(row[k]);
