@@ -6535,6 +6535,22 @@ const CarsCore = (() => {
     }
   }
 
+  // A dated link count can support a broader multi-link description.
+  // It cannot establish a different count or corroborate one in reverse.
+  function confirmsRearFamily(row,sample,proofs) {
+    const field="后悬挂形式", family="多连杆式独立悬架";
+    if (typeof sample!=="string" || marketFact(field,String(row[field]))!==family) return false;
+    const detail=marketFact(field,sample);
+    if (comparableDetail(field,[family,detail])!==detail || !detail) return false;
+    const compatible=value=>typeof value==="string" && [family,detail].includes(marketFact(field,value));
+    const facts=row[AUDIT].notes.get(field)?.facts || [];
+    if (!facts.every(f=>compatible(f.text))) return false;
+    return proofs.every(ref=>{
+      const value=(ref.source==="太平洋汽车" ? ref.profile : ref.values)?.[field];
+      return value==null || compatible(value);
+    });
+  }
+
   function confirmProfileFields(row) {
     var audit=row[AUDIT], proofs=audit.conditionProofs;
     delete audit.conditionProofs;
@@ -6547,8 +6563,9 @@ const CarsCore = (() => {
           info[field==="百公里加速(s)" ? "官方0-100km/h加速(s)" : field==="纯电续航(km)" ? "CLTC纯电续航(km)" : field];
         if (!sample) continue;
         var note=audit.notes.get(field);
-        if (flagged(note) || note?.resolution || note?.alternatives ||
-            !agreesWithProfile(field,row[field],sample)) continue;
+        if (flagged(note) || note?.resolution || note?.alternatives) continue;
+        if (!agreesWithProfile(field,row[field],sample) &&
+            !(field==="后悬挂形式" && confirmsRearFamily(row,sample,proofs))) continue;
         // A broad weight label is useful only for corroborating an existing
         // curb mass. Never use it to fill, or to choose between conflicting values.
         var index=audit.profileMatches ||= new Map();

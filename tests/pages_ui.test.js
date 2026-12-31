@@ -3990,6 +3990,23 @@ test("dated profiles use the correct grade, channel and edition without folding 
   for (const value of ["四连杆独立悬挂","五连杆非独立悬架","扭力梁式非独立悬挂","多连杆式独立悬架"]) {
     assert.equal(rear(value),undefined,value);
   }
+  const family=value=>{
+    const car=load({profile:{...profile,后悬挂形式:value}},{后悬挂形式:"多连杆式独立悬架"});
+    assert.equal(car.后悬挂形式,"多连杆式独立悬架");
+    return h.profileMatches(car,"后悬挂形式")?.get("太平洋汽车");
+  };
+  for (const value of ["三连杆式独立悬架","四连杆独立悬挂","五连杆式独立悬架","六连杆独立悬架"]) {
+    assert.equal(family(value).value,value);
+  }
+  for (const value of ["五连杆非独立悬架","扭力梁式非独立悬挂","双叉臂式独立悬架",
+      "多连杆","五连杆式独立悬架|四连杆式独立悬架","非五连杆式独立悬架"]) {
+    assert.equal(family(value),undefined,value);
+  }
+  h.state.conditionFeed={version:1,observedOn:ref.day,records:[{...ref,source:"汽车之家",id:"3412",
+    values:{...body,后悬挂形式:"四连杆式独立悬架"}}]};
+  assert.equal(family("五连杆式独立悬架"),undefined);
+  assert.equal(family("四连杆独立悬挂").id,"77");
+  h.state.conditionFeed=null;
   assert.equal(h.capabilityVerdict(load({features:{远程启动:"×",手机App远程控制:"×"}}),"remote_start").status,"冲突");
   assert.equal(h.capabilityVerdict(load({},{远程启动:"●"}),"remote_start").status,"冲突");
   for(const extra of [{能源类型:"汽油"},{驱动方式:"后置后驱"},{"座位数(个)":"7"}]) {
