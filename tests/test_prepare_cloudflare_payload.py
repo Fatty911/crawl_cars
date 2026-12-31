@@ -26,6 +26,36 @@ class CloudflarePayloadTests(unittest.TestCase):
         (self.source / "data").mkdir(parents=True)
         (self.source / "index.html").write_text("verified frontend", encoding="utf-8")
 
+    def test_retired_assets_are_rejected_before_cache_lookup(self):
+        import subprocess
+        self.setup_site([{"name":"kept"}])
+        (self.source/"app.js").write_bytes(b"/* current */")
+        result = payload.prepare_payload(self.source, self.output)
+        payload.install_inventory_worker(self.output, result)
+        routes = json.loads((self.output / "_routes.json").read_bytes())
+        self.assertEqual(routes["include"], ["/*"])
+        self.assertEqual(routes["exclude"], ["/"+result["files"]["latestJsonChunks"][0]["path"]])
+        module = self.root / "inventory.mjs"
+        module.write_bytes((self.output / "_worker.js").read_bytes())
+        subprocess.run(["node","--input-type=module","-e", """
+import worker from './inventory.mjs';
+import assert from 'node:assert/strict';
+const seen=[];
+const env={ASSETS:{fetch(req){seen.push(new URL(req.url));return new Response('ok');}}};
+const get=path=>worker.fetch(new Request('https://example.invalid'+path),env);
+for (const path of ['/data/old_part00.json?cache=a','/data/market-observations.json.gz',
+                    '/equipment-snapshot.json','/oem-snapshot.json','/config.js','/styles.css','/processing-baseline.zip']) {
+  assert.equal((await get(path)).status,410);
+}
+assert.equal(seen.length,0);
+for (const path of ['/','/app.js?v=4','/data/manifest.json','/data/latest.json?cache=b']) {
+  assert.equal((await get(path)).status,200);
+  assert.match(seen.at(-1).searchParams.get('inventory'),/^[a-f0-9]{64}$/);
+}
+assert.equal(seen.at(-1).searchParams.get('cache'),'b');
+assert.equal(seen.at(-1).searchParams.get('inventory').length,64);
+"""], cwd=self.root, check=True)
+
     def setup_site(self, rows, filtered=None):
         filtered = [] if filtered is None else filtered
         for name, data in (("latest.json", rows), ("latest_stamp.json", rows),

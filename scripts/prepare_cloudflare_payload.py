@@ -226,6 +226,47 @@ def prepare_payload(source, output, max_bytes=DEFAULT_MAX_BYTES):
     return manifest
 
 
+def install_inventory_worker(output, manifest):
+    """Reject retired paths before the edge can serve cached source files."""
+    if any((output / name).exists() for name in ("_worker.js", "_routes.json")):
+        raise ValueError("unexpected worker in archive")
+    assets = checked_assets(output, manifest)
+    allowed = {"/" + name: sha for name, (sha, _) in assets.items()}
+    # Only actual shell files are exceptions to the signed data inventory.
+    # Hash the manifest after the publisher adds the platform metadata.
+    for name in ("index.html", "app.js", "styles.css", "config.js",
+                 "frontend-filter-conditions.json", "filter_conditions.json", "data/manifest.json"):
+        file = output / name
+        if file.is_file() and not file.is_symlink():
+            allowed["/" + name] = digest_file(file)[0]
+    if "/index.html" not in allowed or "/data/manifest.json" not in allowed:
+        raise ValueError("missing approved website entry point")
+    allowed["/"] = allowed["/index.html"]
+    # Embed only inert path and digest strings, never source-provided code.
+    module = """const files = new Map(__PATHS__);
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (!files.has(url.pathname)) {
+      return new Response(null, {status:410, headers:{"Cache-Control":"no-store"}});
+    }
+    url.searchParams.set("inventory", files.get(url.pathname));
+    return env.ASSETS.fetch(new Request(url, request));
+  }
+};
+"""
+    encoded = json.dumps(sorted(allowed.items()), ensure_ascii=True)
+    (output / "_worker.js").write_text(module.replace("__PATHS__", encoded), encoding="utf-8")
+    # Skip function invocations for content-addressed, current chunks only.
+    # The remaining addresses always pass through the exact path check.
+    direct = sorted(name for name, sha in allowed.items()
+                    if sha and sha[:16] in name and name.startswith(("/data/inventory-", "/data/latest_chunks/"))
+                    and len(name) < 100 and all(c.isalnum() or c in "/._-" for c in name))
+    (output / "_routes.json").write_text(json.dumps({
+        "version": 1, "include": ["/*"], "exclude": direct[:95]
+    }), encoding="utf-8")
+
+
 def install_manufacturer_worker(output, repo=Path(__file__).resolve().parents[1]):
     """Only reviewed repo files may supply executable code or evidence URLs."""
     source = repo / "deploy/oem/cloudflare.mjs"
@@ -252,7 +293,7 @@ def main():
     args = parser.parse_args()
     try:
         manifest = prepare_payload(args.input, args.output, args.max_bytes)
-        if (args.input / "oem-snapshot.json").is_file():
+        if not manifest.get("inventoryScope") and (args.input / "oem-snapshot.json").is_file():
             install_manufacturer_worker(args.output)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.exit(1, f"Cloudflare payload preparation failed: {exc}\n")

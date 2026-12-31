@@ -239,6 +239,9 @@ jobs:
           }
           checked_assets(Path('cf-site'), manifest)
           manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
+          if manifest.get("inventoryScope"):
+              from prepare_cloudflare_payload import install_inventory_worker
+              install_inventory_worker(Path("cf-site"), manifest)
           PY
       - name: 发布到既有crawl-cars生产项目
         working-directory: ${{ runner.temp }}
