@@ -5660,7 +5660,6 @@ const CarsCore = (() => {
         if (sizes.length) { row[field]=sizes.join("|"); }
       }
     }
-    delete row[CATALOGUE_READINGS];
   }
 
   // One capability can be reported in a dedicated switch or as a member of
@@ -6507,8 +6506,8 @@ const CarsCore = (() => {
   // A merged export can still contain an unattributed, older number.
   // Count independent providers, including exact dated specifications,
   // only when every named reading agrees with one of the original numbers.
-  function confirmDatedNumbers(row,proofs) {
-    for (const field of ["长(mm)","高(mm)","百公里加速(s)","最高车速(km/h)"]) {
+  function confirmDatedNumbers(row,proofs,fields=["长(mm)","高(mm)","百公里加速(s)","最高车速(km/h)"]) {
+    for (const field of fields) {
       const note=row[AUDIT].notes.get(field);
       if (note?.status!=="差异待核" || !note.facts?.length || note.official || note.alternatives ||
           note.resolution || note.panelStatus || row[MANUFACTURER_REPORTS]?.has(field)) continue;
@@ -6551,11 +6550,51 @@ const CarsCore = (() => {
     });
   }
 
-  function confirmProfileFields(row) {
+  // A market observation belongs to a provider's own dated edition.
+  // For a disputed Cd require its unique catalogue owner, an independent
+  // trim binding and agreement with every other captured measurement.
+  function confirmDatedDrag(row,proofs,captures,metrics) {
+    const field="风阻系数(Cd)", audit=row[AUDIT], note=audit.notes.get(field);
+    if (note?.status!=="差异待核" || !captures?.length) return;
+    const [low,high]=METRIC_FIELDS.get(field);
+    const value=captures[0].value;
+    if (!/^\d+(?:\.\d{1,6})?$/.test(value) || Number(value)<low || Number(value)>high ||
+        !captures.every(r=>agreesWithProfile(field,value,r.value)) ||
+        metrics?.some(r=>r.values[field]!=null && !agreesWithProfile(field,value,r.values[field]))) return;
+    const series=row["车系"],year=modelYear(row);
+    const edition=metricEdition(series,year,row["车型名称"],row["官方指导价"]);
+    if (!edition) return;
+    const live=[];
+    for (const {source,id,url} of row[SKU_SOURCE_LINKS] || []) {
+      const sample=state.marketFeed?.[marketKey(row,source,id)]?.measurements?.[field];
+      if (!sample) continue;
+      if (!Array.isArray(sample) || sample.length!==4 || !sample.every(s=>typeof s==="string")) return;
+      const [tag,name,price,text]=sample;
+      const match=/^aws-raw-(20\d\d)(\d\d)(\d\d)T([01]\d|2[0-3])([0-5]\d)([0-5]\d)Z$/.exec(tag);
+      if (!match || !/^[1-9]\d{0,3}(?:\.\d{1,5})?$/.test(price) || metricEdition(series,year,name,price)!==edition ||
+          !agreesWithProfile(field,value,text)) return;
+      const day=match.slice(1,4).join("-");
+      const time=Date.parse(day+"T"+match.slice(4).join(":")+"Z");
+      if (!(time<=Date.now()) || new Date(time).toISOString().slice(0,10)!==day) return;
+      if (!captures.some(r=>r.source===source && r.id===id && r.day===match.slice(1,4).join("") && r.value===text) ||
+          !proofs.some(r=>r.source===source && r.id===id && r.url===url)) return;
+      live.push({source,id,url,day,values:{[field]:text}});
+    }
+    if (!live.length) return;
+    confirmDatedNumbers(row,live,[field]);
+    if (!note.previousReadings) return;
+    const index=audit.profileMatches ||= new Map();
+    index.set(field,new Map(live.map(r=>[r.source,{id:r.id,url:r.url,day:r.day,value:r.values[field]}])));
+  }
+
+  function confirmProfileFields(row,metrics) {
     var audit=row[AUDIT], proofs=audit.conditionProofs;
+    const drag=row[CATALOGUE_READINGS]?.get("风阻系数(Cd)");
+    delete row[CATALOGUE_READINGS];
     delete audit.conditionProofs;
     if (!proofs || flagged(audit.notes.get("官方指导价"))) return;
     confirmDatedNumbers(row,proofs);
+    confirmDatedDrag(row,proofs,drag,metrics);
     for (var ref of proofs) {
       var info=ref.source==="太平洋汽车" ? {...ref.dimensions,...ref.profile} : ref.values;
       for (var field of PROFILE_FIELDS) {
@@ -20249,7 +20288,7 @@ const CarsCore = (() => {
     verifyPlatformRadii(state.rows,[...(state.trimFeeds || []),state.radiusFeed]);
     attachManufacturerPanels(state.rows,state.trimFeeds || []);
     if (Object.keys(cabinFields).some(cabinConfigured)) state.rows.forEach(projectCabin);
-    state.rows.forEach(confirmProfileFields);
+    state.rows.forEach(row=>confirmProfileFields(row,metrics.get(row)));
     state.rows.forEach(checkExclusions);
     state.rows.forEach(projectConditionSupport);
     var cityCondition = (state.config.conditions || []).find(function (condition) {

@@ -4266,6 +4266,43 @@ test("two named reports can corroborate a dimension against an unattributed old 
   assert.ok(h.flagged(run([a,b],"汽车之家:1560|懂车帝:1550")[1]));
 });
 
+test("drag corroboration requires the same dated native trim and unanimous named readings",()=>{
+  const {hooks:h}=catalogueApp(),field="风阻系数(Cd)";
+  const size={"长(mm)":"4560","宽(mm)":"1750","高(mm)":"1560","轴距(mm)":"2600"};
+  const car={...row("汽车之家+懂车帝+易车",2026,"2026款 智享版"),...size,车款ID_汽车之家:"201",
+    车款ID_懂车帝:"990",车款ID_易车:"480"};
+  const record={source:"懂车帝",series:"测试车系",seriesId:"88",id:"990",year:"2026",name:"智享版",
+    price:"20",sha256:"a".repeat(64),values:size};
+  const tag="aws-raw-20261015T091000Z",sample=[tag,"智享版","20","0.247"];
+  function run(reading=sample,values=["易车:0.247","0.251"],patch={},extra={}) {
+    h.state.conditionFeed={version:1,observedOn:"2026-10-12",records:[{...record,...patch}]};
+    h.state.marketFeed={"懂车帝|990|测试品牌|测试车系|2026":{measurements:{[field]:reading}}};
+    h.state.metricFeed=extra.metrics;
+    h.initializeRows(values.map(value=>({...car,[field]:value})));
+    const r=h.state.rows[0];
+    return [r,h.fieldNotes(r).get(field)];
+  }
+  const [r,note]=run();
+  assert.equal(r[field],"0.247");
+  assert.deepEqual(Array.from(note.previousReadings),["0.251"]);
+  assert.ok(note.facts.some(f=>f.text==="0.251" && f.source==="来源未细分"));
+  const proof=h.profileMatches(r,field).get("懂车帝");
+  assert.equal(proof.id,"990");
+  assert.equal(proof.day,"2026-10-15");
+  assert.equal(proof.value,"0.247");
+  for(const change of [[tag,"智享版","20","0.251"],[tag,"智享版","20","0.247|0.251"],
+      [tag,"智享版","20|21","0.247"],[tag,"智享版","21","0.247"],[tag,"智享版+","20","0.247"],[tag,"25款 智享版","20","0.247"],
+      ["aws-raw-20260231T000000Z",...sample.slice(1)],["aws-raw-20991012T000000Z",...sample.slice(1)]]) {
+    assert.ok(h.flagged(run(change)[1]),JSON.stringify(change));
+  }
+  assert.ok(h.flagged(run(sample,["懂车帝:0.247","0.251"])[1]));
+  assert.ok(h.flagged(run(sample,["易车:0.247","汽车之家:0.251"])[1]));
+  assert.ok(h.flagged(run(sample,undefined,{id:"995"})[1]));
+  const metrics={schema:1,records:[{...record,dimensions:size,observedOn:"2026-10-14",
+    url:"https://www.dongchedi.com/auto/params-carIds-990",values:{[field]:"0.251"}}]};
+  assert.ok(h.flagged(run(sample,undefined,{}, {metrics})[1]));
+});
+
 test("an exact feature refresh keeps dated specifications separate from current equipment",()=>{
   const {hooks:h}=catalogueApp();
   const size={"长(mm)":"4560","宽(mm)":"1750","高(mm)":"1560"};
