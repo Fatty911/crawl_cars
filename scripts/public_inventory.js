@@ -10,8 +10,20 @@ const {gzipSync,gunzipSync}=require("node:zlib");
 const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
 const limit=16*1024*1024;
 
+// Bind the two market lists used to compute membership. An overlay may
+// change display preferences but cannot add exclusions without reprocessing.
+function exclusionDigest(config) {
+  const lists=[config.defaultHiddenBrandPatterns,config.defaultHiddenSeriesPatterns];
+  for (const list of lists) {
+    assert.ok(Array.isArray(list) && list.length && list.every(v=>typeof v==="string" && v.trim()),
+      "missing or invalid brand/series exclusions");
+  }
+  return digest(JSON.stringify(lists));
+}
+
 function write(hooks,inputRows,root,previous) {
   const state=hooks.state, month=state.scopeMonth, source=state.rows;
+  const exclusionsSha256=exclusionDigest(state.config);
   const admitted=source.filter(row=>hooks.admittedVehicle(row,month));
   assert.ok(admitted.length && admitted.length<=source.length && source.length<=inputRows);
   const filtered=admitted.filter(hooks.rowMatchesDefaultRowType);
@@ -45,7 +57,7 @@ function write(hooks,inputRows,root,previous) {
   state.rows=admitted;
   require("./metric_coverage.js").publish(hooks,admitted.length,root,previous);
   save("sku-link-gaps.json",require("./sku_link_gaps.js").measure(hooks,previous));
-  const inventoryScope={version:1,month,inputRows,reviewed:source.length};
+  const inventoryScope={version:1,month,inputRows,reviewed:source.length,exclusionsSha256};
   const result={inventoryScope,rowCount:admitted.length,filteredRowCount:filtered.length,files:{inventoryEvidence}};
   fs.writeFileSync(path.join(root,"scope.json"),JSON.stringify(result),{flag:"wx"});
   process.stdout.write(JSON.stringify({inventoryScope,rowCount:admitted.length,filteredRowCount:filtered.length})+"\n");
@@ -54,6 +66,7 @@ function write(hooks,inputRows,root,previous) {
 function verify(hooks,site,rows,manifest) {
   const scope=manifest.inventoryScope;
   assert.equal(scope.version,1);
+  assert.equal(scope.exclusionsSha256,exclusionDigest(hooks.state.config),"reprocess changed exclusions");
   assert.ok(Number.isSafeInteger(scope.month) && scope.month<=hooks.beijingMonth());
   assert.equal(rows.length,manifest.rowCount);
   assert.ok(scope.inputRows>=scope.reviewed && scope.reviewed>=rows.length);

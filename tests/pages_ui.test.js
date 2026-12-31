@@ -7207,6 +7207,37 @@ test("dealer quote is a dated sibling of list price with exact trim and MSRP gua
   assert.equal(car.经销商参考价, "暂无报价");
 });
 
+test("dealer dates stay with each quote in the table and visible CSV, including restored searches", async () => {
+  const {hooks:h,downloads}=catalogueApp();
+  const price="经销商参考价", date="报价采集日期";
+  const input={...row("仅汽车之家",2026,"测试车系 2026款 A"),车款ID:"99012",[price]:"20万",[date]:"2026-11-01"};
+  h.state.marketFeed={"汽车之家|99012|测试品牌|测试车系|2026":{
+    [price]:["2026-12-12","aws-raw-20261212T041804Z","18万起"]
+  }};
+  h.initializeRows([input]);
+  assert.ok(h.state.columns.includes(price));
+  assert.ok(!h.state.columns.includes(date));
+  const saved={visibleColumns:[date],featureFilters:{},saleScope:"all",
+    columnFilters:{[date]:{operator:"equals",value:"2026-11-01"}},sortField:date,
+    sortLevels:[{field:date,dir:"desc"}]};
+  h.applySnapshot(saved);
+  assert.ok(h.state.visibleColumns.has(price) && !h.state.visibleColumns.has(date));
+  assert.ok(!h.state.columnFilters[date] && !h.state.columnFilters[price]);
+  assert.notEqual(h.state.sortField,date);
+  assert.equal(h.state.sortLevels.length,0);
+  assert.ok(saved.columnFilters[date]);
+  h.exportCurrentCsv();
+  const csv=await downloads.at(-1).text();
+  assert.ok(csv.split("\n")[0].includes(price));
+  assert.doesNotMatch(csv,/报价采集日期|2026-11-01/);
+  assert.match(csv,/18万起.*汽车之家[\s\S]*采集 2026-12-12/);
+  h.initializeRows([{...input,车款ID:"99013"}]);
+  const r=h.state.rows[0];
+  assert.equal(r[date],"2026-11-01");
+  assert.match(h.formatTableCellDisplayText(price,r[price],r),/20万\n采集 2026-11-01/);
+  assert.equal(input[date],"2026-11-01");
+});
+
 test("dated quotes and equipment reject three matching rows but keep the same ID from another source", () => {
   const { hooks:h } = loadAppForTest();
   const batch = "aws-raw-20261212T010000Z";

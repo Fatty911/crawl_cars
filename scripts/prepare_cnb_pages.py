@@ -1,5 +1,6 @@
 """Deploy the verified CNB archive without rebuilding or rewriting its payload."""
 import argparse
+import hashlib
 import json
 import re
 from pathlib import Path, PurePosixPath
@@ -253,6 +254,17 @@ def check_website_archive(site, manifest):
         raise ValueError("unexpected file in public inventory archive")
 
 
+def require_current_exclusions(manifest, config):
+    """Only processing may read an older inventory or an older list revision."""
+    lists = [config.get(key) for key in ("defaultHiddenBrandPatterns", "defaultHiddenSeriesPatterns")]
+    if any(not isinstance(items, list) or not items or
+           any(not isinstance(item, str) or not item.strip() for item in items) for items in lists):
+        raise ValueError("missing or invalid brand/series exclusions")
+    expected = hashlib.sha256(json.dumps(lists, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    if manifest["inventoryScope"].get("exclusionsSha256") != expected:
+        raise ValueError("reprocess before publishing: missing or changed brand/series exclusions")
+
+
 def require_website_scope(manifest):
     # Old archives are valid reconciliation inputs, never website inputs.
     scope = manifest.get("inventoryScope")
@@ -278,7 +290,10 @@ def main():
         verify(args.site, args.verify_url, verify_data=args.verify_data, verify_frontend=args.verify_frontend)
     elif args.archive and args.manifest:
         if args.minimum_baseline_rows is None:
-            require_website_scope(checked_publication_manifest(Path(args.manifest).read_bytes()))
+            manifest = checked_publication_manifest(Path(args.manifest).read_bytes())
+            require_website_scope(manifest)
+            config = Path(__file__).resolve().parents[1] / "config/filter_conditions.json"
+            require_current_exclusions(manifest, json.loads(config.read_bytes()))
         prepare(args.archive, args.manifest, args.site, minimum_baseline_rows=args.minimum_baseline_rows)
     else:
         parser.error("provide --archive and --manifest, or --verify-url")

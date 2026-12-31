@@ -7485,6 +7485,9 @@ const CarsCore = (() => {
       }
     });
     row[AUDIT] = {notes:notes, agrees:witnesses, origins, capabilities, rawPrecision,cabin};
+    // A merged SKU may display only one of its source names. Do not let
+    // a different spelling in the first report hide a later exclusion.
+    if (items.some(excludedByName)) row[AUDIT].excludedName = true;
     restoreObservedFields(row,reports,notes);
     reconcileHybridOutputs(row,items);
     return row;
@@ -8752,7 +8755,7 @@ const CarsCore = (() => {
 
   var MODEL_FACETS = ["品牌","车系","年款"];
   var INTERNAL_COLUMNS = new Set(["车系ID","车款ID","车型ID","源车型名称","数据来源","核验来源","交叉核验",
-    "零整比来源明细","排量(L)分组","定速巡航"]);
+    "零整比来源明细","排量(L)分组","定速巡航","报价采集日期"]);
   function internalColumn(column) {
     return column===ELECTRIC_HANDLE || column==="远程控制功能" || INTERNAL_COLUMNS.has(column) || MODEL_FACETS.includes(column) ||
       /^(?:懂车帝|汽车之家|易车)?(?:车款|车型|车系)ID(?:_.*)?$/i.test(column) ||
@@ -10373,7 +10376,43 @@ const CarsCore = (() => {
     return true;
   }
 
+  function inventoryName(value) {
+    return cleanText(String(value ?? "").normalize("NFKC"));
+  }
+
+  function excludedByName(row) {
+    if (row[AUDIT]?.excludedName) return true;
+    const config = state.config || {};
+    const names = field => splitDisplaySegments(row[field]).map(stripSourceSegmentPrefix).filter(Boolean);
+    const brands = names("品牌"), series = names("车系");
+    const brandKeys = new Set(brands.map(inventoryName));
+    const seriesKeys = new Set(series.map(inventoryName));
+    for (const name of series) {
+      for (const brand of brands) {
+        const canonical = normBrand(brand,name);
+        brandKeys.add(inventoryName(canonical));
+        const alias = reviewedSeriesName(canonical,name.replace(/\s+/g,""),skuEnergy(row));
+        if (alias) seriesKeys.add(inventoryName(alias));
+      }
+    }
+    const matches = (patterns, keys) => (patterns || []).some(pattern => {
+      const token = inventoryName(pattern);
+      return token && keys.some(key => key.includes(token));
+    });
+    if (matches(config.defaultHiddenBrandPatterns,[...brandKeys])) return true;
+    // A rule like “品牌H9” must also work when the source splits brand and
+    // series. Never infer vehicle shape from unrelated trim or option text.
+    const labels = [...seriesKeys];
+    for (const brand of brandKeys) {
+      for (const name of seriesKeys) {
+        if (!name.startsWith(brand)) labels.push(brand + name);
+      }
+    }
+    return matches(config.defaultHiddenSeriesPatterns, labels);
+  }
+
   function rowMatchesDefaultRowType(row) {
+    if (excludedByName(row)) return false;
     var config = state.config || {};
     var allowedConfig = config.defaultAllowedLevels || null;
     if (!allowedConfig) {
@@ -10400,33 +10439,11 @@ const CarsCore = (() => {
         }
       });
     }
-    if (allowed.length > 0) {
-      var level = normalizeText(row["级别"] || "");
-      if (!level) {
-        return true; // 无级别字段时的兼容：不主动剔除
-      }
-      var match = allowed.some(function (lvl) { return normalizeText(lvl) === level; });
-      if (!match) {
-        return false;
-      }
-    }
-
-    var brandPatterns = config.defaultHiddenBrandPatterns || [];
-    if (brandPatterns.length > 0) {
-      var brand = normalizeText(row["品牌"] || "");
-      if (brandPatterns.some(function (p) { return brand.indexOf(normalizeText(p)) !== -1; })) {
-        return false;
-      }
-    }
-
-    var seriesPatterns = config.defaultHiddenSeriesPatterns || [];
-    if (seriesPatterns.length > 0) {
-      var series = normalizeText(row["车系"] || "");
-      if (seriesPatterns.some(function (p) { return series.indexOf(normalizeText(p)) !== -1; })) {
-        return false;
-      }
-    }
-    return true;
+    if (!allowed.length || !row["级别"]) return true;
+    // Compare the actual labels without rewriting source-qualified evidence.
+    const levels = new Set(splitDisplaySegments(row["级别"])
+      .map(stripSourceSegmentPrefix).map(inventoryName));
+    return levels.size === 1 && allowed.some(level => levels.has(inventoryName(level)));
   }
 
 
@@ -18865,6 +18882,8 @@ const CarsCore = (() => {
     var rows = getFilteredRows();
     var columns = visibleResultColumns(rows);
     var csv = CarsCore.csvText(rows,columns,function (row,column) {
+      // Keep the date with its quote and source, including multiple regional offers.
+      if (column===DEALER) return formatTableCellDisplayText(column,row[column],row);
       if (column===AMPLIFIER || column===AUDIO_BRAND) {
         var note=row[AUDIT]?.notes.get(column), audio=note?.audio;
         if (audio) {
@@ -18922,6 +18941,8 @@ const CarsCore = (() => {
 
   function displayColumnForSnapshot(raw) {
     var key = snapshotColumnName(raw);
+    // Only migrate column visibility. A saved date predicate is not a price predicate.
+    if (key === "报价采集日期") return DEALER;
     if (MODEL_FACETS.includes(key)) { return "车型名称"; }
     return FACET_PARENT.get(key) || key;
   }
@@ -20148,11 +20169,11 @@ const CarsCore = (() => {
   }
 
   // One admission decision for publication and for the month rollover.
-  // Sale status, preferred categories and adjustable filters are separate.
+  // Sale status, default level choices and adjustable filters are separate.
   function admittedVehicle(row, month) {
     const rule = state.config.conditions.find(c=>c.id==="remote_start");
     if (!rule || !isFeatureCondition(rule)) throw Error("缺少远程启动收录规则");
-    return keepListingMonth(row,month) && !shortRangeBev(row) && !fuelManual(row) &&
+    return !excludedByName(row) && keepListingMonth(row,month) && !shortRangeBev(row) && !fuelManual(row) &&
       matchesConditionValue(row,rule.id,rule);
   }
 

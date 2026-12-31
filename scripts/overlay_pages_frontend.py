@@ -16,7 +16,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from prepare_cnb_pages import FRONTEND_FILTER_CONFIG, manifest_assets, safe_path  # noqa: E402
+from prepare_cnb_pages import FRONTEND_FILTER_CONFIG, manifest_assets, require_current_exclusions, safe_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_PATHS = ("docs/", "config/filter_conditions.json")
@@ -110,6 +110,8 @@ def overlay_frontend(site: Path, manifest_path: Path | None = None, repo: Path =
     scoped = before and "inventoryScope" in json.loads(before)
     protected = _protected_manifest_paths(before)
     filter_config = repo / "config" / "filter_conditions.json"
+    if scoped:
+        require_current_exclusions(json.loads(before), json.loads(filter_config.read_bytes()))
     runtime_config = site / FRONTEND_FILTER_CONFIG
     if FRONTEND_FILTER_CONFIG in protected and runtime_config.read_bytes() != filter_config.read_bytes():
         raise ValueError("verified release binds a different frontend filter configuration")

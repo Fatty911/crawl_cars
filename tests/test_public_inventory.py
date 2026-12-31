@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from scripts.overlay_pages_frontend import overlay_frontend
-from scripts.prepare_cnb_pages import prepare, require_website_scope
+from scripts.prepare_cnb_pages import prepare, require_current_exclusions, require_website_scope
 from scripts.publish_github_release import bundle_site
 from scripts.seal_pages_inventory import BASELINE, binding, seal
 
@@ -31,6 +31,13 @@ def test_only_eligible_variants_cross_the_web_boundary(tmp_path):
         car("保留选配", 35, 远程启动="选装", 上市状态="停售"), car("保留自动", 变速箱类型="手自一体"),
         car("保留应用", 远程启动="-", 手机App远程控制="车辆启动"),
         bev("保留未知", "-"), bev("保留多工况", "CLTC:310|WLTC:280"),
+        car("保留同级", 级别="汽车之家:紧凑型SUV|懂车帝：紧凑型SUV"),
+        car("保留选装文字", 选装包="越野风格内饰"),
+        car("禁止品牌", 品牌="北京越野", 级别=""),
+        car("禁止分列", 品牌="哈弗", 车系="Ｈ ９"),
+        car("禁止车系", 车系="iCAR 超级 V23 增程版"),
+        car("禁止合并别名", 跨源归并ID="box-pair"),
+        car("禁止合并别名", 数据来源="易车", 车系="易车:卫士新能源", 跨源归并ID="box-pair"),
         car("禁止过期", 36), car("禁止未来", -1), car("禁止手动", 变速箱类型="6挡手动"),
         car("禁止柴油手动", 能源类型="-", 燃料形式="柴油", 变速器="6MT"),
         car("禁止矛盾手动", 变速箱类型="8AT", 变速箱描述="手动(MT)"),
@@ -68,12 +75,22 @@ def test_only_eligible_variants_cross_the_web_boundary(tmp_path):
     require_website_scope(public)
     with pytest.raises(ValueError, match="unscoped"):
         require_website_scope(manifest)
-    assert public["rowCount"] == 6
+    config = json.loads((ROOT / "config/filter_conditions.json").read_bytes())
+    require_current_exclusions(public, config)
+    old = {**public, "inventoryScope": {"version": 1}}
+    with pytest.raises(ValueError, match="reprocess"):
+        require_current_exclusions(old, config)
+    for field in ("defaultHiddenSeriesPatterns", "defaultHiddenBrandPatterns"):
+        with pytest.raises(ValueError, match="reprocess"):
+            require_current_exclusions(public, {**config, field: [*config[field], "新排除项"]})
+    assert public["rowCount"] == 8
     assert not (data / "old.json").exists()
     assert not (site / BASELINE).exists()
-    expected = {r["车型名称"] for r in records[:5]} | {"保留合并续航"}
+    expected = {r["车型名称"] for r in records if r["车型名称"].startswith("保留")}
     for name in ("latest", "filtered"):
         assert {r["车型名称"] for r in json.loads((data / f"{name}.json").read_bytes())} == expected
+    for name in ("latestCsv", "filteredCsv"):
+        assert "禁止" not in (site / public["files"][name]).read_text(encoding="utf-8-sig")
     for path in data.rglob("*"):
         if path.is_file():
             assert "禁止".encode() not in path.read_bytes()
