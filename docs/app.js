@@ -6483,6 +6483,12 @@ const CarsCore = (() => {
     check("后悬挂形式","exclude_rear_torsion_beam",
       /^(?:双叉臂|梯形连杆|连杆支柱|(?:双|三|四|五|多)连杆)式?独立悬[架挂]$/,
       "多源均指向独立后悬架，排除扭力梁的筛选结果一致，具体结构仍待核");
+    // A rigid axle can also be described by its locating links. Keep this
+    // separate from independent designs. A generic non-independent axle,
+    // a spring type or trailing arms alone do not identify the structure.
+    check("后悬挂形式","exclude_rear_torsion_beam",
+      /^(?:整体桥式|(?:多|四|五)连杆式?|(?:四|五)连杆螺旋弹簧)非独立悬[架挂]$/,
+      "多源明确标注整体桥或连杆式非独立后悬架，排除扭力梁的筛选结果一致，具体结构仍待核");
     check("能源类型","exclude_non_plug",/^(?:汽油|柴油)(?:\+48V轻混系统)?$/,
       "多源均指向不可插电车型，具体能源类型仍待核");
   }

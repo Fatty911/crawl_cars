@@ -3678,6 +3678,29 @@ test("the rear exclusion verifies only explicit independent structures from dist
   }
 });
 
+test("identified non-independent rear structures agree only on the torsion beam filter",()=>{
+  const {hooks:h}=catalogueApp(),field="后悬挂形式";
+  const solid="懂车帝:整体桥式非独立悬架",links="易车:多连杆式非独立悬挂";
+  const noteFor=terms=>{
+    h.initializeRows([{...row("懂车帝+易车+汽车之家",2026,"后桥样本"),[field]:terms.join("|")}]);
+    return h.fieldNotes(h.state.rows[0]).get(field);
+  };
+  for (const pair of [[solid,links],[links,solid],["懂车帝:四连杆螺旋弹簧非独立悬架",links]]) {
+    const note=noteFor(pair);
+    assert.equal(note.filterAgreement?.id,"exclude_rear_torsion_beam");
+    assert.match(note.filterAgreement.explanation,/非独立.*具体结构仍待核/);
+    assert.ok(h.flagged(note));
+    assert.equal(note.resolution,undefined);
+    assert.deepEqual([...note.facts].map(f=>f.source+":"+f.text).sort(),[...pair].sort());
+  }
+  for (const terms of [[solid,"懂车帝:多连杆非独立悬架"],[solid,"易车:非独立悬架"],
+      [solid,"易车:五连杆式独立悬架"],[solid,"易车:钢板弹簧非独立悬架"],
+      [links,"懂车帝:拖曳臂式非独立悬架"],[solid,links,"汽车之家:扭力梁式非独立悬架"],
+      [solid,links,"汽车之家:纵臂扭转梁式非独立悬挂"]]) {
+    assert.equal(noteFor(terms)?.filterAgreement,undefined,terms.join("|"));
+  }
+});
+
 test("drive type keeps motor count and layout, without collapsing a conflicting driven axle",()=>{
   const {hooks:h}=catalogueApp();
   const make=(origin,drive)=>({...row(origin,2026,"示例四驱"),驱动方式:drive,能源类型:"插电式混合动力"});
