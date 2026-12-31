@@ -7963,6 +7963,53 @@ test("orphan package descriptions and equivalent lidar units are handled outside
   assert.match(h.state.rows[0][k],/120/);
 });
 
+test("model filters, search and table titles share reviewed brand and powertrain labels",()=>{
+  const {hooks:h,elements}=catalogueApp();
+  const sample=(brand,series,trim,energy="纯电动")=>({...row("仅汽车之家",2026,trim),
+    品牌:brand,车系:series,能源类型:energy});
+  const input=[
+    sample("MG","MG 07 EV","MG 07 2026款 纯电 610 激光雷达版"),
+    sample("名爵","MG 07","MG 07 2026款 纯电 610 旗舰版"),
+    sample("MG","MG 07 EV","MG 07 2026款 纯电 845 激光雷达版"),
+    sample("MG","MG 07 EV","MG 07 2026款 纯电 845 旗舰版"),
+    sample("名爵","MG 07","MG 07 2026款 混动 245 旗舰版","插电式混合动力"),
+    ...["AITO","AITO问界","AITO 问界","鸿蒙智行","问界"].map((b,i)=>sample(b,"问界M7","2026款 纯电 Max "+i)),
+    sample("鸿蒙智行","智界S7","2026款 纯电 豪华型")
+  ];
+  const before=input.map(r=>[r.品牌,r.车系,r.车型名称]);
+  h.initializeRows(input);
+  h.clearAllFilters();
+  const menu=Array.from(h.enumChoices("车型名称"));
+  assert.deepEqual(menu.filter(x=>x.startsWith("品牌：")).sort(),["品牌：名爵","品牌：AITO 问界","品牌：智界"].sort());
+  for (const term of ["品牌：MG","品牌：名爵"]) {
+    h.state.columnFilters={车型名称:{operator:"oneOf",values:[term,"车系：MG 07 EV"]}};
+    assert.deepEqual(Array.from(h.getFilteredRows(),r=>h.formatTableModelDisplayName(r,[])).sort(),
+      ["610 激光雷达版","610 旗舰版","845 激光雷达版","845 旗舰版"].map(t=>"MG 07 EV 2026款 纯电 "+t).sort());
+  }
+  h.state.columnFilters={};
+  h.state.series="MG 07";
+  assert.deepEqual(Array.from(h.getFilteredRows(),r=>h.formatTableModelDisplayName(r,[])),["MG 07 2026款 混动 245 旗舰版"]);
+  h.state.series="MG 07 EV";assert.equal(h.getFilteredRows().length,4);
+  h.state.series="";
+  const saved=h.snapshotFilters();
+  h.applySnapshot({...saved,columnFilters:{车型名称:{operator:"oneOf",values:["品牌：AITO","品牌：AITO问界"]}}});
+  assert.deepEqual(Array.from(h.state.columnFilters.车型名称.values),["品牌：AITO 问界"]);
+  assert.equal(h.getFilteredRows().length,5);
+  for(const r of h.getFilteredRows()) assert.match(h.formatTableModelDisplayName(r,[]),/^问界M7 2026款/);
+  h.clearAllFilters();
+  for(const [search,n] of [["名爵",5],["MG07 EV",4],["AITO问界",5],["AITO 问界",5]]) {
+    h.state.search=search;
+    assert.equal(h.getFilteredRows().length,n,search);
+  }
+  h.clearAllFilters();h.state.mode="table";h.renderEverything();
+  descendants(elements.get("tableHead")).find(n=>n.tagName==="INPUT"&&n.dataset?.column==="车型名称").dispatch("click");
+  const find=()=>descendants(h.enumPanel());
+  const query=find().find(n=>n.type==="search");
+  query.value="MG";query.dispatch("input");
+  assert.deepEqual(find().filter(n=>n.type==="checkbox").map(n=>n.value),["品牌：名爵"]);
+  assert.deepEqual(input.map(r=>[r.品牌,r.车系,r.车型名称]),before);
+});
+
 test("model popup groups brand, series and year across the two inputs; diagnostics stay off the table",()=>{
   const {hooks:h,elements}=catalogueApp();
   const car=(brand,name,year,trim,manufacturer)=>({...row("仅汽车之家",year,trim),品牌:brand,车系:name,厂商:manufacturer,

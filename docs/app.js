@@ -3049,7 +3049,7 @@ const CarsCore = (() => {
 
   function uniqueValues(rows, field) {
     return Array.from(new Set(rows.map(function (row) {
-      return field === "品牌" ? normBrand(row[field], row["车系"]) : String(row[field] || "").trim();
+      return modelFacetText(row,field);
     }).filter(Boolean))).sort(function (a, b) {
       return a.localeCompare(b, "zh-Hans", { numeric: true });
     });
@@ -10549,6 +10549,7 @@ const CarsCore = (() => {
     "小鹏": "小鹏汽车",
     "AITO": "AITO 问界",
     "AITO问界": "AITO 问界",
+    "问界": "AITO 问界",
     "岚图": "岚图汽车",
     "MG": "名爵",
     "iCAR": "iCAR汽车",
@@ -10559,6 +10560,18 @@ const CarsCore = (() => {
     "KGM": "双龙",
     "钧天": "钧天汽车"
   };
+  // Use the same aliases for display, search and saved selections. Keep
+  // provider spellings on the row, where they identify dated observations.
+  const brandKeys=new Map(), brandSpellings=new Map();
+  for (const [alias,brand] of Object.entries(BRAND_NORM)) {
+    brandKeys.set(cleanText(alias),brand);
+    if (!brandSpellings.has(brand)) brandSpellings.set(brand,new Set([brand]));
+    brandSpellings.get(brand).add(alias);
+  }
+  function vehicleBrandNames(brand) {
+    return brandSpellings.has(brand) ? Array.from(brandSpellings.get(brand)) : [brand];
+  }
+
   var HIMA_SERIES_BRANDS = [
     ["问界", "AITO 问界"],
     ["智界", "智界"],
@@ -10568,7 +10581,7 @@ const CarsCore = (() => {
   ];
   function normBrand(b, series) {
     var text = String(b || "").trim();
-    var mapped = BRAND_NORM[text] || text;
+    var mapped = brandKeys.get(cleanText(text)) || text;
     var s = String(series || "").trim();
     if (mapped === "鸿蒙智行") {
       for (var i = 0; i < HIMA_SERIES_BRANDS.length; i += 1) {
@@ -10589,9 +10602,8 @@ const CarsCore = (() => {
     // 只按已核实的品牌、车系和能源类型调整分组名。原始车系和车型 ID 用于来源追溯。
     var seriesRaw = String(row["车系"] || "").trim();
     var brand = normBrand(row["品牌"], seriesRaw);
-    var seriesKey = seriesRaw.replace(/\s+/g, "");
-    var displayName = reviewedSeriesName(brand, seriesKey, skuEnergy(row)) || seriesRaw;
-    seriesKey = displayName.replace(/\s+/g, "");
+    var displayName = modelFacetText(row,"车系");
+    var seriesKey = displayName.replace(/\s+/g, "");
     var model = String(row["车型名称"] || "").trim();
     var year = String(row["年款"] || "").trim();
     if (seriesKey) {
@@ -11018,19 +11030,28 @@ const CarsCore = (() => {
   // Facets share the model filter in table headers, the sidebar and history.
   // Values are grouped by their field, so a series name never matches a trim
   // merely containing the same word (e.g. G6 vs G6 Plus).
+  function canonicalModelFacet(term) {
+    return typeof term==="string" && term.startsWith("品牌：") ? "品牌："+normBrand(term.slice(3)) : term;
+  }
+
   function modelFacetGroups(values) {
     var groups = new Map();
     (values || []).forEach(function (term) {
       var field = MODEL_FACETS.find(name => typeof term === "string" && term.startsWith(name + "："));
       if (!field) { return; }
       if (!groups.has(field)) { groups.set(field,new Set()); }
-      groups.get(field).add(term.slice(field.length+1));
+      groups.get(field).add(canonicalModelFacet(term).slice(field.length+1));
     });
     return groups;
   }
 
   function modelFacetText(row, name) {
     var text = String(row[name] || "").trim();
+    if (name==="品牌") return normBrand(text,row["车系"]);
+    if (name==="车系" && text) {
+      const brand=normBrand(row["品牌"],text);
+      return reviewedSeriesName(brand,text.replace(/\s+/g,""),skuEnergy(row)) || text;
+    }
     return name === "年款" ? text.replace(/款$/, "") : text;
   }
 
@@ -11102,7 +11123,8 @@ const CarsCore = (() => {
       if (!choices.length) { return; }
       var current = state.columnFilters[column];
       var selected = new Set(current && current.operator === "oneOf" && Array.isArray(current.values)
-        ? current.values.map(v=>column===AUDIO_BRAND ? audioChoice(v) : v).filter(v=>choices.includes(v)) : []);
+        ? current.values.map(v=>column===AUDIO_BRAND ? audioChoice(v) :
+          column==="车型名称" ? canonicalModelFacet(v) : v).filter(v=>choices.includes(v)) : []);
       var model = column === "车型名称";
       var panel = document.createElement("div");
       panel.className = "enum-popup";
@@ -11169,7 +11191,12 @@ const CarsCore = (() => {
           if (model && !term.startsWith(active + "：")) { return; }
           var display = model ? term.slice(active.length+1) : term;
           if (series && !series.has(display) && !selected.has(term)) { return; }
-          if (!selected.has(term) && !(column===AUDIO_BRAND ? audioSearch(term) : normalizeText(term)).includes(query)) { return; }
+          if (!selected.has(term) && query) {
+            if (model) {
+              const names=active==="品牌" ? vehicleBrandNames(display) : [display];
+              if (!names.some(name=>cleanText(name).includes(cleanText(query)))) return;
+            } else if (!(column===AUDIO_BRAND ? audioSearch(term) : normalizeText(term)).includes(query)) return;
+          }
           var label = document.createElement("label");
           var box = document.createElement("input");
           box.type = "checkbox";
@@ -11290,10 +11317,13 @@ const CarsCore = (() => {
       rows = rows.filter(function (row) { return normBrand(row["品牌"], row["车系"]) === targetBrand; });
     }
     if (state.series) {
-      rows = rows.filter(function (row) { return row["车系"] === state.series; });
+      rows = rows.filter(function (row) { return modelFacetText(row,"车系") === state.series; });
     }
     if (search) {
+      const compact=cleanText(search);
       rows = rows.filter(function (row) {
+        if (compact && (vehicleBrandNames(modelFacetText(row,"品牌")).some(b=>cleanText(b).includes(compact)) ||
+            cleanText(modelFacetText(row,"车系")).includes(compact))) return true;
         if (row[AUDIO_BRAND] && enumTerms(AUDIO_BRAND,row[AUDIO_BRAND],row).some(name=>audioSearch(name).includes(search))) {
           return true;
         }
@@ -13771,8 +13801,8 @@ const CarsCore = (() => {
   }
 
   function formatTableModelDisplayName(row, visibleColumns) {
-    var brand = String(row["品牌"] || "").trim();
-    var series = String(row["车系"] || "").trim();
+    var brand = modelFacetText(row,"品牌");
+    var series = modelFacetText(row,"车系");
     var year = String(row["年款"] || "").trim();
     var model = String(row["车型名称"] || "").trim();
     if (series && series !== "-" && model && model !== "-" && !cleanText(model).includes(cleanText(series))) {
@@ -13782,9 +13812,11 @@ const CarsCore = (() => {
       }
     }
     var parts = [];
-    var stem = cleanText(brand).replace(/汽车$/, "");
-    if (brand && brand !== "-" && stem && !(series && cleanText(series).startsWith(stem)) &&
-        !(model && cleanText(model).startsWith(stem))) {
+    const hasBrand=vehicleBrandNames(brand).some(alias=>{
+      const stem=cleanText(alias).replace(/汽车$/,"");
+      return stem && (cleanText(series).startsWith(stem) || cleanText(model).startsWith(stem));
+    });
+    if (brand && brand !== "-" && !hasBrand) {
       parts.push(brand);
     }
     if (series && series !== "-" && !cleanText(model).includes(cleanText(series))) {
@@ -18983,7 +19015,7 @@ const CarsCore = (() => {
     // restrictions as removable chips when they cannot be expressed as a list.
     var model = restored["车型名称"];
     if (!model || model.operator === "oneOf") {
-      var values = new Set(model && Array.isArray(model.values) ? model.values : []);
+      var values = new Set(model && Array.isArray(model.values) ? model.values.map(canonicalModelFacet) : []);
       MODEL_FACETS.forEach(function (name) {
         var rule = restored[name];
         if (!rule) { return; }
@@ -19063,7 +19095,7 @@ const CarsCore = (() => {
 
   function applySnapshot(snapshot) {
     state.search = snapshot.search || "";
-    state.brand = snapshot.brand || "";
+    state.brand = normBrand(snapshot.brand);
     state.series = snapshot.series || "";
     state.columnFilters = restoreColumnFilters(snapshot.columnFilters);
     Object.keys(state.columnFilters).forEach(function (column) {
