@@ -11607,19 +11607,45 @@ test("one manufacturer cell can corroborate two controls while keeping the raw s
     trims:[trim],checked:Math.floor(Date.now()/1000)};
   const controls="●车门控制 ●车窗控制 ○车辆启动 ●空调控制";
   const lines=[["手机APP远程控制",controls],["手机远程控制及蓝牙数字钥匙","●"],["自动开启前大灯","●"],
+    ["城区领航辅助(CityNCA)","○"],["前排座椅放倒(成床)","●"],
     ["主驾座椅记忆带迎宾功能","●"],["副驾座椅记忆带迎宾功能","×"]];
   h.state.trimFeeds=[{version:1,documents:[doc],sheets:{[doc.id]:[doc.sha256,[[trim.name,trim.price,""]],lines]}}];
   h.initializeRows([car]);
   const row=h.state.rows[0],verdict=id=>h.capabilityVerdict(row,id);
   assert.equal(verdict("remote_start").status,"多源一致");
   assert.equal(verdict("auto_headlight").status,"冲突");
-  for(const id of ["remote_control","bluetooth_key","seat_memory"]) {
+  assert.equal(row.NOA城市领航,"○");
+  assert.equal(verdict("city_navigation").facts[0].optional,true);
+  for(const id of ["remote_control","bluetooth_key","seat_memory","front_seat_flat","city_navigation"]) {
     assert.deepEqual(Array.from(verdict(id).sources),["车企"],id);
     assert.equal(verdict(id).negative,false,id);
   }
   for(const id of ["remote_control","remote_start"]) {
     assert.ok(verdict(id).facts.some(f=>f.source==="车企" && f.label==="手机APP远程控制" && f.text===controls));
   }
+});
+
+test("manufacturer statements keep the road, seating row and actual equipment scope",()=>{
+  const {hooks:h}=catalogueApp();
+  for (const [label,value,id] of [
+    ["城市领航辅助(CNOA)","○","city_navigation"],["城市NOA领航驾驶辅助","●","city_navigation"],
+    ["主副驾座椅一键放平","●","front_seat_flat"],["第一排座椅向后放平","○","front_seat_flat"],
+    ["前排座椅自动成床","●","front_seat_flat"],["主驾座椅记忆及轻松进出","○","seat_memory"],
+    ["外后视镜功能","电动调节/加热/记忆/倒车自动下翻","mirror_memory"],
+    ["无边框电动外后视镜(加热/位置记忆/电动折叠)","○","mirror_memory"],
+    ["前排座椅功能","●加热 ●通风 ○记忆","seat_memory"],["前排座椅电动调节，带记忆功能","●","seat_memory"],
+    ["后轮转向","●(±12°)","rear_wheel_steering"],["哨兵模式","●(停车守卫)","sentry_mode"]
+  ]) assert.deepEqual([...h.officialCapability(label,value)],[id,true],label);
+  assert.deepEqual([...h.officialCapability("城区领航辅助","不支持")],["city_navigation",false]);
+  for (const [label,value] of [
+    ["城市导航","●"],["高速领航辅助","●"],["城市通勤领航驾驶辅助","●(OTA)"],
+    ["城区领航辅助","○ 选装包"],["第二排座椅向后放平","●"],["副驾座椅一键放平","●"],
+    ["前排座椅放倒","●"],["主副驾座椅一键放平","●仅副驾"],["前排座椅功能","●加热 ×记忆"],
+    ["前排座椅电动调节,不带记忆功能","●"],["哨兵模式(待OTA)","●"],["后轮转向","●(0°)"],
+    ["外后视镜功能","电动调节/倒车下翻/电动折叠"],["外后视镜功能","电动调节/不支持记忆"],
+    ["外后视镜加热/记忆","×"],["外后视镜功能","电动调节/座椅联动/记忆"],
+    ["外后视镜功能","仅高配/电动折叠/记忆"],["双向0度智慧后轮转向系统","●"]
+  ]) assert.equal(h.officialCapability(label,value),undefined,label);
 });
 
 test("manufacturer wording distinguishes explicit core functions from adjacent controls",()=>{

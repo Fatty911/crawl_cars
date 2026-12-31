@@ -6592,6 +6592,19 @@ const CarsCore = (() => {
     for (const heading of headings) officialFeatureLabels.set(heading.toLowerCase(),featureId);
   }
 
+  // Read memory as an explicit member of the exterior mirror list.
+  // Reverse tilt and folding alone do not establish position memory.
+  function officialMirrorMemory(name,val,mark) {
+    const parts=/^(?:无边框|无框|双曲率|物理)?(?:电动)?外后视镜(?:功能)?(.*)$/.exec(name);
+    if (!parts || (parts[1] && !mark)) return false;
+    const list=(parts[1] || val).replace(/\s+/g,"").replace(/^[●○]/,"")
+      .replace(/^\((.*)\)$/,"$1").replace(/^外后视镜/,"");
+    const members=list.split(/[、,\/+●○]/);
+    const memory=/^(?:带)?(?:位置|后视镜)?记忆(?:功能)?$/;
+    return members.some(part=>memory.test(part)) && members.every(part=>memory.test(part) ||
+      /^(?:带)?(?:电动调节|(?:后视镜)?电?加热|(?:锁车自动|自动|电动)?折叠|(?:倒车)?(?:自动)?(?:下翻|翻转)|照地灯|迎宾灯功能)$/.test(part));
+  }
+
   function officialCapability(field,text,additional=[]) {
     var name=field.normalize("NFKC").replace(/\s/g,"");
     var rawTrim=String(text||"").trim();
@@ -6633,6 +6646,33 @@ const CarsCore = (() => {
     }
     var role=officialFeatureLabels.get(name.toLowerCase());
     if (mark && role) return [role,true];
+    // Scope a manufacturer statement to its exact function. In particular
+    // highway coverage, commuting routes and future OTA packages do not
+    // establish general urban navigation.
+    if (/^(?:(?:全场景)?(?:城区|城市)(?:驾驶)?领航(?:驾驶)?辅助(?:\((?:CityNCA|CNOA|NCA-City|C-NOA)\))?|(?:城市|城区)NOA(?:(?:智慧)?领航(?:辅助驾驶|驾驶辅助)|导航辅助驾驶)?)$/i.test(name) && (mark || absent)) {
+      return ["city_navigation",!absent];
+    }
+    if (mark && /^(?:前排|第一排|主副驾)座椅(?:(?:向后|一键)?放平(?:\(成床\))?|放倒\(成床\)|(?:一键|自动)成床)$/.test(name)) {
+      return ["front_seat_flat",true];
+    }
+    if (mark && /^(?:主驾|副驾|主\/副驾|主副驾|主驾驶席|驾驶席|二排|前排)?座椅(?:位置)?记忆(?:功能)?(?:(?:及|&|\+|\/)(?:迎宾(?:功能)?|轻松进出)|\(含迎宾\))?$/.test(name)) {
+      return ["seat_memory",true];
+    }
+    if (mark && /^(?:(?:主驾|副驾|主驾驶席|驾驶席|前排)座椅(?:电动\d{1,2}向|\d{1,2}向电动|电动)调节(?:\(带记忆、支持大屏控制\)|,带记忆功能)|前排座椅·主驾座椅记忆\+迎宾)$/.test(name)) {
+      return ["seat_memory",true];
+    }
+    if (/^(?:前排)?座椅记忆(?:功能)?$/.test(name) && /^(?:主驾\+副驾|[●○]前排|[●○]主驾\/[●○]副驾)$/.test(val)) {
+      return ["seat_memory",true];
+    }
+    if (name==="前排座椅功能" && /^(?:[●○]\s*(?:加热|通风|按摩|记忆)\s*)+$/.test(val) && val.includes("记忆")) {
+      return ["seat_memory",true];
+    }
+    if (officialMirrorMemory(name,val,mark)) return ["mirror_memory",true];
+    if (mark && /^手机APP远程操控$/i.test(name)) return ["remote_control",true];
+    if (mark && /^(?:主动式后轮转向系统|动态后轮转向DRS|双向[1-9]\d?(?:°|度)智慧后轮转向系统)$/.test(name) ||
+        name==="后轮转向" && /^[●○]\(±?[1-9]\d?(?:\.\d+)?°\)$/.test(val)) return ["rear_wheel_steering",true];
+    if (mark && /^哨兵模式(?:\(远程查看\)|增强)$/.test(name) ||
+        name==="哨兵模式" && /^[●○]\(停车守卫\)$/.test(val)) return ["sentry_mode",true];
     // Multiple explicit functions in one cell retain one original statement.
     if (mark && /^手机(?:APP)?远程控制(?:及|\+)蓝牙(?:数字)?钥匙$/i.test(name)) {
       additional.push(["remote_control",true]);
@@ -16300,7 +16340,8 @@ const CarsCore = (() => {
       var claims=[], primary=officialCapability(name,raw,claims);
       if (primary) claims.unshift(primary);
       for (var claim of claims) {
-        addCapability(row[AUDIT].capabilities,claim[0],"车企",name,raw,claim[1],!claim[1]);
+        addCapability(row[AUDIT].capabilities,claim[0],"车企",name,raw,claim[1],!claim[1],undefined,
+          claim[0]==="city_navigation" && /^(?:○|选装|选配)$/.test(String(raw).trim()));
         if (!/有效期/.test(name) && ["remote_start","auto_headlight","bev_heat_pump","sentry_mode","rear_wheel_steering",
              "front_seat_flat","mirror_memory"].includes(claim[0]) && /^(●|○|标配|标准配置|选配|选装|×|未配备|不支持)$/.test(raw)) {
           entryKeys.add(FILTER_FEATURES[claim[0]]);
