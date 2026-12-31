@@ -182,6 +182,13 @@ def main(argv=None):
     if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', args.repo):
         raise ValueError('repo must be owner/repository')
     assets = collect_assets(args.site_dir, args.repo)
+    manifest = json.loads(assets["manifest.json"].read_bytes())
+    if "inventoryScope" in manifest:
+        baseline = args.site_dir.parent / "processing-baseline.zip"
+        if (baseline.is_symlink() or not baseline.is_file() or manifest.get("processingBaseline") !=
+                {"sha256": file_hash(baseline), "size": baseline.stat().st_size}):
+            raise ValueError("missing or altered processing baseline")
+        assets[baseline.name] = baseline
     with tempfile.TemporaryDirectory(prefix='cnb-release-') as scratch:
         archive = Path(scratch) / 'verified-site.zip'
         bundle_site(args.site_dir, archive)

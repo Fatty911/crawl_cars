@@ -135,6 +135,7 @@ def main(argv=None):
     parser.add_argument('--workflow-run-id', default='')
     parser.add_argument('--workflow-run-attempt', default='')
     parser.add_argument('--require-immutable', action='store_true')
+    parser.add_argument('--processing-baseline', action='store_true')
     parser.add_argument('--pattern', action='append')
     parser.add_argument('--dir', type=Path)
     parser.add_argument('--print-tag', action='store_true')
@@ -160,6 +161,9 @@ def main(argv=None):
         return
     if args.dir is None: raise ValueError('--dir is required for downloading')
     patterns = args.pattern or ['manifest.json', 'verified-site.zip']
+    if args.processing_baseline and "processing-baseline.zip" in uploaded_assets(release):
+        require_immutable(release)
+        patterns = [*patterns, "processing-baseline.zip"]
     downloaded = download_assets(api, release, patterns, args.dir)
     print(f'Downloaded verified Release {release["tag_name"]}: {", ".join(downloaded)}')
 

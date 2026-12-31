@@ -732,6 +732,9 @@ def check_remerge_publication(path: Path, errors: list[str]) -> None:
         and '--candidate site/data/filtered.json --strict-identities' in assembly
         and '--wide-baseline "$RAW_WIDE"' in assembly
         and len(audits) == 2 and final_audits
+        and "--processing-baseline" in fetch_run
+        and 0 <= assembly.find("--sku-links src-data/published-site --public public-inventory")
+        < assembly.find("python scripts/seal_pages_inventory.py --site site --projected public-inventory")
         and assembly.count("--full-validation") == 2
         and '--candidate site/data/latest.json' in assembly
         and '--candidate site/data/filtered.json' in assembly

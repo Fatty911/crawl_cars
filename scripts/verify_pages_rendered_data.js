@@ -90,6 +90,8 @@ function loadAppHooks() {
     /\}\(\)\);\s*$/,
     `window.CARS_TEST_HOOKS = {
       initializeRows: initializeRows,
+      admittedVehicle, rowMatchesDefaultRowType, publishedEvidence, encodeEvidence, attachPublishedEvidence,
+      finishInventory, beijingMonth,
       manufacturerPanel: row=>row[OEM_PANEL],
       conditionOrder() {
         const core=centerLayout.order;
@@ -137,10 +139,11 @@ function loadAppHooks() {
 // ---- 验证 ----
 const hooks = loadAppHooks();
 const rows = JSON.parse(fs.readFileSync(dataPath, "utf8"));
-assert.ok(Array.isArray(rows) && rows.length >= minRows,
+const site=path.resolve(path.dirname(dataPath),"..");
+const scoped=readConfig("data/manifest.json",null)?.inventoryScope;
+assert.ok(Array.isArray(rows) && rows.length>0 && (scoped ? scoped.inputRows : rows.length) >= minRows,
   `行数不足: ${rows.length} < ${minRows}`);
 
-const site=path.resolve(path.dirname(dataPath),"..");
 function readConfig(file, fallback) {
   const name=path.join(site,file);
   return fs.existsSync(name) ? JSON.parse(fs.readFileSync(name,"utf8")) : fallback;
@@ -201,11 +204,18 @@ if (feed !== null) {
     "补充参数证据必须为单对象数组");
 }
 hooks.state.metricFeed=feed?.[0] ?? null;
-hooks.initializeRows(rows);
+if (scoped) {
+  require("./public_inventory.js").verify(hooks,site,rows,readConfig("data/manifest.json"));
+} else {
+  hooks.initializeRows(rows);
+}
 if (process.argv[4] === "--sku-links") {
   const report = require("./sku_link_gaps.js").measure(hooks, process.argv[5]);
   require("./metric_coverage.js").publish(hooks, rows.length, site, process.argv[5]);
   fs.writeFileSync(path.join(site, "data/sku-link-gaps.json"), JSON.stringify(report));
+  if (process.argv[6]==="--public") {
+    require("./public_inventory.js").write(hooks,rows.length,path.resolve(process.argv[7]),process.argv[5]);
+  }
   const { counts, selectedCounts, previous } = report;
   process.stdout.write(JSON.stringify({ counts, selectedCounts, previous }) + "\n");
   process.exit(0);

@@ -64,6 +64,8 @@ def _protected_manifest_paths(manifest_bytes: bytes | None) -> set[str]:
 
 def restore_oem_feed(site: Path, repo: Path, *, now: int) -> bool:
     """Stage the last daily public document feed without refreshing or repacking it."""
+    if "inventoryScope" in json.loads((site / "data/manifest.json").read_bytes()):
+        return False
     name = "oem-verified.json"
     source = repo / ".oem-state" / "previous.json"
     target = site / name
@@ -105,6 +107,7 @@ def overlay_frontend(site: Path, manifest_path: Path | None = None, repo: Path =
     before = site_manifest.read_bytes() if site_manifest.is_file() else None
     if manifest_path is not None and manifest_path.read_bytes() != before:
         raise ValueError("site manifest differs from verified release manifest")
+    scoped = before and "inventoryScope" in json.loads(before)
     protected = _protected_manifest_paths(before)
     filter_config = repo / "config" / "filter_conditions.json"
     runtime_config = site / FRONTEND_FILTER_CONFIG
@@ -115,22 +118,31 @@ def overlay_frontend(site: Path, manifest_path: Path | None = None, repo: Path =
             continue
         relative = source.relative_to(docs_dir)
         rel_posix = relative.as_posix()
+        if scoped and rel_posix not in {"index.html", "app.js", "styles.css", "config.js", "CNAME"}:
+            continue
         if relative.parts[0] == "data" or rel_posix in {"manifest.json", FRONTEND_FILTER_CONFIG} or rel_posix in protected:
             continue
         if source.is_file():
             target = site / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
-    if "config/filter_conditions.json" not in protected:
+    if not scoped and "config/filter_conditions.json" not in protected:
         target_config = site / "config" / "filter_conditions.json"
         target_config.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(filter_config, target_config)
     if FRONTEND_FILTER_CONFIG not in protected:
-        shutil.copyfile(filter_config, runtime_config)
+        if scoped:
+            current = json.loads(filter_config.read_bytes())
+            current["reviewedEvidence"] = json.loads((site / "filter_conditions.json").read_bytes())["reviewedEvidence"]
+            for field in ("verifiedCatalogSkuPairs", "verifiedEvSkuPairs"):
+                current.pop(field, None)
+            runtime_config.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
+        else:
+            shutil.copyfile(filter_config, runtime_config)
     # Keep the optional daily manufacturer's feed independent of the pinned seed.
     tables = repo / ".oem-state/trims.json"
     live = site / "oem-trims-live.json"
-    if ("oem-trims-live.json" not in protected and not live.is_symlink()
+    if (not scoped and "oem-trims-live.json" not in protected and not live.is_symlink()
             and not tables.is_symlink() and tables.is_file() and tables.stat().st_size <= 2_000_000):
         raw = tables.read_bytes()
         obj = json.loads(raw)

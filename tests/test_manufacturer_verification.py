@@ -6,6 +6,14 @@ import pytest
 from deploy.oem.api import oem
 
 
+def test_status_endpoint_does_not_return_model_rules():
+    doc = {"id":"star", "url":"https://example.org", "sha256":"a"*64,
+           "rules":[{"grade":"other variant"}], "manualEvidence":{"models":["another"]}}
+    result = oem.public_status({"version":1, "checked":42, "pending":{}, "documents":[doc]})
+    assert result["documents"] == [{"id":"star", "url":"https://example.org", "sha256":"a"*64}]
+    assert doc["rules"] and doc["manualEvidence"]
+
+
 class Cache(dict):
     def set(self, key, data, opts):
         self[key] = data

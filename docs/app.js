@@ -3800,7 +3800,8 @@ const CarsCore = (() => {
   }
 
   function shortRangeBev(row) {
-    var energy = strictEnergyPresence(row["能源类型"] || row["燃料形式"]);
+    var energy = strictEnergyPresence(row["能源类型"]);
+    if (!energy.bev && !energy.other) energy = strictEnergyPresence(row["燃料形式"]);
     if (!energy.bev || energy.other) { return false; }
     var aliases = (state.config.columnAliases || {})[ELECTRIC_RANGE_STANDARD] || [];
     const ranges=[ELECTRIC_RANGE_STANDARD].concat(aliases).flatMap(key=>
@@ -7313,6 +7314,7 @@ const CarsCore = (() => {
     return row;
   }
 
+  const transmissionFields = ["变速箱类型", "变速箱描述", "变速器", "变速箱", "变速箱类型分组"];
   function mergeSkuCluster(items, evidenceColumns) {
     var merged = {};
     merged[SKU_INPUTS] = items;
@@ -7349,7 +7351,12 @@ const CarsCore = (() => {
           var observed = String(merged[column] == null ? "" : merged[column]).split("|").filter(Boolean);
           if (status && status !== "-" && observed.indexOf(status) === -1) { observed.push(status); }
           if (observed.length) { merged[column] = observed.join("|"); }
-        } else if ((column === "能源类型" || column === "官方指导价") && hasPositiveValue(row[column])) {
+        } else if ((column === "能源类型" || column === "燃料形式" || column === "官方指导价" ||
+                    transmissionFields.includes(column) || column===ELECTRIC_RANGE_STANDARD ||
+                    (state.config.columnAliases?.[ELECTRIC_RANGE_STANDARD] || []).includes(column)) &&
+                   hasPositiveValue(row[column])) {
+          // Admission needs every report, including a later MT claim and the
+          // best of multiple range readings, independent of provider order.
           merged[column] = mergeDistinctColumnValues(merged[column], row[column]);
         } else if (!hasPositiveValue(merged[column]) && hasPositiveValue(row[column])) {
           merged[column] = row[column];
@@ -11046,21 +11053,25 @@ const CarsCore = (() => {
   }
 
   function fuelManual(row) {
-    if (energyClassOf(row["能源类型"]) !== "ice") { return false; }
+    // Evaluate each claimed fuel individually. A BEV token on another
+    // source must not suppress a petrol or diesel report.
+    const classes=value=>splitDisplaySegments(value).flatMap(part=>
+      stripSourceSegmentPrefix(part).split(/[/／]/).map(energyClassOf)).filter(Boolean);
+    const energies=classes(row["能源类型"]);
+    if (!(energies.length ? energies : classes(row["燃料形式"])).includes("ice")) return false;
     // Only transmission fields can establish MT. A trim title can refer to manual seats.
-    var manual = false;
-    for (var field of ["变速箱类型", "变速箱描述", "变速器", "变速箱", "变速箱类型分组"]) {
-      if (!row[field]) { continue; }
-      for (var part of splitDisplaySegments(row[field])) {
+    // An automatic claim cannot cancel a separate explicit MT report.
+    for (const field of transmissionFields) {
+      const facts=row[AUDIT]?.notes?.get(field)?.facts || [];
+      const reports=[row[field],...facts.map(f=>f.text)];
+      for (const part of reports.flatMap(value=>splitDisplaySegments(value))) {
         var gear = cleanText(stripSourceSegmentPrefix(part).normalize("NFKC"));
         if (/^(?:\d{1,2}[挡档]?)?(?:mt|手动(?:变速箱|[挡档])?(?:\(mt\))?)$/.test(gear)) {
-          manual = true;
-        } else if (/手自一体|自动|无级|双离合|固定齿比|单速|amt|dct|cvt|dht|(?:^|\d|[挡档(])at\b/.test(gear)) {
-          return false;
+          return true;
         }
       }
     }
-    return manual;
+    return false;
   }
 
   function getFilteredRows() {
@@ -19955,6 +19966,100 @@ const CarsCore = (() => {
         }
       });
     }
+    finishInventory();
+  }
+
+  // One admission decision for publication and for the month rollover.
+  // Sale status, preferred categories and adjustable filters are separate.
+  function admittedVehicle(row, month) {
+    const rule = state.config.conditions.find(c=>c.id==="remote_start");
+    if (!rule || !isFeatureCondition(rule)) throw Error("缺少远程启动收录规则");
+    return keepListingMonth(row,month) && !shortRangeBev(row) && !fuelManual(row) &&
+      matchesConditionValue(row,rule.id,rule);
+  }
+
+  // Only per-variant display evidence crosses the publication boundary.
+  // Do not include merged inputs or other trims from a manufacturer's sheet.
+  const publishedSymbols = [SKU_SOURCE_LINKS, RAW_NUMERIC_PRECISION, RAIN_WIPER_MATCH, AUDIT,
+    EQUIPMENT_FACTS, ORIGINAL_REMOTE, MARKET, ROAD_FACTS, TRIM_PROOF, VERIFIED_ROADS, OEM_PANEL];
+  function publishedEvidence(row) {
+    const facts = {};
+    for (const key of publishedSymbols) {
+      if (!(key in row)) continue;
+      let value = row[key];
+      if (key===TRIM_PROOF && value) {
+        value={url:value.url,digest:value.digest,seriesFacts:value.seriesFacts?.map(
+          ({field,url,sha256})=>({field,url,sha256}))};
+      }
+      if (key===OEM_PANEL && value) {
+        const {id,series,year,title,sha256}=value.doc;
+        const {name,highlights}=value.trim;
+        value={url:value.url,doc:{id,series,year,title,sha256},
+          trim:{name,year:value.trim.year,highlights:!!highlights},entries:value.entries,
+          checks:new Map(Array.from(value.checks,([field,check])=>[field,{outcome:check.outcome}])),
+          entryColumns:value.entries.map(entry=>value.entryColumns?.get(entry))};
+      }
+      facts[key.description] = value;
+    }
+    return facts;
+  }
+
+  // Reserve a discriminator that cannot collide with a source field.
+  const evidenceType="\u0000inventory";
+  function encodeEvidence(_,value) {
+    if (!value || typeof value!=="object") return value;
+    if (Object.hasOwn(value,evidenceType)) throw Error("证据字段冲突");
+    if (value instanceof Map) return {[evidenceType]:"map",items:[...value]};
+    if (value instanceof Set) return {[evidenceType]:"set",items:[...value]};
+    if (value[RADIUS_SHEET]) return {[evidenceType]:"radius",sheet:value[RADIUS_SHEET],note:{...value,[RADIUS_SHEET]:null}};
+    return value;
+  }
+  function readEvidence(value) {
+    if (!value || typeof value!=="object") return value;
+    for (const key of Object.keys(value)) value[key]=readEvidence(value[key]);
+    if (!Object.hasOwn(value,evidenceType)) return value;
+    if (value[evidenceType]==="map") return new Map(value.items);
+    if (value[evidenceType]==="set") return new Set(value.items);
+    if (value[evidenceType]==="radius") return {...value.note,[RADIUS_SHEET]:value.sheet};
+    throw Error("无效的车款证据类型");
+  }
+  function attachPublishedEvidence(row,data) {
+    const facts=readEvidence(data);
+    for (const key of publishedSymbols) {
+      if (Object.hasOwn(facts,key.description)) row[key]=facts[key.description];
+    }
+    const panel=row[OEM_PANEL];
+    if (panel) panel.entryColumns=new Map(panel.entries.map((entry,i)=>[entry,panel.entryColumns[i]]));
+    if (!(row[AUDIT]?.notes instanceof Map)) throw Error("车款缺少核验记录");
+  }
+  async function loadScopedInventory(manifest) {
+    const scope=manifest.inventoryScope;
+    if (scope?.version!==1 || !Number.isSafeInteger(scope.month)) throw Error("无效的车型收录清单");
+    const parts=manifest.files.inventoryEvidence;
+    const [rows,books]=await Promise.all([loadPublishedRows(manifest),loadPublishedChunks(parts,parts.length)]);
+    let offset=0;
+    for (const book of books) {
+      const batch=await CarsCore.decodeSheets(book,async(raw,size,digest)=>{
+        await verifyPublishedBytes(raw,size,digest,"车款证据");
+        return true;
+      });
+      if (batch.start!==offset || !Array.isArray(batch.evidence) || !batch.evidence.length ||
+          offset+batch.evidence.length>rows.length) throw Error("车款证据范围不符");
+      const bytes=new TextEncoder().encode(JSON.stringify(rows.slice(offset,offset+batch.evidence.length)));
+      await verifyPublishedBytes(bytes,bytes.length,batch.rowsSha256,"车型与证据对应关系");
+      for (const item of batch.evidence) attachPublishedEvidence(rows[offset++],item);
+    }
+    if (offset!==rows.length || rows.some(row=>!admittedVehicle(row,scope.month))) throw Error("车款收录校验失败");
+    state.publishedRawRows=rows;
+    refreshPublishedInventory();
+  }
+  function refreshPublishedInventory() {
+    state.scopeMonth=beijingMonth();
+    state.rows=state.publishedRawRows.filter(row=>admittedVehicle(row,state.scopeMonth));
+    finishInventory();
+  }
+
+  function finishInventory() {
     var totals = {agrees:0, pending:0, conflicts:0};
     state.rows.forEach(function (row) {
       totals.agrees += row[AUDIT].agrees;
@@ -20092,11 +20197,21 @@ const CarsCore = (() => {
     })).catch(function () { return null; });
   }
 
-  function loadData() {
+  async function loadData() {
+    const manifest=await fetchJson("data/manifest.json").catch(()=>null);
+    if (manifest && Object.hasOwn(manifest,"inventoryScope")) {
+      state.manifest=manifest;
+      state.config=Object.assign({},fallbackConfig,await loadFilterConfig());
+      state.yicheSkuSlugs={};
+      els.dataMeta.textContent="正在加载并校验已收录车款…";
+      await loadScopedInventory(manifest);
+      renderDataMeta(manifest,state.rows.length);
+      return;
+    }
     var maker = loadMakerFeed().catch(function () { return null; });
     return Promise.all([
       loadFilterConfig(),
-      fetchJson("data/manifest.json").catch(function () { return null; }),
+      manifest,
       fetchJson("yiche-sku-series.json").catch(function () { return {}; }),
       fetchJson("yiche-sku-series-additions.json").catch(function () { return {}; }),
       fetchJson("dealer-references.json").catch(function () { return {}; }),
@@ -20168,7 +20283,8 @@ const CarsCore = (() => {
   function refreshListingMonth() {
     if (!state.publishedRawRows || state.scopeMonth === beijingMonth()) { return; }
     var saved = snapshotFilters();
-    initializeRows(state.publishedRawRows);
+    if (state.manifest?.inventoryScope) refreshPublishedInventory();
+    else initializeRows(state.publishedRawRows);
     renderDataMeta(state.manifest, state.rows.length);
     applySnapshot(saved);
   }

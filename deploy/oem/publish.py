@@ -4,7 +4,7 @@ import sys
 import time
 from pathlib import Path
 
-from api.oem import refresh
+from api.oem import public_status, refresh
 
 
 class Batch(dict):
@@ -21,7 +21,7 @@ def publish(site, previous=None):
         for name, status in previous.get("pending", {}).items():
             if status in {"http_401", "http_402", "http_403", "http_451", "access_on_hold"}:
                 cache["oem-hold-" + name] = True
-    result = refresh(cache, time.time())
+    result = public_status(refresh(cache, time.time()))
     # This file is independent of the immutable data and bundled seed.
     target = site / "oem-verified.json"
     if target.is_symlink() or target.exists():

@@ -1,6 +1,7 @@
 """Deploy the verified CNB archive without rebuilding or rewriting its payload."""
 import argparse
 import json
+import re
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
@@ -122,6 +123,18 @@ def prepare(archive, expected_manifest, site, *, minimum_baseline_rows=None):
         raise ValueError(f"destination must not exist: {site}")
     expected = Path(expected_manifest).read_bytes()
     manifest = checked_publication_manifest(expected)
+    if minimum_baseline_rows is not None and "inventoryScope" in manifest:
+        # Validate the public archive as usual, then restore the separately
+        # bound full input for reconciliation only. Never deploy that input.
+        import tempfile
+        if __package__:
+            from .seal_pages_inventory import BASELINE, restore_baseline
+        else:
+            from seal_pages_inventory import BASELINE, restore_baseline
+        with tempfile.TemporaryDirectory() as scratch:
+            prepare(archive, expected_manifest, Path(scratch) / "public")
+        restore_baseline(Path(archive).parent / BASELINE, manifest, site, minimum_baseline_rows)
+        return
     with zipfile.ZipFile(archive) as bundle:
         members = bundle.infolist()
         seen = set()
@@ -149,6 +162,8 @@ def prepare(archive, expected_manifest, site, *, minimum_baseline_rows=None):
     if not (site / "index.html").is_file():
         raise ValueError("site index.html is missing")
     assets = checked_assets(site, manifest)
+    if "inventoryScope" in manifest:
+        check_website_archive(site, manifest)
     if minimum_baseline_rows is not None:
         baseline = "data/latest.json"
         if baseline not in assets:
@@ -218,6 +233,35 @@ def verify(site, page_url, attempts=30, interval=10, verify_data=False, *, verif
     raise ValueError("deployed manifest or assets did not match verified CNB payload")
 
 
+def check_website_archive(site, manifest):
+    """An upload copies the directory, not just manifest references."""
+    require_website_scope(manifest)
+    files = manifest["files"]
+    fixed = {"index.html", "app.js", "config.js", "styles.css", ".nojekyll", "CNAME",
+             "filter_conditions.json", FRONTEND_FILTER_CONFIG, "oem-trims-live.json",
+             "data/manifest.json", "data/latest.json", "data/filtered.json",
+             "data/field-coverage.json", "data/metric-coverage.json", "data/sku-link-gaps.json",
+             f"data/merged_{manifest['date']}.csv", f"data/filtered_cars_{manifest['date']}.csv"}
+    for group, pattern in (("inventoryEvidence", r"data/inventory-\d+-[0-9a-f]{16}\.json"),
+                           ("latestJsonChunks", r"data/latest_chunks/latest-\d+-[0-9a-f]{16}\.json")):
+        for item in files[group]:
+            if not re.fullmatch(pattern, item["path"]):
+                raise ValueError("invalid website chunk name")
+            fixed.add(item["path"])
+    if any(path.is_symlink() or (path.is_file() and path.relative_to(site).as_posix() not in fixed)
+           for path in site.rglob("*")):
+        raise ValueError("unexpected file in public inventory archive")
+
+
+def require_website_scope(manifest):
+    # Old archives are valid reconciliation inputs, never website inputs.
+    scope = manifest.get("inventoryScope")
+    if (not isinstance(scope, dict) or scope.get("version") != 1
+            or not manifest.get("files", {}).get("inventoryEvidence")
+            or not manifest.get("processingBaseline")):
+        raise ValueError("unscoped archive: reprocess before publishing this release")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site", required=True)
@@ -233,6 +277,8 @@ def main():
             parser.error("--minimum-baseline-rows applies only to archive preparation")
         verify(args.site, args.verify_url, verify_data=args.verify_data, verify_frontend=args.verify_frontend)
     elif args.archive and args.manifest:
+        if args.minimum_baseline_rows is None:
+            require_website_scope(checked_publication_manifest(Path(args.manifest).read_bytes()))
         prepare(args.archive, args.manifest, args.site, minimum_baseline_rows=args.minimum_baseline_rows)
     else:
         parser.error("provide --archive and --manifest, or --verify-url")

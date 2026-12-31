@@ -168,10 +168,18 @@ def refresh(cache, now, fetch=download):
     return result
 
 
+def public_status(result):
+    """Manual and model rules are processing inputs, not public records."""
+    if not result:
+        return result
+    return {"version": result["version"], "checked": result.get("checked"), "pending": result["pending"],
+            "documents": [{key: doc[key] for key in ("id", "sha256", "url")} for doc in result["documents"]]}
+
+
 class handler(BaseHTTPRequestHandler):
     def do_GET(self):
         from vercel.functions import RuntimeCache
-        result = refresh(RuntimeCache(), time.time())
+        result = public_status(refresh(RuntimeCache(), time.time()))
         self.send_response(200 if result else 503)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Content-Type", "application/json; charset=utf-8")
