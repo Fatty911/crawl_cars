@@ -5165,14 +5165,35 @@ const CarsCore = (() => {
     });
   }
 
-  function datedCycleEvidence(rows, byRow, field) {
+  // An explicitly labelled range on a separate listing can corroborate
+  // the same distances. Never transfer a trim ID or infer cycles by order.
+  function cyclePeer(peers) {
+    if (peers.length!==2 || !profileListingsCompatible(peers,null) || !consistentEquipment(peers)) return;
+    const owner=peers.find(row=>row[SKU_SOURCE_LINKS].some(link=>link.source==="汽车之家"));
+    if (!owner) return;
+    const other=peers.find(row=>row!==owner);
+    if (other[SKU_SOURCE_LINKS].length!==1) return;
+    // The cohort already requires identical seats, launch month, price,
+    // year, energy, drive, dimensions and curb mass.
+    const names=peers.map(row=>{
+      const key=metricEdition(row["车系"],modelYear(row),row["车型名称"],row["官方指导价"]);
+      if (!key) return "";
+      const grade=JSON.parse(key)[2], seats=/(\d+)座$/.exec(grade);
+      if (seats && Number(seats[1])!==Number(row["座位数(个)"])) return "";
+      return seats ? grade.slice(0,seats.index) : grade;
+    });
+    if (names[0] && names[0]===names[1]) return [owner,other];
+  }
+
+  function datedCycleEvidence(rows, byRow, field, peers) {
     var stored=CarsCore.uniqueIndex(reviewedRules("rangeCycles").filter(r=>r?.key),r=>r.key);
     var market=state.marketFeed || {};
     var owners=indexMarketLinks(rows,r=>r[SKU_SOURCE_LINKS] || [],key=>stored.has(key) || market[key]?.rangeCycles);
     owners.forEach(function (owner,key) {
       if (!owner || owner.source!=="汽车之家") { return; }
       var row=rows[owner.index], notes=row[AUDIT].notes;
-      if (!flagged(notes.get(field)) || flagged(notes.get("官方指导价")) || flagged(notes.get("能源类型"))) { return; }
+      var note=notes.get(field);
+      if (!note?.facts?.length || flagged(notes.get("官方指导价")) || flagged(notes.get("能源类型"))) { return; }
       var saved=stored.get(key)?.record, live=market[key]?.rangeCycles;
       if (live && saved && live[0]?.[0]===saved[0]?.[0] &&
           JSON.stringify(live)!==JSON.stringify(saved)) { return; }
@@ -5193,16 +5214,29 @@ const CarsCore = (() => {
       if (new Set(readings.map(p=>p[1])).size<2 || !readings.every(([cycle,n])=>
           /^(CLTC|WLTC|WLTP|NEDC|EPA|工信部)$/.test(cycle) && typeof n==="string" &&
           /^[1-9]\d{0,3}(?:\.\d+)?$/.test(n) && Number(n)!==999)) { return; }
-      if (!byRow.has(row)) { byRow.set(row,[]); }
-      for (var [cycle,n] of readings) {
-        byRow.get(row).push({source:owner.source,text:cycle+":"+n,raw:cycle+"纯电续航(km) · "+n,tag,digest});
+      const proof=readings.map(([cycle,n])=>({source:owner.source,text:cycle+":"+n,
+        raw:cycle+"纯电续航(km) · "+n,tag,digest,url:owner.url}));
+      if (!flagged(note)) {
+        const actual=parseMeasurementValues(row[field],true);
+        if (!actual?.length || actual.some(m=>!m.standard || cycles[m.standard]!==m.number) ||
+            new Set(actual.map(m=>m.standard)).size!==readings.length ||
+            note.facts.some(f=>!proof.some(p=>p.text===f.text))) return;
+        if (!note.facts.some(f=>f.source===owner.source)) note.facts=note.facts.concat(proof);
+        const target=peers.get(row);
+        if (!target || readings.length!==2 || !cycles.CLTC || !cycles.WLTC) return;
+        const audit=target[AUDIT].notes, pending=audit.get(field);
+        if (pending?.status!=="差异待核" || !pending.facts?.length ||
+            pending.facts.some(f=>f.source!==target[SKU_SOURCE_LINKS][0].source || !/^\d+(?:\.\d+)?$/.test(f.text)) ||
+            flagged(audit.get("官方指导价")) || flagged(audit.get("能源类型"))) return;
+        row=target;
       }
+      if (!byRow.has(row)) byRow.set(row,[]);
+      byRow.get(row).push(...proof);
     });
   }
 
-  // Recover test cycles from a second archive record only when it identifies
-  // the same provider trim, same year, variant and MSRP. No ordering heuristics.
-  function restoreRangeCycles(rows, sourceRows) {
+  // Raw archive rows still require the same provider trim, year, variant and MSRP.
+  function restoreRangeCycles(rows, sourceRows, peers) {
     var field=ELECTRIC_RANGE_STANDARD, candidates=new Map();
     function key(row,link) {
       var price=priceSegment(row["官方指导价"]), year=modelYear(row);
@@ -5219,9 +5253,8 @@ const CarsCore = (() => {
         if (id) { candidates.set(id,candidates.has(id) ? null : row); }
       }
     }
-    if (!candidates.size) { return; }
     var byRow=new Map();
-    for (var source of sourceRows) {
+    for (var source of candidates.size ? sourceRows : []) {
       var text=source[field];
       if (!/(?:CLTC|WLTC|WLTP|NEDC|EPA|工信部)\s*[:：]/i.test(text || "")) { continue; }
       var sources=atomicSources(source["数据来源"]);
@@ -5237,7 +5270,7 @@ const CarsCore = (() => {
         for (var m of readings) { byRow.get(hit).push({source:input.source,text:m.standard+":"+m.number,raw:field+" · "+text}); }
       }
     }
-    datedCycleEvidence(rows,byRow,field);
+    datedCycleEvidence(rows,byRow,field,peers);
     byRow.forEach((proof,row)=>{
       var note=row[AUDIT].notes.get(field), groups=new Map(), observed=new Set();
       for (var fact of note.facts) {
@@ -5942,12 +5975,12 @@ const CarsCore = (() => {
     return left.length>=2 && left===right && /[a-z\u4e00-\u9fff]/.test(left);
   }
 
-  function sameConditionHardware(peers) {
+  function consistentEquipment(peers) {
     // Both aliases describe the same component. A common value in two
     // different option sets is insufficient to verify the edition.
     var hardware=[["电动机总功率(kW)"],["电池容量(kWh)","电池能量(kWh)"],
       ["激光雷达数量","激光雷达数量(个)"],["驱动电机数"],["发动机最大功率(kW)"]];
-    if (hardware.some(fields=>{
+    return !hardware.some(fields=>{
       var readings=new Set();
       for (var row of peers) for (var field of fields) {
         for (var part of splitDisplaySegments(row[field])) {
@@ -5958,7 +5991,11 @@ const CarsCore = (() => {
         }
       }
       return readings.size>1;
-    })) return false;
+    });
+  }
+
+  function sameConditionHardware(peers) {
+    if (!consistentEquipment(peers)) return false;
     // Compare the complete cycle-to-distance mapping, including any
     // unlabeled reading. Never align CLTC and WLTC by sorting numbers.
     var ranges=new Set();
@@ -6072,7 +6109,7 @@ const CarsCore = (() => {
 
   // Match complete editions before consuming an individual feature. The
   // extra source never changes the SKU, its price, or its primary links.
-  function conditionProofs(rows,feed,excluded=new Map()) {
+  function conditionProofs(rows,feed,excluded=new Map(),cyclePeers=new Map()) {
     var matched=new Map(), pc=new Map(), axes=["长(mm)","宽(mm)","高(mm)","轴距(mm)"];
     var native=key=>typeof key==="string" && /^[1-9]\d{0,11}$/.test(key);
     var dated=day=>typeof day==="string" && /^20\d\d-\d\d-\d\d$/.test(day) &&
@@ -6289,6 +6326,10 @@ const CarsCore = (() => {
       // Distinct grade names require the same independently matched PCauto
       // column. Neither a common price nor a transitive match can anchor it.
       var ids=new Set(peers.flatMap(row=>(matched.get(row)||[]).filter(r=>r.source==="太平洋汽车").map(r=>r.id)));
+      if (ids.size<=1 && peers.some(row=>String(row[ELECTRIC_RANGE_STANDARD]).includes("/"))) {
+        const pair=cyclePeer(peers);
+        if (pair) cyclePeers.set(...pair);
+      }
       var sameProfile=ids.size===1 && peers.every(row=>ids.has(precise.get(row)?.id));
       if (ids.size>1 || (!sameProfile && new Set(peers.map(grade)).size!==1) ||
           !profileListingsCompatible(peers,sameProfile ? owners : null) || !sameConditionHardware(peers)) continue;
@@ -19947,6 +19988,7 @@ const CarsCore = (() => {
     var reversed = Object.create(null);
     Object.keys(aliases).forEach(function (name) { reversed[aliases[name]] = true; });
     let metrics;
+    const cyclePeers=new Map();
     state.rows=CarsCore.buildInventory(mergeVerifiedRows(datedInputs(inputRows)),state.scopeMonth,{
       listed:keepListingMonth,exclude:shortRangeBev,
       normalize(displayRows){
@@ -19960,7 +20002,7 @@ const CarsCore = (() => {
         var pages=comparisonPagesFor(state.rows,state.trimObservations?.comparisonPages);
         metrics=metricOwners(state.rows,state.metricFeed);
         var excluded=new Map();
-        var conditions=conditionProofs(state.rows,state.conditionFeed,excluded);
+        var conditions=conditionProofs(state.rows,state.conditionFeed,excluded,cyclePeers);
         for (var [row,ids] of excluded) {
           if (metrics.has(row)) metrics.set(row,metrics.get(row).filter(r=>r.source!=="太平洋汽车" || !ids.has(r.id)));
         }
@@ -19973,7 +20015,7 @@ const CarsCore = (() => {
         });
       }
     });
-    restoreRangeCycles(state.rows,inputRows);
+    restoreRangeCycles(state.rows,inputRows,cyclePeers);
     applyManufacturerEvidence(state.rows, state.makerFeed);
     applyTrimTables(state.rows, selectTables(state.trimFeeds));
     state.rows.forEach(batteryAndKeys);

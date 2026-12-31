@@ -6643,6 +6643,66 @@ test("a uniquely anchored historical range rejoins only its complete provider ve
   assert.equal(h.state.rows.length,1);
 });
 
+test("complete labelled cycle pairs retain their original attribution and gain a dated source only once",()=>{
+  const {hooks:h}=catalogueApp(),k="纯电续航(km)",title="2025款 增程 智享版";
+  const entry={...row("汽车之家+易车",2025,title),车款ID_汽车之家:"71217",能源类型:"增程式",
+    [k]:"CLTC:302 / WLTC:210"};
+  const key="汽车之家|71217|测试品牌|测试车系|2025",tag="aws-raw-20261215T103247Z";
+  const meta=[tag,"8844",title,"20万","c".repeat(64)],cycles={CLTC:"302",WLTC:"210"};
+  const reports=(values=cycles,patch={},extra={})=>{
+    h.state.marketFeed={[key]:{rangeCycles:[meta,"增程式",values],...extra}};
+    h.initializeRows([{...entry,...patch}]);
+    return h.fieldNotes(h.state.rows[0]).get(k).facts;
+  };
+  const facts=reports();
+  assert.ok(facts.some(f=>f.source==="来源未细分"));
+  assert.deepEqual([...facts].filter(f=>f.tag===tag).map(f=>f.text),["CLTC:302","WLTC:210"]);
+  assert.ok(reports(cycles,{数据来源:"仅汽车之家"}).every(f=>!f.tag));
+  for (const result of [reports({CLTC:"210",WLTC:"302"}),reports({CLTC:"302",WLTC:"210",NEDC:"360"}),
+      reports(cycles,{官方指导价:"21万"}),reports(cycles,{}, {trimIdentity:[tag,"8844",title,"20万","a".repeat(64)]})]) {
+    assert.ok(result.every(f=>!f.tag));
+  }
+});
+
+test("only a unique dated edition can label both distances on another listing",()=>{
+  const {hooks:h}=catalogueApp(),k="纯电续航(km)";
+  const attrs={"长(mm)":"4800","宽(mm)":"1900","高(mm)":"1680","轴距(mm)":"2800","整备质量(kg)":"1870",
+    "座位数(个)":"5",上市时间:"2025-02",能源类型:"插电式混合动力",驱动方式:"前置前驱",
+    "电池容量(kWh)":"26.4","电动机总功率(kW)":"120"};
+  const label="2025款 1.5T 160km 智享版 5座";
+  const anchor={...row("仅汽车之家",2025,label),...attrs,车款ID_汽车之家:"72166",[k]:"CLTC:160 / WLTC:120"};
+  const raw={...row("仅懂车帝",2025,"1.5T 160km智享版"),...attrs,车款ID_懂车帝:"244411",[k]:"120|160"};
+  const key="汽车之家|72166|测试品牌|测试车系|2025",tag="aws-raw-20261215T103247Z";
+  const meta=[tag,"8866",label,"20万","b".repeat(64)];
+  const values={CLTC:"160",WLTC:"120"};
+  const show=(patch={},cycles=values,source=anchor,extra=[])=>{
+    h.state.marketFeed={[key]:{rangeCycles:[meta,attrs.能源类型,cycles]}};
+    h.initializeRows([source,{...raw,...patch},...extra]);
+    return h.state.rows.find(r=>r.车型名称===(patch.车型名称||raw.车型名称));
+  };
+  const car=show(),note=h.fieldNotes(car).get(k);
+  assert.equal(h.state.rows.length,2);
+  assert.equal(car[k],"CLTC:160 · WLTC:120");
+  assert.equal(raw[k],"120|160");
+  assert.equal(note.resolution.previous,"120/160");
+  assert.deepEqual(expandedSkuList(h,car),["https://www.dongchedi.com/auto/params-carIds-244411"]);
+  assert.ok(note.facts.some(f=>f.source==="汽车之家" && f.tag===tag && f.url.includes("72166")));
+  assert.ok(note.facts.some(f=>f.source==="懂车帝" && f.text==="120"));
+  for (const patch of [{车型名称:"1.5T 160km智享版+"},{车型名称:"1.5T 160km智享版 7座"},
+      {车型名称:"改款 1.5T 160km智享版"},{"整备质量(kg)":"1875"},{"电池容量(kWh)":"27"},
+      {上市时间:"2025-03"},{官方指导价:"21万"},{"轴距(mm)":""},{车款ID_懂车帝:""},
+      {[k]:"121|160"},{[k]:"120|160|140"},{[k]:"CLTC:120|WLTC:160|120"}]) {
+    const result=show(patch);
+    assert.ok(result,JSON.stringify(patch));
+    assert.equal(h.fieldNotes(result).get(k)?.resolution,undefined,JSON.stringify(patch));
+  }
+  for (const result of [show({},{CLTC:"120",WLTC:"160"}),show({},{CLTC:"160"}),
+      show({},values,{...anchor,[k]:"CLTC:160 / WLTC:121"}),
+      show({},values,anchor,[{...raw,车款ID_懂车帝:"244412",车型名称:"改款 1.5T 160km智享版"}])]) {
+    assert.ok(h.flagged(h.fieldNotes(result).get(k)));
+  }
+});
+
 test("year and powertrain prefixes only restore the exact source cycle readings of a unique version",()=>{
   const {hooks:h}=catalogueApp(),k="纯电续航(km)";
   const tag="aws-raw-20261215T103247Z",key="汽车之家|71117|测试品牌|测试车系|2025";
