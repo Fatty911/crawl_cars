@@ -11902,6 +11902,42 @@ test("dated electrified profiles keep the edition, cycle and fuel when the serie
   assert.equal(check({},{},[{...entry,id:"90002"}]),"单源提供");
 });
 
+test("power and gearbox shorthand requires a compatible measured powertrain on a dated trim",()=>{
+  const {hooks:h}=catalogueApp();
+  const dimensions={"长(mm)":"4700","宽(mm)":"1890","高(mm)":"1690"};
+  const profile={上市时间:"2025-03",能源类型:"汽油",驱动方式:"前置前驱","整备质量(kg)":"1750",
+    "座位数(个)":"5","发动机最大功率(kW)":"150"};
+  const entry={series:"测试车系",seriesId:"910",id:"81001",name:"舒适型",price:"20",year:"2025",
+    dimensions,profile,day:"2026-09-10",sha256:"f".repeat(64),values:{},features:{自动大灯:"●"}};
+  const car={...row("仅汽车之家",2025,"1.5T 双离合 舒适型"),...profile,...dimensions,车款ID_汽车之家:"91001",
+    发动机:"1.5T 204马力 L4","排量(L)":"1.5",进气形式:"涡轮增压",变速箱类型:"7挡湿式双离合(DCT)",
+    "最大功率(kW)":"150(204Ps)","发动机最大功率(kW)":"",自动大灯:"●"};
+  function check(patch={},name="7DCT 舒适型",power=profile) {
+    h.state.conditionProfiles={version:1,records:[{...entry,name,profile:power}]};
+    h.initializeRows([{...car,...patch}]);
+    const actual=h.state.rows[0];
+    assert.equal(actual.车型名称,patch.车型名称||car.车型名称);
+    return h.capabilityVerdict(actual,"auto_headlight").status;
+  }
+  assert.equal(check(),"多源一致");
+  assert.equal(check({车型名称:"1.5T 舒适型"},"舒适型"),"多源一致");
+  assert.equal(check({车型名称:"1.5T 双离合 舒适型"},"1.5T DCT 舒适型"),"多源一致");
+  for(const patch of [{"最大功率(kW)":"152"},{"最大功率(kW)":"150|151"},{"电动机总功率(kW)":"110"},
+      {"排量(L)":"2.0"},{发动机:"1.5L 204马力 L4"},{进气形式:"自然吸气"},{发动机:""},
+      {发动机:"1.5T 184马力 L4"},{"最大功率(kW)":"150(185Ps)"},{"最大功率(kW)":"150",发动机:"1.5T 180马力 L4"},
+      {变速箱类型:"6挡双离合(DCT)"},{变速箱类型:"手动"},{车型名称:"1.5T 双离合 改款舒适型"}]) {
+    assert.equal(check(patch),"单源提供",JSON.stringify(patch));
+  }
+  for (const name of ["7AT 舒适型","8DCT 舒适型","舒适型+","1.5L DCT 舒适型","双离合运动型"]) {
+    assert.equal(check({},name),"单源提供",name);
+  }
+  const hybrid={...profile,能源类型:"油电混合","电动机总功率(kW)":"140"};
+  const changes={...hybrid,车型名称:"1.5T 超擎混动舒适型",变速箱类型:"DHT"};
+  assert.equal(check(changes,"1.5T 超擎舒适型",hybrid),"多源一致");
+  assert.equal(check({...changes,"电动机总功率(kW)":"145"},"1.5T 超擎舒适型",hybrid),"单源提供");
+  assert.equal(check({...changes,车型名称:"1.5T 超擎轻混动舒适型"},"1.5T 超擎舒适型",hybrid),"单源提供");
+});
+
 test("canonical profile matching connects verified alias trims without merging distinct editions",()=>{
   const {hooks:h}=catalogueApp();
   const base={

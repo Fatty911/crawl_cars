@@ -5842,6 +5842,23 @@ const CarsCore = (() => {
     else if (drive==="rwd") out=out.replace(/两驱|后驱|单电机/g,"");
     return out;
   }
+  // On combustion-only sheets 最大功率 can describe the engine. Require
+  // the engine description, displacement, intake and the independent power
+  // reading to agree before treating a leading displacement as redundant.
+  function verifiedEnginePrefix(row,info) {
+    if (!/^(?:汽油|柴油)$/.test(row["能源类型"]) || row["能源类型"]!==profileEnergy(info) ||
+        !unreported(row["发动机最大功率(kW)"]) || !unreported(row["电动机总功率(kW)"])) return "";
+    const power=/^(\d+(?:\.\d+)?)(?:\((\d+)ps\))?$/.exec(cleanText(row["最大功率(kW)"]));
+    const engine=/^(\d\.\d)([tl])(\d+)马力(?:l|v|h|w)\d{1,2}$/.exec(cleanText(row["发动机"]));
+    if (!power || !engine || Number(power[1])<=0 || Number(power[1])!==Number(info["发动机最大功率(kW)"]) ||
+        Number(engine[1])!==Number(row["排量(L)"])) return "";
+    // Allow rounding of the published integer kW and metric horsepower.
+    if ((power[2] && power[2]!==engine[3]) || Math.abs(Number(engine[3])*0.7355-Number(power[1]))>0.87) return "";
+    const intake=cleanText(row["进气形式"]);
+    if (engine[2]==="t" ? !/^(?:涡轮增压|机械\+涡轮双增压)$/.test(intake) : intake!=="自然吸气") return "";
+    return engine[1]+engine[2];
+  }
+
   function canonicalProfileTrim(series,text,info,row,otherText) {
     if (!text || !info) return "";
     // Strip only verified non-powertrain tokens first, then guard manual/MT,
@@ -5876,6 +5893,9 @@ const CarsCore = (() => {
     var gearsA=gearboxGearCount(text+" "+out,allGearFields), gearsB=gearboxGearCount(otherText+" "+otherOut);
     if (gearsA==="mixed" || gearsB==="mixed" || (gearsA && gearsB && gearsA!==gearsB)) return "";
     if (!manual) {
+      if (gearA==="dct" && gearB==="dct" && gearboxFamily(allGearFields)==="dct") {
+        out=out.replace(/^(\d\.\d[tl])双离合/,"$1");
+      }
       out=normalizeTurbodieselToken(out)
         .replace(/(?:^|(?<=[^a-z\d]|\d\.\d[tl]))(?:1[0-2]|[1-9])?(?:dct|dsg|dht)(?=xwd|[^a-z]|$)/g,"")
         .replace(/(?:^|(?<=[^a-z\d]|\d\.\d[tl]))(?:e-?cvt|cvt)(?=xwd|[^a-z]|$)/g,"")
@@ -5884,6 +5904,13 @@ const CarsCore = (() => {
     }
     if (info["发动机最大功率(kW)"] && !unreported(row["发动机最大功率(kW)"])) {
       out=out.replace(/(?<!\d)\d\.\d[tl](?=xwd|[^a-z]|$)/g,"");
+    }
+    const prefix=verifiedEnginePrefix(row,info);
+    if (prefix && out.startsWith(prefix) && !/^[a-z]/.test(out.slice(prefix.length))) out=out.slice(prefix.length);
+    if (profileEnergy(info)==="油电混合" && row["能源类型"]==="油电混合" &&
+        Number(info["发动机最大功率(kW)"])>0 && !unreported(row["发动机最大功率(kW)"]) &&
+        Number(info["电动机总功率(kW)"])>0 && Number(row["电动机总功率(kW)"])===Number(info["电动机总功率(kW)"])) {
+      out=out.replace(/(?:^混动(?=\d\.\d[tl])|(?<=超擎)混动(?=[\u4e00-\u9fff]))/,"");
     }
     // Keep the number of each revision and the exact drivetrain. A missing
     // revision, sport designation or performance suffix is not equivalent.
