@@ -18,6 +18,12 @@ on:
         type: string
         default: ""
 
+      keep_cloudflare_snapshot:
+        description: "Keep the complete Cloudflare site after successful verification"
+        required: false
+        type: boolean
+        default: false
+
       target:
         description: "Publish both sites or rerun one site only"
         required: false
@@ -268,11 +274,14 @@ jobs:
           PY
           npx --yes wrangler@4 pages deploy "$GITHUB_WORKSPACE/cf-site" --project-name crawl-cars --branch main --commit-hash "$GITHUB_SHA"
       - name: 全量回读cars2清单和全部实际资产
+        id: verify_cloudflare
         run: |
           set -euo pipefail
           python scripts/prepare_cnb_pages.py --site cf-site --verify-url https://cars2.jiucai.eu.org/ --verify-data --verify-frontend
-      - name: 保留本轮完整Cloudflare发布制品
-        if: always()
+      - name: 核验未通过或手动要求时保留完整 Cloudflare 发布制品
+        if: >-
+          ${{ always() && (steps.verify_cloudflare.outcome != 'success' ||
+          (github.event_name == 'workflow_dispatch' && inputs.keep_cloudflare_snapshot)) }}
         uses: actions/upload-artifact@main
         with:
           name: cloudflare-saved-${{ github.run_id }}
