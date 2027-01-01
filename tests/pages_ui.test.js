@@ -463,6 +463,7 @@ function loadAppForTest(Clock = Date) {
   const source = fs.readFileSync(appPath, "utf8").replace(
     /\}\(\)\);\s*$/,
     `window.CARS_TEST_HOOKS = {
+      comparisonKey,comparisonGroups,comparisonReading,
       marketEvidence, pairedCatalogue, renderEquipmentText, renderFactCell, gridBounds, gridText, skuProviderConflict: skuProviderConflict,
       skuDetails, disputeBlock, capabilityFacts: row=>row[AUDIT].capabilities, marketKey: MARKET, restoreRangeCycles,
       modelPanel, profileMatches: (row,key)=>row[AUDIT].profileMatches?.get(key),
@@ -7293,6 +7294,45 @@ test("multi-source, multi-position choices use the same precise terms for sugges
   assert.deepEqual(match("驻车雷达","前（选配）"),["乙"]);
   assert.deepEqual(match("地图品牌","高德"),["甲","乙"].sort());
   assert.deepEqual(match("地图品牌","高德/腾讯"),["甲"]);
+});
+
+test("comparison and results distinguish explicit negatives, missing data and inapplicable engine readings",()=>{
+  const {hooks:h}=catalogueApp();
+  const key="车载冰箱";
+  h.state.columns=[key];
+  h.state.visibleColumns=new Set([key]);
+  for (const value of ["×","汽车之家：×","易车: ×","不支持"]) {
+    const car={[key]:value};
+    assert.equal(h.comparisonReading(car,{key}),"不支持");
+    assert.deepEqual(Array.from(h.visibleResultColumns([car])),[key]);
+  }
+  for (const value of [undefined,"","—","-","易车：未知"]) {
+    assert.equal(h.comparisonReading({[key]:value},{key}),null);
+  }
+  const ev={能源类型:"纯电动","缸径(mm)":0,"压缩比":"0","读数":0};
+  assert.equal(h.comparisonReading(ev,{key:"缸径(mm)"}),null);
+  assert.equal(h.comparisonReading(ev,{key:"压缩比"}),null);
+  assert.equal(h.comparisonReading(ev,{key:"读数"}),"0");
+  assert.equal(h.comparisonReading({能源类型:"汽油","缸径(mm)":80},{key:"缸径(mm)"}),"80");
+});
+
+test("comparison uses exact year and version identities and the rendered values across all columns",()=>{
+  const {hooks:h}=catalogueApp();
+  const example={...row("仅汽车之家",2026,"2026款 560 Max"),车款ID:"99012",官方指导价:"17.55万",
+    经销商参考价:"16.88万",报价采集日期:"2026-11-27","高(mm)":"1510"};
+  h.initializeRows([example,{...example,车型名称:"2026款 640 Max",车款ID:"99013"}]);
+  const [first,second]=h.state.rows;
+  assert.notEqual(h.comparisonKey(first),h.comparisonKey(second));
+  assert.notEqual(h.comparisonKey(example),h.comparisonKey({...example,年款:"2027"}));
+  h.state.visibleColumns.clear();
+  const sections=h.comparisonGroups();
+  const keys=sections.flatMap(section=>section.fields.map(field=>field.key));
+  assert.equal(keys.length,new Set(keys).size);
+  assert.ok(keys.includes("高(mm)") && keys.includes("经销商参考价"));
+  assert.ok(!keys.includes("报价采集日期") && !keys.includes("车款ID"));
+  assert.match(h.comparisonReading(first,{key:"经销商参考价"}),/16\.88万[\s\S]*2026-11-27/);
+  assert.equal(h.comparisonReading(first,{key:"缺少的字段"}),null);
+  assert.equal(h.comparisonReading(first,{key:"高(mm)"}),h.formatTableCellDisplayText("高(mm)",first["高(mm)"],first));
 });
 
 test("dealer quote is a dated sibling of list price with exact trim and MSRP guards", () => {

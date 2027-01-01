@@ -12313,11 +12313,11 @@ const CarsCore = (() => {
     "气缸数", "气缸数(个)", "气缸排列形式", "每缸气门数", "每缸气门数(个)", "配气机构", "缸盖材料",
     "缸体材料", "燃油标号", "环保标准", "发动机型号", "发动机布局", "发动机启停技术"]);
 
-  function resultCellHasData(row, column, engineOnly) {
+  function resultCellHasData(row, column) {
     var value = row[column];
     if (row[AUDIT]?.notes.get(column)?.resolution?.kind==="series-reference") { return true; }
     if (value == null || value === "" || value === "-") { return false; }
-    if (engineOnly) {
+    if (ENGINE_ONLY.has(column) || state.config?.columnHierarchy?.["发动机"]?.includes(column)) {
       var energy = strictEnergyPresence(row["能源类型"] || row["燃料形式"]);
       if (energy.bev && !energy.other) { return false; }
     }
@@ -12327,6 +12327,7 @@ const CarsCore = (() => {
     // A negative answer, a real zero and an optional feature are all informative.
     return splitDisplaySegments(value).some(function (part) {
       var body = stripSourceSegmentPrefix(part);
+      if (body === "×") { return true; }
       return body && !isMissingColumnObservation(body) && !UNKNOWN_PLACEHOLDER_TOKEN.test(body)
         && !/^(?:待公布|暂无数据|未披露|不详|null|none|nan|–+)$/i.test(body);
     });
@@ -12335,12 +12336,8 @@ const CarsCore = (() => {
   function visibleResultColumns(rows) {
     var selected = selectedResultColumns();
     var matches = rows || getFilteredRows();
-    var engineFields = (state.config.columnHierarchy || {})["发动机"] || [];
-    var engineOnly = new Set([...ENGINE_ONLY, ...engineFields]);
     // Leave header filters available to edit when a query returns no matches.
-    return CarsCore.populatedFields(selected, matches, function (row, column) {
-      return resultCellHasData(row, column, engineOnly.has(column));
-    }, { keepWhenEmpty: true });
+    return CarsCore.populatedFields(selected, matches, resultCellHasData, { keepWhenEmpty: true });
   }
 
   var visualTextWidthPx=CarsCore.textPixels;
@@ -18273,6 +18270,7 @@ const CarsCore = (() => {
         if (classes.length) { td.className = classes.join(" "); }
         if (column === detailsColumn) {
           td.appendChild(skuDetails(row, String(text)));
+          td.appendChild(compareCars.pick(row));
         } else {
           var note = row[AUDIT] && row[AUDIT].notes.get(column);
           if (column === DEALER && flagged(note) && row[MARKET] && row[MARKET].some(function (e) {
@@ -19225,6 +19223,51 @@ const CarsCore = (() => {
     });
   }
 
+  function comparisonKey(row) {
+    const links=(row[SKU_SOURCE_LINKS] || []).map(link=>[link.source,link.id])
+      .sort(([a],[b])=>a.localeCompare(b));
+    return JSON.stringify([row["品牌"],row["车系"],row["年款"],row["车型名称"],
+      links.length ? links : [row["跨源归并ID"],row["车款ID"],row["官方指导价"]]]);
+  }
+
+  function comparisonGroups() {
+    const priority=["官方指导价",DEALER,"上市时间","级别","能源类型","驱动方式","纯电续航(km)",
+      "百公里加速(s)","长(mm)","宽(mm)","高(mm)","轴距(mm)","座位数(个)","电池能量(kWh)"];
+    const groups=new Map([["常用参数",priority.filter(key=>state.columns.includes(key))]]);
+    for (const key of state.columns) {
+      if (internalColumn(key) || key==="车型名称" || priority.includes(key)) continue;
+      const label=columnPath(key).major;
+      if (!groups.has(label)) groups.set(label,[]);
+      groups.get(label).push(key);
+    }
+    return Array.from(groups,([label,keys])=>({label,fields:keys.map(key=>({key,label:key}))}));
+  }
+
+  function comparisonReading(row,{key}) {
+    if (!resultCellHasData(row,key)) return null;
+    const note=row[AUDIT]?.notes.get(key);
+    let text=formatTableCellDisplayText(key,row[key],row);
+    // Avoid presenting an explicit denial as a dash next to an unknown value.
+    const parts=splitDisplaySegments(row[key]).map(stripSourceSegmentPrefix);
+    if (parts.length && parts.every(part=>part!=="-" && flagSymbol(part)==="-") && !note?.presentation) {
+      text="不支持";
+    }
+    return flagged(note) ? note.status+" · "+text : text;
+  }
+
+  const compareCars=CarsCore.comparisonPage(document,{
+    market:"CN", text:(_,zh)=>zh, keyOf:comparisonKey,
+    title:row=>formatTableModelDisplayName(row,[]), price:row=>row["官方指导价"],
+    groups:comparisonGroups,
+    read:comparisonReading,
+    sources(row) {
+      const list=document.createElement("div");
+      list.className="cc-links";
+      for (const link of row[SKU_SOURCE_LINKS] || []) list.appendChild(sourceAnchor(link.url,link.source));
+      return list;
+    }
+  });
+
   function renderCards(groups) {
     els.cardList.textContent = "";
     var cardSnapshots = [];
@@ -19265,7 +19308,7 @@ const CarsCore = (() => {
             summary.className="card-meta";
             appendCardMeta(summary,row,["能源类型","官方指导价","百公里加速(s)","驱动方式","纯电续航(km)"]);
             cardSnapshot.rows.push(collectText(heading)+" "+collectText(summary));
-            return CarsCore.variantRow(document,heading,[summary,details]);
+            return CarsCore.variantRow(document,heading,[summary,compareCars.pick(row),details]);
           });
         }
       });
@@ -20841,6 +20884,7 @@ const CarsCore = (() => {
     }
     const cutoff=currentYearMonthKey();
     updateEvidence(state.rows.filter(row=>rowIsOnSale(row,cutoff)));
+    compareCars.refresh(state.rows);
     if (els.saleScopeSection) { els.saleScopeSection.hidden = false; }
     applySaleScopeButtons();
   }
