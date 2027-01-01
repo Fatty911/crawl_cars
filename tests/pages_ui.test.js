@@ -415,6 +415,13 @@ class FakeElement {
   }
 }
 
+// Historical examples span Jan 2024 through Dec 2026. Keep their observation
+// month fixed; rolling-window and live-data tests still use their own clocks.
+class December2026 extends Date {
+  static now() { return Date.UTC(2026,11,31,4); }
+  constructor(...args) { super(...(args.length ? args : [December2026.now()])); }
+}
+
 function loadAppForTest(Clock = Date) {
   const elements = new Map();
   const downloads = [];
@@ -1267,7 +1274,7 @@ function rowWithoutStartup(source, year, name) {
 }
 
 test("Pages only uses the deduplicated three-year display set for source coverage and totals", () => {
-  const { elements, hooks } = loadAppForTest();
+  const { elements, hooks } = loadAppForTest(December2026);
 
   assert.equal(typeof hooks.atomicSources, "function");
   assert.deepEqual(
@@ -2367,7 +2374,7 @@ test("Display columns put low-frequency source-specific columns into a separate 
 test("SKU display merge keeps same 车款ID + same name rows together even when source prices conflict", () => {
   // 线上实测形状（车款ID 171437）：一行是单源价 `11.98万`，另一行是聚合串 `懂车帝:10.89万|易车:11.98万`；
   // 只取第一个数字会把聚合行读成 10.89 ⇒ 与 11.98 判成互斥 ⇒ 展示层留下两行 ⇒ 线上验收不变式直接红。
-  const app = loadAppForTest();
+  const app = loadAppForTest(December2026);
   const base = {
     "品牌": "捷途", "车系": "捷途X70", "年款": "2024",
     "能源类型": "汽油", "发动机": "1.5T 156马力 L4", "排量(L)": "1.5", "纯电续航(km)": "0"
@@ -2387,7 +2394,7 @@ test("SKU display merge keeps same 车款ID + same name rows together even when 
 test("SKU display merge does not chain conflicting SKUs through a bridging row", () => {
   // step 家族票 P1 的复现形状：A(58.98万/2.0T) + B(缺价缺动力) + C(62.98万/2.4L) 曾被桥接行 B 合成 1 行、C 静默消失。
   // 完全链接下 C 自成一簇；这里钉"不是 1 行"且两档价格都还在面上。
-  const app = loadAppForTest();
+  const app = loadAppForTest(December2026);
   const common = {
     "品牌": "测试品牌", "车系": "桥接车系", "年款": "2024", "能源类型": "汽油",
     "纯电续航(km)": "0", "驱动方式": "前置前驱"
@@ -2950,8 +2957,8 @@ test("canonical category patterns reject appended values while retaining real un
       "收紧边界不能丢掉规范属性或明确单位：" + column));
 });
 
-function strictFilterContext(id) {
-  const app = loadAppForTest();
+function strictFilterContext(id, Clock = Date) {
+  const app = loadAppForTest(Clock);
   const config = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "config", "filter_conditions.json"), "utf8"));
   const condition = config.conditions.find((item) => item.id === id);
   assert.ok(condition, "配置里缺少严格筛选：" + id);
@@ -6745,7 +6752,7 @@ test("table and sidebar enum pickers support exact OR, composite names, history 
 });
 
 test("a uniquely anchored historical range rejoins only its complete provider version",()=>{
-  const {hooks:h}=catalogueApp(), field="纯电续航(km)";
+  const {hooks:h}=catalogueApp(December2026), field="纯电续航(km)";
   const past={...row("仅汽车之家",2025,"测试车系 2025款 尊享版"),车款ID:"43210",能源类型:"增程式",
     "轴距(mm)":"2930","电池能量(kWh)":"40.2","座位数(个)":"5",[field]:"302|210",整车质保:"5年或12万公里"};
   const current={...past,车款ID_汽车之家:"43210",车型名称:"测试车系 2025款 增程 尊享版",
@@ -6859,7 +6866,7 @@ test("only a unique dated edition can label both distances on another listing",(
 });
 
 test("year and powertrain prefixes only restore the exact source cycle readings of a unique version",()=>{
-  const {hooks:h}=catalogueApp(),k="纯电续航(km)";
+  const {hooks:h}=catalogueApp(December2026),k="纯电续航(km)";
   const tag="aws-raw-20261215T103247Z",key="汽车之家|71117|测试品牌|测试车系|2025";
   const original={...row("仅汽车之家",2025,"测试车系 2025款 智享版"),车款ID:"71117",
     能源类型:"增程式",[k]:"302|210"};
@@ -7558,8 +7565,8 @@ test("public Model 3 and P7 retain the actual standard subitems, not positional 
   }
 });
 
-function catalogueApp() {
-  const app=loadAppForTest();
+function catalogueApp(Clock = Date) {
+  const app=loadAppForTest(Clock);
   app.hooks.state.config=JSON.parse(fs.readFileSync(path.join(__dirname,"../config/filter_conditions.json"),"utf8"));
   return app;
 }
@@ -9157,11 +9164,11 @@ test("camera pixel scales can come from the raw header but never from a neighbou
 });
 
 test("native year evidence matches the entire trim at equal decimal prices and keeps source links scoped",()=>{
-  const {hooks:h}=catalogueApp();
+  const {hooks:h}=catalogueApp(December2026);
   const tag="aws-raw-20261210T060000Z";
   const key="懂车帝|12121|测试品牌|测试车系|2024";
   const table={brand:"测试品牌",series:"测试车系",seriesId:"1234",year:"2024",
-    checked:Math.floor(Date.now()/1000),sha256:"c".repeat(64)};
+    checked:Math.floor(December2026.now()/1000),sha256:"c".repeat(64)};
   const trim={id:"12345",name:"2024款 Turbo GT",price:"199.80万",counts:{摄像头数量:["5"],扬声器数量:["8","14"]}};
   const sibling={...trim,id:"12346",name:"2024款 Turbo GT Package",counts:{摄像头数量:["2"]}};
   const rules=h.state.config.reviewedEvidence;
@@ -10067,7 +10074,7 @@ test("energy labels require matching motor, CLTC range and a single observed pai
 
 test("handbook evidence binds declared battery, series and edition and preserves a custom wake word", () => {
   function check(capacity,year="2024") {
-    const {hooks:h}=catalogueApp();
+    const {hooks:h}=catalogueApp(December2026);
     const model="CSA7003DBEV9", numbers={"长(mm)":"5010","宽(mm)":"1960","轴距(mm)":"3100"};
     const manualEvidence={year,series:"智己L7",url:"https://www.immotors.com/website/manual?type=l7m2&articleBookId=25",
       sha256:"d".repeat(64),wakeWord:"Hello，智己",customizable:true,
@@ -10075,7 +10082,7 @@ test("handbook evidence binds declared battery, series and edition and preserves
         bindingUrl:"https://app.sheitc.sh.gov.cn/res_base/sheitc_gov_cn_www/upload/cars/327133d66dd011f088c8fa163e8825cc.pdf#page=2",
         massPairs:[["2100","2500"],["2120","2520"]]}]};
     h.state.trimFeeds=[{version:1,documents:[{id:"im:l7",series:"智己L7",title:"智己L7",year:"",
-      url:"https://www.immotors.com/website/vehicle_config/l7",checked:Math.floor(Date.now()/1000),
+      url:"https://www.immotors.com/website/vehicle_config/l7",checked:Math.floor(December2026.now()/1000),
       sha256:"b".repeat(64),manualEvidence,trims:[{name:"L7Max",price:"20",values:numbers}]}]}];
     h.state.energyLabels={version:1,observedOn:"2024-09-10",records:[{model,number:"GD20240411123456789",brand:"智己牌",
       series:"智己L7",rangeKm:"700",power:"250",issued:"2024-03-01",batch:"380",curb:"2100",gross:"2500",
@@ -10390,7 +10397,7 @@ test("field supplements match exact primary identities, retain conflicts and lea
 });
 
 test("comparison page measurements bind to exact DCD trims and participate in radius filtering", () => {
-  const {hooks:h}=catalogueApp(), field="最小转弯半径(m)";
+  const {hooks:h}=catalogueApp(December2026), field="最小转弯半径(m)";
   const saved=JSON.parse(fs.readFileSync(path.join(__dirname,"../docs/trim-observations.json"),"utf8"));
   const feed={...saved.comparisonPages,observedOn:"2025-12-27"};
   h.state.trimObservations={comparisonPages:feed};
@@ -10463,8 +10470,8 @@ test("laser edition labels keep powertrain and chip variants distinct", () => {
 });
 
 test("official backfill populates only missing turning radius and drag coefficient from verified OEM trims", () => {
-  const {hooks:h} = catalogueApp();
-  const now = Math.floor(Date.now() / 1000);
+  const {hooks:h} = catalogueApp(December2026);
+  const now = Math.floor(December2026.now() / 1000);
   const sha = "e".repeat(64);
   h.state.trimFeeds = [{
     version: 1,
@@ -12624,7 +12631,7 @@ test("常见条件按硬件归并车载冰箱、磁吸点位和螺纹供电，�
 });
 
 test("座舱条件保留原数据、同年款证据、可选状态和旧筛选历史",()=>{
-  const {hooks:h,condition}=strictFilterContext("powered_threaded_port");
+  const {hooks:h,condition}=strictFilterContext("powered_threaded_port",December2026);
   const base={...row("懂车帝",2026,"样本"),品牌:"小米汽车",车系:"小米SU7",车型名称:"2026款 902km 后驱Pro",
     年款:"2026",车载冰箱功能:"冷藏|冷冻", "智能冷暖冰箱":"○"};
   h.initializeRows([base]);
