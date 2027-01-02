@@ -299,43 +299,163 @@ const CarsCore = (() => {
   // 5. No OEM, >=2 media sites all agreeing -> 'multi_media'
   // 6. No OEM, >=2 media sites disagreeing -> 'conflict'
   // 7. OEM vs >=2 media sites (none agreeing with OEM) -> 'conflict'
-  function resolveScopeEvidence(facts, { identity, source, isOem }) {
-    const oemKeys = new Set(), oemSources = [], oemSeen = new Set();
-    const mediaBySource = new Map(), unnamedMedia = [], entries = [];
-    let oemCount = 0;
+  const PS_PER_KW = 1.359621617;
+  const HP_PER_KW = 1.34102209;
+
+  function parseExactDecimal(value) {
+    if (typeof value === 'boolean' || value == null) return null;
+    const text = typeof value === 'number'
+      ? (Number.isFinite(value) ? String(value) : '')
+      : String(value).trim();
+    const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(text);
+    if (!match) return null;
+    const frac = match[3] ? match[3].length : 0;
+    const intVal = BigInt((match[1] || '') + match[2] + (match[3] || ''));
+    return { intVal, frac };
+  }
+
+  // Exact coarser-precision rounding refinement using scaled BigInt decimals
+  // (avoids IEEE-754 boundary errors like 66.5 - 66.45). A tight maxRelative
+  // guard prevents false matches when JSON strips trailing ".0" from small metrics.
+  function precisionRefines(coarse, fine, { maxRelative = 0.01 } = {}) {
+    const pc = parseExactDecimal(coarse), pf = parseExactDecimal(fine);
+    if (!pc || !pf) return false;
+    const scale = Math.max(pc.frac, pf.frac);
+    const sc = pc.intVal * (10n ** BigInt(scale - pc.frac));
+    const sf = pf.intVal * (10n ** BigInt(scale - pf.frac));
+    if (sf === sc) return pf.frac > pc.frac;
+    if (pf.frac <= pc.frac) return false;
+    const diff = sf > sc ? sf - sc : sc - sf;
+    const halfStep = 5n * (10n ** BigInt(scale - pc.frac - 1));
+    if (diff > halfStep) return false;
+    const absC = sc < 0n ? -sc : sc, absF = sf < 0n ? -sf : sf;
+    const denom = absF > absC ? absF : absC;
+    if (denom === 0n) return false;
+    return Number(diff) / Number(denom) <= maxRelative;
+  }
+
+  function normalizeRangeSpacing(value) {
+    if (typeof value !== 'string') return value;
+    return value.normalize('NFKC').trim()
+      .replace(/(?<=\d)\s*([-~～])\s*(?=\d)/g, '$1')
+      .replace(/\s+/g, ' ');
+  }
+
+  function normalizeTransmission(value) {
+    if (typeof value !== 'string') return value;
+    const text = value.normalize('NFKC').trim();
+    if (!text) return text;
+    let m = /^(AT|MT|DCT|AMT|CVT)\s*([1-9]\d?)$/i.exec(text);
+    if (m) return m[2] + m[1].toUpperCase();
+    m = /^([1-9]\d?)\s*(?:-?\s*speed)?\s*(auto(?:matic)?|at|dct|dual[\s-]*clutch|mt|manual|amt|reduction|fixed[\s-]*gear|direct[\s-]*drive)$/i.exec(text);
+    if (m) {
+      const gears = m[1], kind = m[2].toLowerCase();
+      if (kind.startsWith('auto') || kind === 'at') return gears === '1' ? '1-speed' : gears + 'AT';
+      if (kind.includes('dct') || kind.includes('dual')) return gears + 'DCT';
+      if (kind.startsWith('man') || kind === 'mt') return gears + 'MT';
+      if (kind === 'amt') return gears + 'AMT';
+      return gears === '1' ? '1-speed' : gears + '-speed';
+    }
+    if (/^single[\s-]*speed(?:\s+(?:auto(?:matic)?|reduction|direct[\s-]*drive))?$/i.test(text)) return '1-speed';
+    if (/^e[\s-]*cvt$/i.test(text)) return 'E-CVT';
+    if (/^cvt$/i.test(text)) return 'CVT';
+    return text.replace(/\s+/g, ' ');
+  }
+
+  function transmissionRefines(general, specific) {
+    if (typeof general !== 'string' || typeof specific !== 'string') return false;
+    const cg = normalizeTransmission(general), cs = normalizeTransmission(specific);
+    if (cg.toLowerCase() === cs.toLowerCase()) return false;
+    const gl = cg.toLowerCase();
+    if (gl === 'automatic' || gl === 'auto') {
+      return /^(?:[2-9]\d?(?:AT|DCT|AMT)|1-speed|E-CVT|CVT|S[\s-]*tronic|DSG|PDK|Tiptronic|Steptronic|Geartronic)$/i.test(cs);
+    }
+    if (gl === 'manual') return /^[1-9]\d?MT$/i.test(cs);
+    if (gl === 'dct' || gl === 'dual-clutch' || gl === 'dual clutch') return /^[1-9]\d?DCT$/i.test(cs);
+    return false;
+  }
+
+  function sameHorsepowerUnit(first, second) {
+    const pa = parseExactDecimal(first), pb = parseExactDecimal(second);
+    if (!pa || !pb) return false;
+    const a = Number(first), b = Number(second);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+    if (a === b) return true;
+    const hi = Math.max(a, b), lo = Math.min(a, b);
+    if (lo <= 0) return false;
+    const kwPs = Math.round(hi / PS_PER_KW);
+    const kwHp = Math.round(lo / HP_PER_KW);
+    return kwPs > 0 && kwPs === kwHp &&
+      Math.abs(hi - kwPs * PS_PER_KW) <= 0.6 &&
+      Math.abs(lo - kwHp * HP_PER_KW) <= 0.6;
+  }
+
+  function applyRefinements(entries, refines) {
+    if (!refines || entries.length < 2) return entries;
+    const nonLegacyKeys = Array.from(new Set(entries.filter(e => !e.legacy).map(e => e.key)));
+    const pool = nonLegacyKeys.length ? nonLegacyKeys : Array.from(new Set(entries.map(e => e.key)));
+    if (pool.length < 2) return entries;
+    const maximals = pool.filter(k => !pool.some(other => other !== k && refines(k, other)));
+    if (!maximals.length) return entries;
+    const mapping = new Map();
+    for (const k of new Set(entries.map(e => e.key))) {
+      if (maximals.includes(k)) continue;
+      const targets = maximals.filter(m => refines(k, m));
+      if (targets.length === 1) mapping.set(k, targets[0]);
+    }
+    if (!mapping.size) return entries;
+    return entries.map(e => mapping.has(e.key) ? {...e, key: mapping.get(e.key)} : e);
+  }
+
+  function resolveScopeEvidence(facts, { identity, source, isOem, isLegacy, refines }) {
+    const rawEntries = [];
     for (const fact of facts) {
       const key = identity(fact);
       const rawSource = source ? source(fact) : fact?.source;
       const named = rawSource != null && String(rawSource).trim() !== '';
       const oem = Boolean(isOem(fact));
-      entries.push({fact, key, rawSource, named, oem});
-      if (oem) {
-        oemCount++;
-        oemKeys.add(key);
-        if (named && !oemSeen.has(rawSource)) {
-          oemSeen.add(rawSource);
-          oemSources.push(rawSource);
-        }
-      } else if (named) {
-        if (!mediaBySource.has(rawSource)) mediaBySource.set(rawSource, {keys: new Set(), facts: []});
-        const bucket = mediaBySource.get(rawSource);
-        bucket.keys.add(key);
-        bucket.facts.push({fact, key});
-      } else {
-        unnamedMedia.push({fact, key});
-      }
+      const legacy = oem ? false : Boolean(isLegacy?.(fact));
+      rawEntries.push({fact, key, rawSource, named, oem, legacy});
     }
     const base = {
       resolved: false, key: null, winning: [], rejected: [],
-      oemSources, mediaSources: [], dissentingMedia: [], singleSource: null,
+      oemSources: [], mediaSources: [], dissentingMedia: [], singleSource: null,
     };
-    if (!facts.length) return {...base, status: 'missing'};
+    if (!rawEntries.length) return {...base, status: 'missing'};
+    const entries = applyRefinements(rawEntries, refines);
+
+    const oemKeys = new Set(), oemSources = [], oemSeen = new Set();
+    const mediaBySource = new Map(), unnamedMedia = [], legacyFacts = [];
+    let oemCount = 0;
+    for (const entry of entries) {
+      if (entry.oem) {
+        oemCount++;
+        oemKeys.add(entry.key);
+        if (entry.named && !oemSeen.has(entry.rawSource)) {
+          oemSeen.add(entry.rawSource);
+          oemSources.push(entry.rawSource);
+        }
+      } else if (entry.legacy) {
+        legacyFacts.push(entry);
+      } else if (entry.named) {
+        if (!mediaBySource.has(entry.rawSource)) mediaBySource.set(entry.rawSource, {keys: [], keySet: new Set(), facts: []});
+        const bucket = mediaBySource.get(entry.rawSource);
+        if (!bucket.keySet.has(entry.key)) {
+          bucket.keySet.add(entry.key);
+          bucket.keys.push(entry.key);
+        }
+        bucket.facts.push(entry);
+      } else {
+        unnamedMedia.push(entry);
+      }
+    }
+    const resultBase = {...base, oemSources};
     if (oemCount) {
-      if (oemKeys.size > 1) return {...base, status: 'conflict'};
+      if (oemKeys.size > 1) return {...resultBase, status: 'conflict'};
       const [oemKey] = oemKeys;
       const agreeingMedia = [], dissentingMedia = [];
       for (const [name, bucket] of mediaBySource) {
-        if (bucket.keys.size === 1 && bucket.keys.has(oemKey)) agreeingMedia.push(name);
+        if (bucket.keys.length === 1 && bucket.keys[0] === oemKey) agreeingMedia.push(name);
         else dissentingMedia.push(name);
       }
       const agreeingSet = new Set(agreeingMedia);
@@ -343,50 +463,85 @@ const CarsCore = (() => {
       const winning = [], rejected = [];
       for (const item of entries) {
         if (item.oem) winning.push(item.fact);
-        else if (item.named && agreeingSet.has(item.rawSource)) winning.push(item.fact);
-        else if (!item.named && item.key === oemKey) winning.push(item.fact);
+        else if (!item.legacy && item.named && agreeingSet.has(item.rawSource)) winning.push(item.fact);
+        else if (!item.legacy && !item.named && item.key === oemKey) winning.push(item.fact);
+        else if (item.legacy && item.key === oemKey) winning.push(item.fact);
         else rejected.push(item.fact);
       }
       if (agreeingMedia.length >= 1) {
         return {
-          ...base, status: 'oem_media', resolved: true, key: oemKey,
+          ...resultBase, status: 'oem_media', resolved: true, key: oemKey,
           winning, rejected, mediaSources: agreeingMedia, dissentingMedia,
         };
       }
       if (mediaBySource.size === 0 && unnamedAllAgree) {
         return {
-          ...base, status: 'oem_only', resolved: true, key: oemKey,
+          ...resultBase, status: 'oem_only', resolved: true, key: oemKey,
           winning, rejected, mediaSources: [], dissentingMedia: [],
         };
       }
       if (mediaBySource.size === 1 && unnamedAllAgree) {
         return {
-          ...base, status: 'oem_override', resolved: true, key: oemKey,
+          ...resultBase, status: 'oem_override', resolved: true, key: oemKey,
           winning, rejected, mediaSources: [], dissentingMedia,
         };
       }
-      return {...base, status: 'conflict', dissentingMedia};
+      return {...resultBase, status: 'conflict', dissentingMedia};
     }
+
+    const mediaSources = Array.from(mediaBySource.keys());
+    if (mediaBySource.size >= 2 && unnamedMedia.length === 0) {
+      const buckets = Array.from(mediaBySource.values());
+      const firstSet = buckets[0].keySet;
+      const allSameSet = buckets.every(b =>
+        b.keySet.size === firstSet.size && b.keys.every(k => firstSet.has(k)));
+      if (allSameSet) {
+        const winning = entries.filter(e => !e.legacy || firstSet.has(e.key)).map(e => e.fact);
+        const rejected = entries.filter(e => e.legacy && !firstSet.has(e.key)).map(e => e.fact);
+        const resolvedKey = buckets[0].keys.length === 1 ? buckets[0].keys[0] : buckets[0].keys.slice();
+        return {
+          ...resultBase, status: 'multi_media', resolved: true, key: resolvedKey,
+          winning, rejected, mediaSources,
+        };
+      }
+      const cleanKeys = buckets.filter(b => b.keys.length === 1).map(b => b.keys[0]);
+      const noisyBuckets = buckets.filter(b => b.keys.length > 1);
+      if (cleanKeys.length >= 2 && new Set(cleanKeys).size === 1 && noisyBuckets.length) {
+        const consensus = cleanKeys[0];
+        if (noisyBuckets.every(b => b.keySet.has(consensus))) {
+          const winning = entries.filter(e => e.key === consensus).map(e => e.fact);
+          const rejected = entries.filter(e => e.key !== consensus).map(e => e.fact);
+          return {
+            ...resultBase, status: 'multi_media', resolved: true, key: consensus,
+            winning, rejected, mediaSources,
+          };
+        }
+      }
+    }
+
     const allKeys = new Set();
     for (const bucket of mediaBySource.values()) for (const k of bucket.keys) allKeys.add(k);
     for (const item of unnamedMedia) allKeys.add(item.key);
-    if (allKeys.size > 1) return {...base, status: 'conflict'};
+    for (const item of legacyFacts) allKeys.add(item.key);
+    if (allKeys.size > 1) return {...resultBase, status: 'conflict'};
     const [onlyKey] = allKeys;
-    const mediaSources = Array.from(mediaBySource.keys());
     if (mediaSources.length >= 2) {
       return {
-        ...base, status: 'multi_media', resolved: true, key: onlyKey,
+        ...resultBase, status: 'multi_media', resolved: true, key: onlyKey,
         winning: Array.from(facts), mediaSources,
       };
     }
     return {
-      ...base, status: 'single_media', resolved: true, key: onlyKey,
+      ...resultBase, status: 'single_media', resolved: true, key: onlyKey,
       winning: Array.from(facts), mediaSources,
       singleSource: mediaSources.length === 1 ? mediaSources[0] : null,
     };
   }
 
-  function resolveEvidence(facts, { identity, scope = () => 'default', source = f => f?.source, isOem = () => false } = {}) {
+  function resolveEvidence(facts, {
+    identity, scope = () => 'default', source = f => f?.source,
+    isOem = () => false, isLegacy, refines,
+  } = {}) {
     const list = Array.from(facts || []);
     if (!list.length) {
       return {
@@ -401,12 +556,12 @@ const CarsCore = (() => {
       scoped.get(ctx).push(fact);
     }
     if (scoped.size === 1 && !scoped.has('')) {
-      return resolveScopeEvidence(list, { identity, source, isOem });
+      return resolveScopeEvidence(list, { identity, source, isOem, isLegacy, refines });
     }
     const byScope = new Map();
     let hasScopeConflict = false;
     for (const [ctx, group] of scoped) {
-      const result = resolveScopeEvidence(group, { identity, source, isOem });
+      const result = resolveScopeEvidence(group, { identity, source, isOem, isLegacy, refines });
       byScope.set(ctx, result);
       if (ctx !== '' && result.status === 'conflict') hasScopeConflict = true;
     }
@@ -420,11 +575,11 @@ const CarsCore = (() => {
   }
 
   // Sites decide which documents, dates, units and fields qualify.
-  function evidenceVerdict(facts, { identity, scope, source, isOem }) {
-    if (!isOem && facts.length < 2) return '';
+  function evidenceVerdict(facts, { identity, scope, source, isOem, isLegacy, refines }) {
+    if (!isOem && !isLegacy && !refines && facts.length < 2) return '';
     if (!facts.length) return '';
     const res = resolveEvidence(facts, {
-      identity, scope, source, isOem: isOem || (() => false),
+      identity, scope, source, isOem: isOem || (() => false), isLegacy, refines,
     });
     if (res.status === 'oem_media' || res.status === 'multi_media') return 'agreed';
     if (res.status === 'oem_only' || res.status === 'oem_override') return 'oem';
@@ -621,7 +776,7 @@ const CarsCore = (() => {
 
   // Preserve every report for auditing, but show each comparable reading
   // once. Different conditions (price bases, test cycles, etc.) never mix.
-  function detailReadings(reports, {identity, scope, source, isOem}) {
+  function detailReadings(reports, {identity, scope, source, isOem, isLegacy, refines}) {
     const facts = Array.from(reports);
     const values = [], buckets = new Map();
     for (const fact of facts) {
@@ -635,8 +790,8 @@ const CarsCore = (() => {
       }
       group.get(value).reports.push(fact);
     }
-    const resolution = resolveEvidence(facts, {identity, scope, source, isOem: isOem || (() => false)});
-    const verdict = evidenceVerdict(facts, {identity, scope, source, isOem});
+    const resolution = resolveEvidence(facts, {identity, scope, source, isOem: isOem || (() => false), isLegacy, refines});
+    const verdict = evidenceVerdict(facts, {identity, scope, source, isOem, isLegacy, refines});
     return {values, verdict, warning:verdict === 'conflict' || verdict === 'pending' ? verdict : '', resolution};
   }
 
@@ -749,6 +904,83 @@ const CarsCore = (() => {
     });
     disclose(!!expanded);
     return card;
+  }
+
+  // Merge brand and series/model title without duplicating a brand prefix.
+  function seriesTitle(brand, name, {
+    aliases = [],
+    normalize = s => String(s ?? '').normalize('NFKC').trim().toLowerCase().replace(/[\s·・\-_/]+/g, ''),
+    separator = ' ',
+  } = {}) {
+    const cleanBrand = String(brand ?? '').trim();
+    const cleanName = String(name ?? '').trim();
+    const validBrand = cleanBrand && cleanBrand !== '-';
+    const validName = cleanName && cleanName !== '-';
+    if (!validBrand) return validName ? cleanName : '';
+    if (!validName) return cleanBrand;
+    const normName = normalize(cleanName);
+    const candidates = [cleanBrand, ...aliases].map(normalize).filter(Boolean);
+    if (normName && candidates.some(prefix => normName.startsWith(prefix))) return cleanName;
+    return cleanBrand + separator + cleanName;
+  }
+
+  // Format numeric observations across a series: one value when every SKU
+  // matches, or a min-max span when SKUs differ. Empty when no valid readings.
+  function seriesRangeText(readings, {
+    format = n => String(n),
+    unit = '',
+    rangeSeparator = '-',
+    accept = Number.isFinite,
+  } = {}) {
+    let min = Infinity, max = -Infinity, found = false;
+    for (const raw of readings || []) {
+      if (raw == null || raw === '' || typeof raw === 'boolean') continue;
+      const n = typeof raw === 'number' ? raw : Number(raw);
+      if (!Number.isFinite(n) || !accept(n)) continue;
+      if (n < min) min = n;
+      if (n > max) max = n;
+      found = true;
+    }
+    if (!found) return '';
+    const low = String(format(min)), high = String(format(max));
+    return low === high ? low + unit : low + rangeSeparator + high + unit;
+  }
+
+  // Build SPU summary chips across variants, omitting attributes absent on all SKUs.
+  function seriesSummary(rows, specs) {
+    const list = Array.from(rows || []);
+    const result = [];
+    for (const spec of specs || []) {
+      const {
+        key, label = key, kind = 'numeric', read,
+        format, unit = '', rangeSeparator = '-', enumSeparator = '/', accept,
+      } = spec;
+      const collected = [];
+      for (const row of list) {
+        const value = read(row);
+        if (value == null) continue;
+        if (Array.isArray(value) || (typeof value !== 'string' && typeof value[Symbol.iterator] === 'function')) {
+          for (const item of value) collected.push(item);
+        } else {
+          collected.push(value);
+        }
+      }
+      let text = '';
+      if (kind === 'numeric') {
+        text = seriesRangeText(collected, { format, unit, rangeSeparator, accept });
+      } else {
+        const seen = new Set(), items = [];
+        for (const item of collected) {
+          const s = String(item ?? '').trim();
+          if (!s || s === '-' || seen.has(s)) continue;
+          seen.add(s);
+          items.push(s);
+        }
+        text = items.join(enumSeparator);
+      }
+      if (text) result.push({ key, label, text });
+    }
+    return result;
   }
 
   function specificationDetails(doc, entries, {caption, label, placeholder, normalize, header=[]}) {
@@ -1130,6 +1362,77 @@ const CarsCore = (() => {
     return clear;
   }
 
+  // Dynamically place columns under already-present ancestor groups in first-seen
+  // order so newly enabled columns never duplicate parent headers. Within each
+  // leaf group, an optional canonical order keeps related fields (e.g. L/W/H) aligned.
+  function arrangeColumns(columns, pathOf, {
+    keyOf = col => col,
+    order,
+    groupBy = 'all',
+    pinned,
+  } = {}) {
+    const list = Array.from(columns || []);
+    if (list.length < 2) return list;
+    const fixed = [], rest = [];
+    for (const col of list) {
+      if (pinned && pinned(col)) fixed.push(col);
+      else rest.push(col);
+    }
+    if (rest.length < 2) return fixed.concat(rest);
+    let rankMap = null, compare = null;
+    if (order && typeof order.has === 'function' && typeof order.get === 'function') rankMap = order;
+    else if (Array.isArray(order)) {
+      rankMap = new Map();
+      order.forEach((key, i) => { if (!rankMap.has(key)) rankMap.set(key, i); });
+    } else if (typeof order === 'function') compare = order;
+
+    function sortLeaf(entries) {
+      if (entries.length < 2 || (!rankMap && !compare)) return entries.map(e => e.col);
+      const copy = entries.slice();
+      if (rankMap) {
+        copy.sort((a, b) => {
+          const ra = rankMap.has(keyOf(a.col)) ? rankMap.get(keyOf(a.col)) : Infinity;
+          const rb = rankMap.has(keyOf(b.col)) ? rankMap.get(keyOf(b.col)) : Infinity;
+          return ra - rb || a.index - b.index;
+        });
+      } else {
+        copy.sort((a, b) => compare(a.col, b.col) || a.index - b.index);
+      }
+      return copy.map(e => e.col);
+    }
+
+    if (groupBy === 'leaf') {
+      const buckets = new Map();
+      rest.forEach((col, index) => {
+        const ids = (pathOf(col) || []).map(part => part?.id ?? '');
+        const key = JSON.stringify(ids);
+        if (!buckets.has(key)) buckets.set(key, []);
+        buckets.get(key).push({ col, index });
+      });
+      const out = fixed.slice();
+      for (const bucket of buckets.values()) out.push(...sortLeaf(bucket));
+      return out;
+    }
+
+    const root = { children: new Map(), entries: [] };
+    rest.forEach((col, index) => {
+      const ids = (pathOf(col) || []).map(part => part?.id ?? '');
+      let node = root;
+      for (const id of ids) {
+        if (!node.children.has(id)) node.children.set(id, { children: new Map(), entries: [] });
+        node = node.children.get(id);
+      }
+      node.entries.push({ col, index });
+    });
+    const out = fixed.slice();
+    function collect(node) {
+      if (node.entries.length) out.push(...sortLeaf(node.entries));
+      for (const child of node.children.values()) collect(child);
+    }
+    collect(root);
+    return out;
+  }
+
   function groupHeaders(doc, columns, pathOf, caption = (cell, value) => { cell.textContent = value; }) {
     const rows = ['table-major-row', 'table-minor-row'].map(name => {
       const row = doc.createElement('tr');
@@ -1211,25 +1514,26 @@ const CarsCore = (() => {
   // replacing a focused input ran a nested render synchronously.
   function renderGrid(doc,els,rows,columns,{
     page,size,all,active,plan,header,remember,keyOf,shouldScroll,cell,
-    afterCell,progress,schedule,pause,keepHeader=false
+    afterCell,progress,schedule,pause,keepHeader=false,arrange
   }) {
+    const ordered=arrange ? arrange(columns) : columns;
     const pager=pageWindow(rows.length,page,size,all);
     const slice=all ? rows : rows.slice(pager.start,pager.end);
-    const layout=plan(columns,slice);
+    const layout=plan(ordered,slice);
     remember?.(pager,slice,layout);
-    if (!keepHeader) header(columns,layout);
+    if (!keepHeader) header(ordered,layout);
     if (!active()) return null;
     const {tableHead:head,tableBody:body,carTable:table,emptyState}=els;
     emptyState.hidden=!!rows.length;
     const reason=pause?.(pager);
     if (reason) {
       applyGridPlan(body,table,layout);
-      applyHeaderWidths(head,columns,layout.widths,keyOf);
+      applyHeaderWidths(head,ordered,layout.widths,keyOf);
       body.textContent='';
       body.setAttribute('aria-busy','false');
       if (els.tableRenderStatus) els.tableRenderStatus.textContent=reason;
     } else {
-      renderRows(doc,body,slice,columns,{
+      renderRows(doc,body,slice,ordered,{
         active,progress,schedule,cell:(row,column)=>cell(row,column,layout),
         layout:{plan:layout,table,head,keyOf,shouldScroll,afterCell}
       });
@@ -1247,6 +1551,7 @@ const CarsCore = (() => {
       top += heights[i];
     });
     head.setAttribute('data-measured', 'true');
+    if (head.ownerDocument) fitTableViewport(head.ownerDocument);
   }
 
   // Only the last two header rows correspond to individual columns. Leave
@@ -1300,6 +1605,30 @@ const CarsCore = (() => {
     batch();
   }
 
+  const DEFAULT_PAGE_SIZE = 200;
+  const DEFAULT_PAGE_SIZES = Object.freeze([20, 50, 100, 200, 500, 1000]);
+
+  function normalizePageSizes(steps) {
+    const valid = Array.from(new Set((Array.isArray(steps) ? steps : DEFAULT_PAGE_SIZES)
+      .map(Number).filter(n => Number.isSafeInteger(n) && n >= 1))).sort((a, b) => a - b);
+    return valid.length ? valid : Array.from(DEFAULT_PAGE_SIZES);
+  }
+
+  function stepPageSize(current, direction, steps = DEFAULT_PAGE_SIZES) {
+    const list = normalizePageSizes(steps);
+    const n = Number(current);
+    if (!Number.isFinite(n)) return DEFAULT_PAGE_SIZE;
+    if (direction > 0) {
+      for (const value of list) if (value > n) return value;
+      return list[list.length - 1];
+    }
+    if (direction < 0) {
+      for (let i = list.length - 1; i >= 0; i--) if (list[i] < n) return list[i];
+      return list[0];
+    }
+    return Math.max(1, Math.round(n));
+  }
+
   function pageWindow(total, requested, size, all) {
     if (!Number.isSafeInteger(size) || size < 1) throw new RangeError('Invalid page size');
     const count = all ? 1 : Math.max(1, Math.ceil(total / size));
@@ -1313,14 +1642,33 @@ const CarsCore = (() => {
     els.pageInfo.textContent = text;
     if (els.tableDisplayMode) els.tableDisplayMode.value = all ? 'all' : 'paged';
     if (els.applyPageSize) els.applyPageSize.disabled = all;
+    if (els.pageSizeToggle) {
+      els.pageSizeToggle.disabled = all;
+      if (all) els.pageSizeToggle.setAttribute('aria-expanded', 'false');
+    }
+    if (els.pageSizeMenu) {
+      if (all) els.pageSizeMenu.hidden = true;
+      const active = String(els.pageSize.value ?? '');
+      for (const opt of Array.from(els.pageSizeMenu.children || [])) {
+        opt.setAttribute?.('aria-selected', String(opt.dataset?.pageSize === active));
+      }
+    }
     els.pageSize.disabled = els.pageJump.disabled = els.goPage.disabled = all;
     els.pageJump.max = String(count);
     els.pageJump.value = String(page);
     els.prevPage.disabled = page <= 1;
     els.nextPage.disabled = page >= count;
+    const doc = els.tablePager?.ownerDocument || els.pageSize?.ownerDocument;
+    if (doc) fitTableViewport(doc);
   }
 
-  function bindPager(els, { current, go, resize, display, draft }) {
+  function bindPager(els, { current, go, resize, display, draft, pageSizes }) {
+    const rawList = pageSizes || (els.pageSize.dataset?.pageSizes
+      ? els.pageSize.dataset.pageSizes.split(',').map(Number) : DEFAULT_PAGE_SIZES);
+    const steps = normalizePageSizes(rawList);
+    let editing = false;
+    let stepped = null;
+
     const submit = (input, button, commit) => {
       input.addEventListener('keydown', event => {
         if (event.key !== 'Enter') return;
@@ -1329,18 +1677,89 @@ const CarsCore = (() => {
       });
       button?.addEventListener('click', commit);
     };
+    const closeMenu = () => {
+      if (els.pageSizeMenu) els.pageSizeMenu.hidden = true;
+      els.pageSizeToggle?.setAttribute?.('aria-expanded', 'false');
+    };
+    const applySize = size => {
+      editing = false;
+      stepped = null;
+      els.pageSize.value = String(size);
+      draft?.(null);
+      closeMenu();
+      resize(size);
+    };
     const changeSize = () => {
       const size = Number(els.pageSize.value);
+      editing = false;
       draft?.(null);
+      if (stepped != null && size === stepped) {
+        stepped = null;
+        return;
+      }
+      stepped = null;
       if (Number.isSafeInteger(size) && size >= 1) resize(size);
       else els.pageSize.value = String(current().size);
     };
-    els.pageSize.addEventListener('input', () => {
+    els.pageSize.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+      event.preventDefault();
+      const base = Number(els.pageSize.value);
+      const from = Number.isFinite(base) && base >= 1 ? base : current().size;
+      applySize(stepPageSize(from, event.key === 'ArrowUp' ? 1 : -1, steps));
+    });
+    els.pageSize.addEventListener('input', event => {
       const raw = String(els.pageSize.value ?? '');
-      draft?.(raw === String(current().size) ? null : raw);
+      const prev = current().size;
+      const num = Number(raw);
+      if (!editing && event && 'inputType' in event && event.inputType == null &&
+          Number.isSafeInteger(num) && Math.abs(num - prev) === 1) {
+        const next = stepPageSize(prev, num > prev ? 1 : -1, steps);
+        els.pageSize.value = String(next);
+        draft?.(null);
+        stepped = next;
+        if (next !== prev) resize(next);
+        return;
+      }
+      stepped = null;
+      editing = raw !== String(prev);
+      draft?.(editing ? raw : null);
     });
     els.pageSize.addEventListener('change', changeSize);
     submit(els.pageSize, els.applyPageSize, changeSize);
+    if (els.pageSizeToggle && els.pageSizeMenu) {
+      els.pageSizeToggle.addEventListener('click', event => {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        if (els.pageSizeToggle.disabled) return;
+        const open = !!els.pageSizeMenu.hidden;
+        els.pageSizeMenu.hidden = !open;
+        els.pageSizeToggle.setAttribute?.('aria-expanded', String(open));
+        if (open) {
+          const active = String(els.pageSize.value ?? '');
+          for (const opt of Array.from(els.pageSizeMenu.children || [])) {
+            opt.setAttribute?.('aria-selected', String(opt.dataset?.pageSize === active));
+          }
+        }
+      });
+      els.pageSizeMenu.addEventListener('click', event => {
+        const opt = event.target?.closest?.('[data-page-size]') || (event.target?.dataset?.pageSize ? event.target : null);
+        if (!opt) return;
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        const size = Number(opt.dataset.pageSize);
+        if (Number.isSafeInteger(size) && size >= 1) applySize(size);
+      });
+      const doc = els.pageSize.ownerDocument;
+      doc?.addEventListener?.('click', event => {
+        if (els.pageSizeMenu.hidden) return;
+        if (els.pageSizeMenu.contains?.(event.target) || els.pageSizeToggle.contains?.(event.target)) return;
+        closeMenu();
+      });
+      doc?.addEventListener?.('keydown', event => {
+        if (event.key === 'Escape' && !els.pageSizeMenu.hidden) closeMenu();
+      });
+    }
     els.tableDisplayMode?.addEventListener('change', e => display(e.target.value === 'all'));
     els.prevPage.addEventListener('click', () => go(Math.max(1, current().page - 1)));
     els.nextPage.addEventListener('click', () => go(current().page + 1));
@@ -1393,6 +1812,8 @@ const CarsCore = (() => {
       button.className = on ? 'segment active' : 'segment';
       button.setAttribute('aria-pressed', String(on));
     }
+    const doc = els.tableRegion?.ownerDocument || els.workspace?.ownerDocument;
+    if (table && doc) fitTableViewport(doc);
   }
 
   const panelBindings = new WeakMap();
@@ -1407,9 +1828,120 @@ const CarsCore = (() => {
     paint();
   }
 
-  function columnTree(doc, target, groups, { title, subtitle, populate, expanded }) {
+  const columnTreeSyncs = new WeakMap();
+  function columnTree(doc, target, groups, { title, subtitle, populate, expanded, onToggle, groupLabel }) {
     const scroll = target.scrollTop;
     target.textContent = '';
+    const toggles = [];
+    let syncing = false;
+
+    function tagOf(node) {
+      return String(node?.tagName || node?.tag || '').toLowerCase();
+    }
+    function leafCheckboxes(root, out = []) {
+      for (const child of Array.from(root?.children || [])) {
+        if (tagOf(child) === 'input' && child.type === 'checkbox' && !child.dataset?.groupLevel) {
+          out.push(child);
+        } else {
+          leafCheckboxes(child, out);
+        }
+      }
+      return out;
+    }
+    function syncAll() {
+      for (const { box, scope } of toggles) {
+        const leaves = leafCheckboxes(scope);
+        const mutable = leaves.filter(leaf => !leaf.disabled);
+        if (!leaves.length) {
+          box.disabled = true;
+          box.checked = false;
+          box.indeterminate = false;
+          continue;
+        }
+        if (!mutable.length) {
+          const count = leaves.filter(leaf => leaf.checked).length;
+          box.disabled = true;
+          box.checked = count === leaves.length;
+          box.indeterminate = count > 0 && count < leaves.length;
+          continue;
+        }
+        box.disabled = false;
+        const checkedMutable = mutable.filter(leaf => leaf.checked).length;
+        box.checked = checkedMutable === mutable.length;
+        box.indeterminate = !box.checked && leaves.some(leaf => leaf.checked);
+      }
+    }
+    function notifyLeaf(leaf) {
+      if (typeof leaf.dispatchEvent === 'function') {
+        const Ev = doc.defaultView?.Event || (typeof Event === 'function' ? Event : null);
+        if (Ev) {
+          leaf.dispatchEvent(new Ev('change', { bubbles: true }));
+          return;
+        }
+      }
+      leaf.onchange?.({ target: leaf });
+      leaf.fire?.('change');
+      target.fire?.('change', { target: leaf });
+    }
+    function makeGroupToggle(level, scope, captionNode, group) {
+      const box = doc.createElement('input');
+      box.type = 'checkbox';
+      box.className = 'column-group-toggle';
+      box.dataset.groupLevel = level;
+      const aria = groupLabel ? groupLabel(level, group, captionNode) : String(captionNode?.textContent || '').trim();
+      if (aria) box.setAttribute('aria-label', aria);
+      box.addEventListener('click', event => { event.stopPropagation?.(); });
+      box.addEventListener('change', event => {
+        event.stopPropagation?.();
+        const checked = Boolean(box.checked);
+        const changed = leafCheckboxes(scope).filter(leaf => !leaf.disabled && Boolean(leaf.checked) !== checked);
+        if (!changed.length) {
+          syncAll();
+          return;
+        }
+        if (onToggle) {
+          for (const leaf of changed) leaf.checked = checked;
+          onToggle(changed.map(leaf => leaf.dataset?.column ?? leaf.value), checked, { level, group, leaves: changed });
+        } else {
+          syncing = true;
+          try {
+            for (const leaf of changed) {
+              leaf.checked = checked;
+              notifyLeaf(leaf);
+            }
+          } finally {
+            syncing = false;
+          }
+        }
+        syncAll();
+      });
+      toggles.push({ box, scope });
+      return box;
+    }
+    function enhanceNestedGroups(root, group) {
+      for (const child of Array.from(root?.children || [])) {
+        if (tagOf(child) === 'details') {
+          const summary = Array.from(child.children || []).find(n => tagOf(n) === 'summary');
+          const hasToggle = Array.from(summary?.children || []).some(n => n.dataset?.groupLevel);
+          if (summary && !hasToggle) {
+            const labelNode = nodeWithClass(doc, 'span', 'column-group-title');
+            if (summary.childNodes?.length) {
+              while (summary.firstChild) labelNode.appendChild(summary.firstChild);
+            } else if (summary.children?.length) {
+              for (const node of summary.children.splice(0)) labelNode.appendChild(node);
+            } else {
+              labelNode.textContent = summary.textContent || '';
+              summary.textContent = '';
+            }
+            const box = makeGroupToggle('family', child, labelNode, group);
+            summary.appendChild(box);
+            summary.appendChild(labelNode);
+          }
+        }
+        enhanceNestedGroups(child, group);
+      }
+    }
+
     let section, previous;
     for (const group of groups) {
       if (!group.columns.length) continue;
@@ -1417,7 +1949,16 @@ const CarsCore = (() => {
         section = doc.createElement('section');
         section.className = 'column-major-group';
         const heading = doc.createElement('h3');
-        title(heading, group);
+        heading.className = 'column-major-heading';
+        const headingText = nodeWithClass(doc, 'span', 'column-group-title');
+        title(headingText, group);
+        const majorToggle = makeGroupToggle('major', section, headingText, group);
+        heading.appendChild(majorToggle);
+        heading.appendChild(headingText);
+        heading.addEventListener?.('click', event => {
+          if (event.target === majorToggle || majorToggle.disabled) return;
+          if (typeof majorToggle.click === 'function') majorToggle.click();
+        });
         section.appendChild(heading);
         target.appendChild(section);
         previous = group.major;
@@ -1427,11 +1968,21 @@ const CarsCore = (() => {
       minor.dataset.group = group.minor;
       minor.open = expanded ? !!expanded(group) : true;
       const summary = doc.createElement('summary');
-      subtitle(summary, group, group.columns.length);
+      const summaryText = nodeWithClass(doc, 'span', 'column-group-title');
+      subtitle(summaryText, group, group.columns.length);
+      const minorToggle = makeGroupToggle('minor', minor, summaryText, group);
+      summary.appendChild(minorToggle);
+      summary.appendChild(summaryText);
       minor.appendChild(summary);
       populate(minor, group);
+      enhanceNestedGroups(minor, group);
       section.appendChild(minor);
     }
+    if (!columnTreeSyncs.has(target) && typeof target.addEventListener === 'function') {
+      target.addEventListener('change', () => columnTreeSyncs.get(target)?.());
+    }
+    columnTreeSyncs.set(target, () => { if (!syncing) syncAll(); });
+    syncAll();
     target.scrollTop = scroll;
   }
 
@@ -2288,6 +2839,45 @@ const CarsCore = (() => {
     return { order: Object.freeze(order), isCore: id => pinned.has(id), resetCommon, commonGroups };
   }
 
+  // Shared cross-market display policies expressed via canonical semantic keys;
+  // each market maps keys to its local column names through localKey (returning
+  // null/undefined when a market does not carry a field).
+  const DEFAULT_EXCLUDED_COLUMN_KEYS = Object.freeze(['adas_level', 'doors', 'mmwave_radar']);
+  const SERIES_CARD_FIELD_KEYS = Object.freeze([
+    'length_mm', 'width_mm', 'height_mm', 'drag_cd', 'turn_radius_m', 'boot_l', 'frunk_l',
+  ]);
+  const SERIES_CARD_EXCLUDED_KEYS = Object.freeze(['brand', 'vehicle_class']);
+
+  function defaultVisibleColumns(columns, localKey = id => id, { extraExcluded = [] } = {}) {
+    const excluded = new Set();
+    for (const key of DEFAULT_EXCLUDED_COLUMN_KEYS) {
+      const mapped = localKey(key);
+      if (typeof mapped === 'string' && mapped.trim()) excluded.add(mapped);
+    }
+    for (const col of extraExcluded || []) {
+      if (typeof col === 'string' && col.trim()) excluded.add(col);
+    }
+    return Array.from(columns || []).filter(col => !excluded.has(col));
+  }
+
+  function seriesCardLayout(localKey = id => id) {
+    const mapKeys = keys => {
+      const seen = new Set(), out = [];
+      for (const key of keys) {
+        const mapped = localKey(key);
+        if (typeof mapped === 'string' && mapped.trim() && !seen.has(mapped)) {
+          seen.add(mapped);
+          out.push(mapped);
+        }
+      }
+      return Object.freeze(out);
+    };
+    const fields = mapKeys(SERIES_CARD_FIELD_KEYS);
+    const excluded = mapKeys(SERIES_CARD_EXCLUDED_KEYS);
+    const excludedSet = new Set(excluded);
+    return { fields, excluded, isExcluded: col => excludedSet.has(col) };
+  }
+
   // Section controls remain owned by the caller, including range units,
   // localized labels, option policies and existing input listeners.
   function renderFilterGroups(doc, target, categories, {
@@ -2420,27 +3010,43 @@ const CarsCore = (() => {
     });
     install('cataloguePaging',slots=>{
       const panel=element('div',null,'quick-filters');
-      const view=element('label'), size=element('label');
+      const view=element('label'), size=element('div',null,'page-size-control');
       const display=element('select','tableDisplayMode');
       project(display,slots,'displayOptions');
       view.append(caption('span','displayLabel','displayLabel'),display);
+      const sizeLabel=caption('label','rowsPerPage');
+      sizeLabel.setAttribute('for','pageSize');
+      const presets=normalizePageSizes(layout.pageSizes);
+      const defaultSize=Number.isSafeInteger(layout.defaultPageSize) && layout.defaultPageSize>=1
+        ? layout.defaultPageSize : DEFAULT_PAGE_SIZE;
       const input=element('input','pageSize');
       input.type='number';
       input.min='1';
       input.step='1';
-      input.value='100';
-      input.setAttribute('list','pageSizeOptions');
-      const sizes=element('datalist','pageSizeOptions');
-      for (const count of layout.pageSizes || [20,50,100,200,500]) {
-        const option=element('option');
-        option.value=String(count);
-        sizes.appendChild(option);
+      input.value=String(defaultSize);
+      input.dataset.pageSizes=presets.join(',');
+      const toggle=element('button','pageSizeToggle','page-size-toggle');
+      toggle.type='button';
+      toggle.textContent='▾';
+      toggle.setAttribute('aria-haspopup','listbox');
+      toggle.setAttribute('aria-expanded','false');
+      const menu=element('div','pageSizeMenu','page-size-menu');
+      menu.setAttribute('role','listbox');
+      menu.hidden=true;
+      for (const count of presets) {
+        const option=element('button',null,'page-size-option');
+        option.type='button';
+        option.setAttribute('role','option');
+        option.setAttribute('aria-selected',String(count===defaultSize));
+        option.dataset.pageSize=String(count);
+        option.textContent=String(count);
+        menu.appendChild(option);
       }
-      size.append(caption('span','rowsPerPage'),input);
+      size.append(sizeLabel,input,toggle,menu);
       const status=element('span','tableRenderStatus');
       status.setAttribute('role','status');
       status.setAttribute('aria-live','polite');
-      panel.append(view,size,sizes,button('applyPageSize'),status);
+      panel.append(view,size,button('applyPageSize'),status);
       project(panel,slots,'quickActions');
       return [panel];
     });
@@ -2561,7 +3167,7 @@ const CarsCore = (() => {
   function catalogueElements(doc,extra=[],pagerId='tablePager') {
     const ids=[
       'dataMeta','globalSearch','resetFilters','clearCoreFilters','restoreCoreDefaults',
-      'saveHistory','exportCsv','exportJson','pageSize','tableDisplayMode','applyPageSize',
+      'saveHistory','exportCsv','exportJson','pageSize','pageSizeToggle','pageSizeMenu','tableDisplayMode','applyPageSize',
       'tableRenderStatus','tableWrap','carTable','tableHead','tableBody','emptyState',
       'prevPage','nextPage','pageInfo','pageJump','goPage','fieldSelect','fieldOperator',
       'applyFieldFilter','applyObservedFieldFilter','clearFieldFilters','activeFilters',
@@ -2722,6 +3328,7 @@ const CarsCore = (() => {
       launcher.textContent=t('Compare','对比车');
       dock.setAttribute('aria-label',t('Open comparison','打开对比车')+' · '+cart.size);
       dock.title=t('Open comparison','打开对比车')+' · '+cart.size;
+      fitTableViewport(doc);
     }
     function changed(focus,keepChips=false) {
       pendingClear=false;
@@ -3024,6 +3631,54 @@ const CarsCore = (() => {
     return {render,redraw};
   }
 
+  const observedViewports = new WeakSet();
+  function fitTableViewport(doc) {
+    const shell = doc?.querySelector?.('.app-shell');
+    const win = doc?.defaultView;
+    if (!shell || !shell.style?.setProperty || !win) return null;
+    const topbar = doc.querySelector?.('.topbar');
+    const topPos = topbar && win.getComputedStyle ? win.getComputedStyle(topbar).position : 'sticky';
+    const topH = topbar && (topPos === 'sticky' || topPos === 'fixed')
+      ? Math.ceil(topbar.getBoundingClientRect?.().height || 0) : 0;
+    const region = doc.querySelector?.('.table-region');
+    const pager = doc.querySelector?.('.table-region > .pager');
+    let pagerH = 0;
+    if (pager && !pager.hidden) {
+      const rect = pager.getBoundingClientRect?.();
+      if (rect && rect.height > 0) {
+        const marginTop = win.getComputedStyle ? parseFloat(win.getComputedStyle(pager).marginTop) || 0 : 4;
+        pagerH = Math.ceil(rect.height + marginTop);
+      }
+    }
+    const ws = doc.querySelector?.('.workspace');
+    const rawPad = ws && win.getComputedStyle ? Math.ceil(parseFloat(win.getComputedStyle(ws).paddingBottom) || 0) : 12;
+    const padBottom = Math.min(Math.max(rawPad, 8), 24);
+    const below = pagerH + padBottom + 2;
+    shell.style.setProperty('--topbar-height', topH + 'px');
+    shell.style.setProperty('--table-below', below + 'px');
+    shell.style.setProperty('--workspace-bottom', padBottom + 4 + 'px');
+    region?.style?.setProperty?.('--table-below', below + 'px');
+    region?.style?.setProperty?.('--pager-space', '0px');
+    return { topbarHeight: topH, tableBelow: below };
+  }
+
+  function observeTableViewport(doc) {
+    if (!doc || observedViewports.has(doc)) return;
+    const win = doc.defaultView;
+    if (!win) return;
+    observedViewports.add(doc);
+    const sync = () => fitTableViewport(doc);
+    win.addEventListener?.('resize', sync);
+    if (typeof win.ResizeObserver === 'function') {
+      const ro = new win.ResizeObserver(sync);
+      for (const sel of ['.topbar', '.table-region > .pager']) {
+        const node = doc.querySelector?.(sel);
+        if (node) ro.observe(node);
+      }
+    }
+    sync();
+  }
+
   function mountCatalogue(doc) {
     const shell = doc.querySelector?.('.app-shell');
     if (!shell || !doc.head || shell.dataset.catalogueLayout) return;
@@ -3080,6 +3735,78 @@ const CarsCore = (() => {
 [data-catalogue-layout] #tableBody td.cell-selected { background:#d6f3ef; box-shadow:inset 0 0 0 1px #36998d; }
 [data-catalogue-layout] .pager { gap:6px; flex-wrap:wrap; }
 [data-catalogue-layout] .side-panel h2 { font-size:14px; }
+[data-catalogue-layout] .table-region { display:flex; flex-direction:column; }
+[data-catalogue-layout] .table-wrap {
+  height:calc(100vh - var(--topbar-height, 64px) - var(--table-below, 46px));
+  height:calc(100dvh - var(--topbar-height, 64px) - var(--table-below, 46px));
+  min-height:360px;
+}
+body:has([data-catalogue-layout] .workspace.mode-table),
+body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="bottom"]) { padding-bottom:0; }
+[data-catalogue-layout] .page-size-control {
+  position:relative; display:flex; align-items:center; gap:6px; flex:1 1 190px;
+  min-height:36px; padding:0 6px 0 10px; border:1px solid var(--border);
+  border-radius:6px; background:var(--surface); color:var(--muted); font-size:12px; font-weight:650;
+}
+[data-catalogue-layout] .page-size-control > label {
+  border:0; padding:0; min-height:0; background:transparent; flex:1 1 auto; white-space:nowrap;
+}
+[data-catalogue-layout] .page-size-control > #pageSize { width:68px; text-align:right; }
+[data-catalogue-layout] .page-size-toggle {
+  flex:none; width:24px; height:26px; min-height:26px; padding:0; border:1px solid var(--border);
+  border-radius:4px; background:var(--surface-soft); color:var(--text); font-size:12px; line-height:1;
+}
+[data-catalogue-layout] .page-size-toggle:disabled { opacity:0.45; cursor:not-allowed; }
+[data-catalogue-layout] .page-size-menu {
+  position:absolute; right:0; top:calc(100% + 4px); z-index:40; min-width:96px;
+  display:grid; gap:2px; padding:4px; border:1px solid var(--border); border-radius:6px;
+  background:var(--surface); box-shadow:0 8px 20px rgba(23,32,38,0.14);
+}
+[data-catalogue-layout] .page-size-menu[hidden] { display:none; }
+[data-catalogue-layout] .page-size-option {
+  border:0; border-radius:4px; padding:5px 10px; text-align:right; background:transparent;
+  color:var(--text); font-size:13px; font-weight:600; font-variant-numeric:tabular-nums;
+}
+[data-catalogue-layout] .page-size-option:hover,
+[data-catalogue-layout] .page-size-option[aria-selected="true"] {
+  background:var(--accent-soft); color:var(--accent-strong);
+}
+[data-catalogue-layout] .column-major-heading { display:flex; align-items:center; gap:6px; }
+[data-catalogue-layout] .column-major-heading > .column-group-title { cursor:pointer; }
+[data-catalogue-layout] .column-group-toggle {
+  flex:none; margin:0; accent-color:var(--accent); cursor:pointer; vertical-align:middle;
+}
+[data-catalogue-layout] .column-minor-group > summary .column-group-toggle,
+[data-catalogue-layout] .column-family > summary .column-group-toggle,
+[data-catalogue-layout] .charging-group > summary .column-group-toggle { margin:0 6px 0 2px; }
+[data-catalogue-layout] .column-group-title { min-width:0; }
+[data-catalogue-layout] .column-minor-group > summary .column-group-title,
+[data-catalogue-layout] .column-family > summary .column-group-title,
+[data-catalogue-layout] .charging-group > summary .column-group-title {
+  display:inline-flex; flex-wrap:wrap; align-items:baseline; gap:0 5px; vertical-align:middle;
+}
+@media (min-width:981px) {
+  [data-catalogue-layout] .workspace.mode-table .side-panel {
+    position:sticky;
+    top:calc(var(--topbar-height, 64px) + 4px);
+    max-height:calc(100vh - var(--topbar-height, 64px) - var(--workspace-bottom, 16px));
+    max-height:calc(100dvh - var(--topbar-height, 64px) - var(--workspace-bottom, 16px));
+    overflow-y:auto;
+    align-self:start;
+    overscroll-behavior:contain;
+  }
+}
+@media (max-width:980px) {
+  [data-catalogue-layout] .table-wrap {
+    height:calc(100vh - var(--table-below, 46px));
+    height:calc(100dvh - var(--table-below, 46px));
+  }
+}
+@media (max-width:640px) {
+  [data-catalogue-layout] .page-size-control { min-height:44px; }
+  [data-catalogue-layout] .page-size-toggle { width:36px; height:36px; min-height:36px; font-size:15px; }
+  [data-catalogue-layout] .page-size-option { min-height:40px; font-size:15px; }
+}
 @media (min-width:721px) {
   [data-catalogue-layout] .center-filters > section { padding:7px 10px; margin-bottom:0; }
   [data-catalogue-layout] .center-section-header { margin-bottom:5px; gap:6px; }
@@ -3139,16 +3866,21 @@ const CarsCore = (() => {
 `;
     doc.head.appendChild(sheet);
     shell.dataset.catalogueLayout = 'shared';
+    observeTableViewport(doc);
   }
 
   return {
-    delimitedCell, csvText, download, bindGrid, groupHeaders, measureHeader, renderRows,
+    DEFAULT_PAGE_SIZE, DEFAULT_PAGE_SIZES, stepPageSize,
+    delimitedCell, csvText, download, bindGrid, arrangeColumns, groupHeaders, measureHeader, renderRows,
     applyGridPlan, applyHeaderWidths, columnHeaders, renderGrid, verifyAsset, verifiedParts, verifiedRanges,
     textPixels, quantile, packLines, columnSamples, compactColumn, tablePlan, setCellWidth, fitScrollBoxes,
+    fitTableViewport,
     filterPriority, enforceRequired, requiredFilterControls, mergeSaved,
     pageWindow, renderPager, bindPager, bindSearch, renderSidebar, renderView, bindPanel,
     columnTree, renderHistory, renderSortEditor, placePopup,
-    filterLayout, clearCatalogueFilters, scopeInventory, choiceControls, energyControls, renderFilterGroups, mountCatalogue,
+    filterLayout, DEFAULT_EXCLUDED_COLUMN_KEYS, defaultVisibleColumns,
+    SERIES_CARD_FIELD_KEYS, SERIES_CARD_EXCLUDED_KEYS, seriesCardLayout,
+    clearCatalogueFilters, scopeInventory, choiceControls, energyControls, renderFilterGroups, mountCatalogue,
     catalogueShell, catalogueElements, bindCatalogue, catalogueApp, vehicleFields, evidenceCatalogue, evidencePanel,
     comparisonCart, comparisonMatrix, comparisonPage,
     buildInventory, belowRangeLimit, choiceCounts, coverageProfile,
@@ -3156,9 +3888,10 @@ const CarsCore = (() => {
     representativeStep, rangeBoundText, normalizeRangeBounds, rangeControls,
     monthIndex, listingMonths, inListingWindow, gridBounds,
     groupEvidence, hasConflict, agreedReading, resolveAvailability, uniqueIndex,
+    precisionRefines, normalizeRangeSpacing, normalizeTransmission, transmissionRefines, sameHorsepowerUnit,
     resolveEvidence, evidenceVerdict, reportsByField, dateInInterval, readingOutcome, countOutcomes,
     validSheet, sheetColumn, decodeSheets, bindColumns, specificationDetails,
-    detailReadings, reviewIssues, issueBlock, variantDetails, seriesCard, variantRow,
+    detailReadings, reviewIssues, issueBlock, variantDetails, seriesCard, seriesTitle, seriesRangeText, seriesSummary, variantRow,
     withinBounds, assessConditions, partitionMatches,
     subsetCounts, populatedFields, countReportedFields, fieldCoverage, sourceCoverage, rankedWindow,
     compareByValue, groupRows, sortRows,
