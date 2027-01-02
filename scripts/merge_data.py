@@ -6812,6 +6812,12 @@ def _merge_distinct_values(existing, incoming):
 _BARE_POSITIVE_MARKER_RE = re.compile(
     r"^(?:[●]+|标配|标准配置|支持|具备|配备|有)(?:[（(](?:标配|标准配置)[）)])?$"
 )
+_BARE_OPTIONAL_MARKER_RE = re.compile(
+    r"^(?:[○◯]+|选配|选装)(?:\s*(?:选配|选装|暂无价格|[\d,.]+元))?$"
+)
+_BARE_STATUS_MARKER_RE = re.compile(
+    r"^(?:[●○◯]+|标配|标准配置|支持|具备|配备|有|选配|选装|暂无价格)(?:\s*(?:选配|选装|标配|标准配置|暂无价格|[\d,.]+元))?$"
+)
 
 
 def normalize_attribute_keys(rows):
@@ -6851,15 +6857,34 @@ def normalize_attribute_keys(rows):
                             parts.append(part)
                     row[prefix] = "|".join(dict.fromkeys([*parts, mark + " " + name]))
                     continue
-                if re.match(r"^(?:[○◯]|选配|选装)", status):
+                suffix_bare = bool(_BARE_STATUS_MARKER_RE.match(suffix.strip()))
+                is_optional = bool(re.match(r"^(?:[○◯]|选配|选装)", status))
+                parts = [p.strip() for p in str(existing or "").split("|") if p.strip()]
+                if suffix_bare and existing is not None and has_positive_value(existing):
+                    if is_optional and any(_BARE_OPTIONAL_MARKER_RE.match(p) or re.match(r"^(?:[○◯]|选配|选装)", p) for p in parts):
+                        continue
+                    if not is_optional and any(not re.match(r"^(?:[○◯]|选配|选装)", p) for p in parts):
+                        continue
+                if is_optional:
                     # 易车 may also emit the option on the parent. Never append
-                    # a bare (apparently standard) duplicate of that option.
-                    parts = str(existing or "").split("|")
+                    # a bare (apparently standard) duplicate of that option, or
+                    # leave bare parent ●/○ status markers concatenated beside a concrete child.
                     if any(re.sub(r"^(?:[○◯]|选配|选装)\s*", "", part).strip() == suffix
                            and re.match(r"^(?:[○◯]|选配|选装)", part) for part in parts):
                         continue
-                    existing = "|".join(p for p in parts if p.strip() != suffix)
-                    suffix = "○ " + suffix
+                    kept = [
+                        p for p in parts
+                        if p != suffix and not (not suffix_bare and _BARE_STATUS_MARKER_RE.match(p))
+                    ]
+                    existing = "|".join(kept) if kept else None
+                    if not re.match(r"^[○◯]\s*", suffix):
+                        suffix = "○ " + suffix
+                elif not suffix_bare and parts:
+                    if any(re.sub(r"^(?:[●]+|标配|标准配置)\s*", "", part).strip() == suffix
+                           and not re.match(r"^(?:[○◯]|选配|选装)", part) for part in parts):
+                        continue
+                    kept = [p for p in parts if not _BARE_POSITIVE_MARKER_RE.match(p)]
+                    existing = "|".join(kept) if kept else None
                 if (existing is not None
                         and _BARE_POSITIVE_MARKER_RE.match(str(existing).strip())
                         and not _BARE_POSITIVE_MARKER_RE.match(str(suffix).strip())):

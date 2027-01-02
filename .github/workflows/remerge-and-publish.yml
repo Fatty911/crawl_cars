@@ -364,9 +364,28 @@ jobs:
         uses: actions/configure-pages@main
 
       - name: 上传 Pages artifact
+        id: upload_pages_artifact
         uses: actions/upload-pages-artifact@main
         with:
           path: site
+
+      - name: 等待 Pages artifact 对 API 可见
+        env:
+          RUN_ID: ${{ github.run_id }}
+          ARTIFACT_ID: ${{ steps.upload_pages_artifact.outputs.artifact_id }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 12); do
+            count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?name=github-pages" --jq '[.artifacts[] | select(.expired == false)] | length')
+            if [ "${count:-0}" -ge 1 ]; then
+              echo "github-pages artifact visible on attempt $attempt (id=${ARTIFACT_ID:-unknown}, count=$count)"
+              exit 0
+            fi
+            echo "waiting for github-pages artifact visibility (attempt $attempt/12)..."
+            sleep 5
+          done
+          echo "❌ github-pages artifact still not visible via Actions API after 60s" >&2
+          exit 1
 
       - name: 部署到 GitHub Pages
         id: deployment

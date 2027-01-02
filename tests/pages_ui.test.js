@@ -21,7 +21,7 @@ test("display columns render grouped by category without series coverage sort or
     { "品牌": "比亚迪", "车系": "海豹", "自定义特征": "●" },
   ];
   hooks.renderColumnList();
-  const labels = descendants(elements.get("columnList")).filter((node) => node.tagName === "SPAN");
+  const labels = descendants(elements.get("columnList")).filter((node) => node.tagName === "SPAN" && node.className !== "column-group-title");
   assert.deepEqual(labels.map((node) => node.textContent), ["品牌", "自定义特征"]);
   assert.equal(descendants(elements.get("columnList")).some((node) => node.textContent === "看车款"), false);
 });
@@ -2123,7 +2123,7 @@ test("Pages mobile filter center has semantic rail, minor pane, live result acti
   assert.match(app, /CarsCore\.columnTree\(document, els\.columnList/);
   assert.match(app, /CarsCore\.renderSortEditor\(document,els/);
   assert.match(app, /CarsCore\.renderGrid\(document,els,rows,visibleColumns/);
-  assert.match(app, /renderRows\(doc,body,slice,columns/);
+  assert.match(app, /renderRows\(doc,body,slice,(?:columns|ordered)/);
   assert.match(app, /CarsCore\.columnHeaders\(document,els\.tableHead,visibleColumns/);
   assert.match(app, /minor-content-pane/);
   assert.match(app, /aria-selected/);
@@ -2699,7 +2699,7 @@ test("all table headers, column chooser and field filters share category/section
   assert.deepEqual(options.map(e=>e.value), expectedFieldOptions);
   assert.equal(expectedFieldOptions.includes("能源类型"), false);
   assert.equal(expectedFieldOptions.includes("官方指导价"), false);
-  const checkboxes=descendants(elements.get("columnList")).filter(e=>e.tagName==="INPUT");
+  const checkboxes=descendants(elements.get("columnList")).filter(e=>e.tagName==="INPUT" && !e.dataset.groupLevel);
   assert.deepEqual(checkboxes.map(e=>e.dataset.column),Array.from(hooks.state.columns));
   const cells=elements.get("tableBody").children[0].children;
   tableCols.forEach((column, i) => {

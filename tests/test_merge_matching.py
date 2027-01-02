@@ -1041,3 +1041,20 @@ def test_yiche_preserves_range_number_and_splits_drive_suffix():
 def test_attribute_normalization_replaces_bare_dot_with_concrete_sublist_value():
     rows = [{"前轮胎": "●", "前轮胎 - 245/50 R20": "●"}]
     assert merge_data.normalize_attribute_keys(rows) == [{"前轮胎": "245/50 R20"}]
+
+
+def test_attribute_normalization_avoids_flat_concatenation_of_bare_and_duplicate_option_marks():
+    rows = [
+        {"激光雷达数量": "○", "激光雷达数量 - 1个": "○"},
+        {"副驾屏幕尺寸": "○ 暂无价格", "副驾屏幕尺寸 - 11.6": "○"},
+        {"后排液晶屏幕尺寸": "17.3英寸|○", "后排液晶屏幕尺寸 - 17.3": "○"},
+        {"电动后备厢": "○", "电动后备厢 - 选配": "○"},
+        {"前排座椅功能": "● 加热|● 通风", "前排座椅功能 - 加热": "●"},
+    ]
+    assert merge_data.normalize_attribute_keys(rows) == [
+        {"激光雷达数量": "○ 1个"},
+        {"副驾屏幕尺寸": "○ 11.6"},
+        {"后排液晶屏幕尺寸": "17.3英寸|○ 17.3"},
+        {"电动后备厢": "○"},
+        {"前排座椅功能": "● 加热|● 通风"},
+    ]
