@@ -3938,8 +3938,9 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
     drag_coefficient: { min: "", max: "0.25" }
   };
   var VALUE_COLUMN_PATTERN = /^(.+?)\s+-\s+(\S+.*)$/;
+  var DEFAULT_HIMA_EXCLUSION = { jie: true, jing: false, other_huawei_adas: false };
   var DEFAULT_FEATURE_FILTERS = {
-    exclude_hima: true,
+    exclude_hima: Object.assign({}, DEFAULT_HIMA_EXCLUSION),
     exclude_non_plug: true,
     exclude_rear_torsion_beam: true,
     city_navigation: true,
@@ -3975,7 +3976,7 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
     numericColumns: new Map(),
     rangeFilters: Object.assign({}, DEFAULT_RANGE_FILTERS),
     savedRangeFilters: {},
-    featureFilters: Object.assign({}, DEFAULT_FEATURE_FILTERS),
+    featureFilters: Object.assign({}, DEFAULT_FEATURE_FILTERS, { exclude_hima: Object.assign({}, DEFAULT_HIMA_EXCLUSION) }),
     search: "",
     brand: "",
     series: "",
@@ -3986,6 +3987,11 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
     cardLimit: 24,
     cardSort: null,
     expandedSeries: new Set(),
+    himaPanelOpen: false,
+    discoveredHuaweiBrands: { jie: [], jing: [] },
+    discoveredHuaweiBrandMap: { jie: new Map(), jing: new Map() },
+    seriesDisplayByBrandKey: new Map(),
+    seriesDisplayByKey: new Map(),
     yicheSkuSlugs: {},
     seriesViewSignature: "",
     mobileCategoryId: "",
@@ -4107,10 +4113,166 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
     return id === "remote_start";
   }
 
+  function himaStaticMakes(groupId) {
+    return groupId === "jie" ? HIMA_JIE_MAKES : groupId === "jing" ? HIMA_JING_MAKES : [];
+  }
+
+  function himaGroupItems(groupId) {
+    var items = himaStaticMakes(groupId).map(function (item) {
+      return { id: item.id, label: item.label, isAuto: false };
+    });
+    var discovered = (state.discoveredHuaweiBrands && state.discoveredHuaweiBrands[groupId]) || [];
+    discovered.forEach(function (item) {
+      items.push({ id: item.id, label: item.label, isAuto: true });
+    });
+    return items;
+  }
+
+  function normalizeHimaGroupSpec(raw, groupId) {
+    if (raw === true) { return true; }
+    if (!raw || typeof raw !== "object") { return false; }
+    var knownIds = new Set(himaGroupItems(groupId).map(function (item) { return item.id; }));
+    var makes = Array.from(new Set((Array.isArray(raw.makes) ? raw.makes : []).filter(function (id) {
+      return typeof id === "string" && id.trim() && (knownIds.has(id) || id.indexOf("auto:" + groupId + ":") === 0);
+    })));
+    var unselected = Array.from(new Set((Array.isArray(raw.unselected) ? raw.unselected : []).filter(function (id) {
+      return typeof id === "string" && id.indexOf("auto:" + groupId + ":") === 0 && makes.indexOf(id) === -1;
+    })));
+    var auto = Boolean(raw.auto);
+    var allItems = himaGroupItems(groupId);
+    if (auto && unselected.length === 0 && allItems.every(function (item) { return makes.indexOf(item.id) !== -1; })) {
+      return true;
+    }
+    if (!auto && makes.length === 0) { return false; }
+    return { makes: makes, auto: auto, unselected: unselected };
+  }
+
+  function normalizeHimaExclusionSpec(raw) {
+    if (raw === true) {
+      return { jie: true, jing: true, other_huawei_adas: true };
+    }
+    if (!raw || typeof raw !== "object") {
+      return { jie: false, jing: false, other_huawei_adas: false };
+    }
+    return {
+      jie: normalizeHimaGroupSpec(raw.jie, "jie"),
+      jing: normalizeHimaGroupSpec(raw.jing, "jing"),
+      other_huawei_adas: Boolean(raw.other_huawei_adas)
+    };
+  }
+
+  function compactHimaExclusionValue(raw) {
+    var spec = normalizeHimaExclusionSpec(raw);
+    if (spec.jie === true && spec.jing === true && spec.other_huawei_adas === true) {
+      return true;
+    }
+    if (spec.jie === false && spec.jing === false && spec.other_huawei_adas === false) {
+      return false;
+    }
+    return spec;
+  }
+
+  function storeHimaExclusionState(spec) {
+    var compact = compactHimaExclusionValue(spec);
+    if (compact === false) { delete state.featureFilters.exclude_hima; }
+    else { state.featureFilters.exclude_hima = compact; }
+  }
+
+  function isHimaMakeSelected(spec, groupId, makeId, isAuto) {
+    var group = spec[groupId];
+    if (group === true) { return true; }
+    if (!group || typeof group !== "object") { return false; }
+    if (group.makes.indexOf(makeId) !== -1) { return true; }
+    if (isAuto) {
+      if (group.unselected && group.unselected.indexOf(makeId) !== -1) { return false; }
+      return Boolean(group.auto);
+    }
+    return false;
+  }
+
+  function himaGroupStatus(spec, groupId) {
+    if (groupId === "other_huawei_adas") {
+      var on = Boolean(spec.other_huawei_adas);
+      return { all: on, any: on };
+    }
+    var group = spec[groupId];
+    if (group === true) { return { all: true, any: true }; }
+    if (!group || typeof group !== "object") { return { all: false, any: false }; }
+    var items = himaGroupItems(groupId);
+    var selectedCount = 0;
+    items.forEach(function (item) {
+      if (isHimaMakeSelected(spec, groupId, item.id, item.isAuto)) { selectedCount += 1; }
+    });
+    var all = Boolean(group.auto) && selectedCount === items.length && (!group.unselected || !group.unselected.length);
+    var any = selectedCount > 0 || Boolean(group.auto);
+    return { all: all, any: any };
+  }
+
+  function himaOverallStatus(raw) {
+    var spec = normalizeHimaExclusionSpec(raw);
+    var jie = himaGroupStatus(spec, "jie");
+    var jing = himaGroupStatus(spec, "jing");
+    var other = himaGroupStatus(spec, "other_huawei_adas");
+    return {
+      spec: spec,
+      jie: jie,
+      jing: jing,
+      other: other,
+      all: jie.all && jing.all && other.all,
+      any: jie.any || jing.any || other.any
+    };
+  }
+
+  function setHimaGroupChecked(groupId, checked) {
+    var spec = normalizeHimaExclusionSpec(state.featureFilters.exclude_hima);
+    if (groupId === "other_huawei_adas") {
+      spec.other_huawei_adas = Boolean(checked);
+    } else if (groupId === "jie" || groupId === "jing") {
+      spec[groupId] = Boolean(checked);
+    }
+    storeHimaExclusionState(spec);
+  }
+
+  function setHimaMakeChecked(groupId, makeId, checked) {
+    if (groupId !== "jie" && groupId !== "jing") { return; }
+    var spec = normalizeHimaExclusionSpec(state.featureFilters.exclude_hima);
+    var items = himaGroupItems(groupId);
+    var group = spec[groupId];
+    var auto = group === true ? true : Boolean(group && group.auto);
+    var makes = new Set();
+    var unselected = new Set(group && typeof group === "object" && Array.isArray(group.unselected) ? group.unselected : []);
+    items.forEach(function (item) {
+      if (isHimaMakeSelected(spec, groupId, item.id, item.isAuto)) { makes.add(item.id); }
+    });
+    var isAutoMake = makeId.indexOf("auto:" + groupId + ":") === 0;
+    if (checked) {
+      makes.add(makeId);
+      unselected.delete(makeId);
+      if (unselected.size === 0 && items.every(function (item) { return makes.has(item.id); })) {
+        auto = true;
+      }
+    } else {
+      makes.delete(makeId);
+      if (isAutoMake && auto) { unselected.add(makeId); }
+      if (makes.size === 0) { auto = false; unselected.clear(); }
+    }
+    spec[groupId] = normalizeHimaGroupSpec({
+      makes: Array.from(makes),
+      auto: auto,
+      unselected: Array.from(unselected)
+    }, groupId);
+    storeHimaExclusionState(spec);
+  }
+
   function applyFeatureCheckbox(input, id) {
     if (lockedInCenter(id)) { input.checked = true; input.disabled = true; }
     if (id==="exclude_non_plug") {
       saveChoices("energy_type",energyChoices.restrict(input.checked));
+    }
+    if (id === "exclude_hima") {
+      if (input.checked) { state.featureFilters[id] = true; }
+      else { delete state.featureFilters[id]; }
+      return;
     }
     if (input.checked) { state.featureFilters[id] = true; }
     else { delete state.featureFilters[id]; }
@@ -4128,9 +4290,15 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
   }
 
   function replaceFeatureFilters(filters) {
+    var next = Object.assign({}, filters || {});
+    if (Object.prototype.hasOwnProperty.call(next, "exclude_hima")) {
+      var compactHima = compactHimaExclusionValue(next.exclude_hima);
+      if (compactHima === false) { delete next.exclude_hima; }
+      else { next.exclude_hima = compactHima; }
+    }
     state.featureFilters=(state.config.conditions || []).some(c=>lockedInCenter(c.id)) ?
-      CarsCore.enforceRequired(filters,["remote_start"],()=>true) : filters;
-    saveChoices("energy_type",energyChoices.reset(filters.energy_type,filters.exclude_non_plug,
+      CarsCore.enforceRequired(next,["remote_start"],()=>true) : next;
+    saveChoices("energy_type",energyChoices.reset(next.energy_type,next.exclude_non_plug,
       value=>value==="other" ? "hev" : value));
   }
 
@@ -4148,7 +4316,21 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
   function hasActiveFeatureFilter(id) {
     if (lockedInCenter(id)) { return true; }
     var value = state.featureFilters[id];
+    if (id === "exclude_hima") { return himaOverallStatus(value).any; }
     return Array.isArray(value) ? value.length > 0 : Boolean(value);
+  }
+
+  function defaultHimaExclusionSpec(condition) {
+    var base = Object.assign({}, DEFAULT_HIMA_EXCLUSION);
+    var groups = condition && Array.isArray(condition.subGroups) ? condition.subGroups : null;
+    if (groups && groups.length) {
+      groups.forEach(function (group) {
+        if (group && Object.prototype.hasOwnProperty.call(base, group.id)) {
+          base[group.id] = group.defaultEnabled !== false;
+        }
+      });
+    }
+    return compactHimaExclusionValue(base);
   }
 
   function cloneDefaultFeatureFilters() {
@@ -4159,6 +4341,9 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
         if (defaults.length) {
           result[condition.id] = defaults;
         }
+      } else if (condition.id === "exclude_hima" && condition.defaultEnabled !== false) {
+        var defaultHima = defaultHimaExclusionSpec(condition);
+        if (defaultHima !== false) { result[condition.id] = defaultHima; }
       } else if (isFeatureCondition(condition) && condition.defaultEnabled !== false) {
         result[condition.id] = true;
       }
@@ -11464,8 +11649,7 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
         return fuels.length>0 && fuels.every(fuel=>PLUG_ENERGIES.has(fuel));
       }
       if (id === "exclude_hima") {
-        var brand = normBrand(row["品牌"], row["车系"]);
-        return !himaUmbrella(brand) && !HIMA_MAKES_DISPLAY.includes(brand);
+        return matchesHimaExclusion(row, state.featureFilters.exclude_hima);
       }
       if (id === "exclude_rear_torsion_beam") {
         return !/扭[力转]梁/.test(cleanText(row["后悬挂形式"]));
@@ -11610,6 +11794,11 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
     if (matches(config.defaultHiddenBrandPatterns,[...brandKeys])) return true;
     // A rule like “品牌H9” must also work when the source splits brand and
     // series. Never infer vehicle shape from unrelated trim or option text.
+    const isFangchengbao = [...brandKeys].some(b => b === "方程豹" || b === "方程豹汽车") ||
+      [...seriesKeys].some(s => s.startsWith("方程豹"));
+    if (isFangchengbao && [...seriesKeys].some(s => /^(?:方程豹)?豹\d+/.test(s))) {
+      return true;
+    }
     const labels = [...seriesKeys];
     for (const brand of brandKeys) {
       for (const name of seriesKeys) {
@@ -11755,16 +11944,40 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
 
   var BRAND_NORM = {
     "小鹏": "小鹏汽车",
-    "AITO": "AITO 问界",
-    "AITO问界": "AITO 问界",
-    "问界": "AITO 问界",
-    "LUXEED": "智界",
-    "LUXEED智界": "智界",
-    "STELATO": "享界",
-    "STELATO享界": "享界",
-    "MAEXTRO": "尊界",
-    "MAEXTRO尊界": "尊界",
-    "SAIC尚界": "尚界",
+    "AITO": "赛力斯·问界",
+    "AITO问界": "赛力斯·问界",
+    "AITO 问界": "赛力斯·问界",
+    "问界": "赛力斯·问界",
+    "赛力斯问界": "赛力斯·问界",
+    "赛力斯·问界": "赛力斯·问界",
+    "智界": "奇瑞·智界",
+    "LUXEED": "奇瑞·智界",
+    "LUXEED智界": "奇瑞·智界",
+    "奇瑞智界": "奇瑞·智界",
+    "奇瑞·智界": "奇瑞·智界",
+    "享界": "北汽·享界",
+    "STELATO": "北汽·享界",
+    "STELATO享界": "北汽·享界",
+    "北汽享界": "北汽·享界",
+    "北汽·享界": "北汽·享界",
+    "尊界": "江淮·尊界",
+    "MAEXTRO": "江淮·尊界",
+    "MAEXTRO尊界": "江淮·尊界",
+    "江淮尊界": "江淮·尊界",
+    "江淮·尊界": "江淮·尊界",
+    "尚界": "上汽·尚界",
+    "SAIC尚界": "上汽·尚界",
+    "上汽尚界": "上汽·尚界",
+    "上汽·尚界": "上汽·尚界",
+    "启境": "广汽·启境",
+    "广汽启境": "广汽·启境",
+    "广汽·启境": "广汽·启境",
+    "奕境": "东风·奕境",
+    "东风奕境": "东风·奕境",
+    "东风·奕境": "东风·奕境",
+    "华境": "宝骏·华境",
+    "宝骏华境": "宝骏·华境",
+    "宝骏·华境": "宝骏·华境",
     "岚图": "岚图汽车",
     "MG": "名爵MG",
     "名爵": "名爵MG",
@@ -11791,9 +12004,125 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
 
   // The alliance is an exclusion group, never a selectable make. Resolve
   // only explicit make prefixes, leaving an unknown series unassigned.
-  const HIMA_MAKES_DISPLAY=["AITO 问界","智界","享界","尊界","尚界"];
+  const HIMA_JIE_MAKES = [
+    { id: "wenjie", label: "赛力斯·问界", shortName: "问界" },
+    { id: "zhijie", label: "奇瑞·智界", shortName: "智界" },
+    { id: "xiangjie", label: "北汽·享界", shortName: "享界" },
+    { id: "zunjie", label: "江淮·尊界", shortName: "尊界" },
+    { id: "shangjie", label: "上汽·尚界", shortName: "尚界" }
+  ];
+  const HIMA_JING_MAKES = [
+    { id: "qijing", label: "广汽·启境", shortName: "启境" },
+    { id: "yijing", label: "东风·奕境", shortName: "奕境" },
+    { id: "huajing", label: "宝骏·华境", shortName: "华境" }
+  ];
+  const HIMA_MAKES_DISPLAY = HIMA_JIE_MAKES.map(item => item.label);
+  const HIMA_MAKE_BY_BRAND = new Map(
+    HIMA_JIE_MAKES.map(item => [item.label, { group: "jie", id: item.id, label: item.label, isAuto: false }])
+      .concat(HIMA_JING_MAKES.map(item => [item.label, { group: "jing", id: item.id, label: item.label, isAuto: false }]))
+  );
+  const HUAWEI_ADAS_KEY_RE = /^(?:辅助驾驶系统|辅助驾驶操作系统|智驾方案合作|辅助驾驶芯片|驾驶辅助系统|高阶智驾|奥迪高级驾驶辅助系统)|(?:辅助驾驶|智驾|驾驶辅助)/;
+  const HUAWEI_ADAS_IGNORE_KEY_RE = /级别|算力|等级|路线|地图|座舱|音响|扬声器|手机互联|电机|电池|归并/;
+  const HUAWEI_ADAS_VALUE_RE = /(?:华为|huawei|乾崑|\bads\b|mdc\s*\d{3})/i;
+  const HUAWEI_ADAS_NEGATIVE_RE = /^(?:×|✗|无(?!人)|不支持|未配备|否|未搭载|不搭载)/;
+  const HUAWEI_ADAS_TRIM_RE = /(?:华为乾崑|乾崑智驾|华为智驾|华为\s*ADS|HUAWEI\s*ADS|乾崑\s*ADS)/i;
+
   function himaUmbrella(brand) {
     return /^(?:鸿蒙智行|hima|鸿蒙智行hima|hima鸿蒙智行)$/.test(cleanText(brand));
+  }
+  function hasHuaweiAdas(row) {
+    if (!row || typeof row !== "object") { return false; }
+    var keys = Object.keys(row);
+    for (var i = 0; i < keys.length; i += 1) {
+      var key = keys[i];
+      if (!HUAWEI_ADAS_KEY_RE.test(key) || HUAWEI_ADAS_IGNORE_KEY_RE.test(key)) { continue; }
+      var raw = row[key];
+      if (raw == null || raw === "") { continue; }
+      var segments = splitDisplaySegments(raw);
+      for (var j = 0; j < segments.length; j += 1) {
+        var body = stripSourceSegmentPrefix(segments[j]).trim();
+        if (!body || isMissingColumnObservation(body) || HUAWEI_ADAS_NEGATIVE_RE.test(body)) { continue; }
+        if (HUAWEI_ADAS_VALUE_RE.test(body)) { return true; }
+      }
+    }
+    var trimName = String(row["车型名称"] || "").trim();
+    if (trimName && HUAWEI_ADAS_TRIM_RE.test(trimName)) { return true; }
+    return false;
+  }
+  function extractTwoCharJieJingBrand(brandText) {
+    var text = String(brandText || "").normalize("NFKC").trim();
+    if (!text) { return null; }
+    var core = text.replace(/^[^·・]+[·・]\s*/, "").trim();
+    core = core.replace(/^[A-Za-z0-9._-]+\s*/, "").trim();
+    var withoutAuto = core.replace(/汽车$/, "");
+    var candidate = /^[\u4e00-\u9fff][界境]$/.test(core) ? core
+      : /^[\u4e00-\u9fff][界境]$/.test(withoutAuto) ? withoutAuto : "";
+    if (!candidate) { return null; }
+    return { name: candidate, suffix: candidate.slice(1) };
+  }
+  function refreshHuaweiBrandRegistry(rows) {
+    var maps = { jie: new Map(), jing: new Map() };
+    (Array.isArray(rows) ? rows : []).forEach(function (row) {
+      var brand = normBrand(row && row["品牌"], row && row["车系"]);
+      if (!brand || HIMA_MAKE_BY_BRAND.has(brand) || himaUmbrella(brand)) { return; }
+      var info = extractTwoCharJieJingBrand(brand) || extractTwoCharJieJingBrand(row && row["品牌"]);
+      if (!info || !hasHuaweiAdas(row)) { return; }
+      var group = info.suffix === "界" ? "jie" : "jing";
+      if (!maps[group].has(info.name)) {
+        maps[group].set(info.name, {
+          id: "auto:" + group + ":" + info.name,
+          label: brand || info.name,
+          name: info.name,
+          isAuto: true
+        });
+      }
+    });
+    state.discoveredHuaweiBrandMap = maps;
+    state.discoveredHuaweiBrands = {
+      jie: Array.from(maps.jie.values()).sort(function (a, b) { return a.label.localeCompare(b.label, "zh-Hans"); }),
+      jing: Array.from(maps.jing.values()).sort(function (a, b) { return a.label.localeCompare(b.label, "zh-Hans"); })
+    };
+  }
+  function classifyHuaweiVehicle(row) {
+    if (!row || typeof row !== "object") { return null; }
+    var brand = normBrand(row["品牌"], row["车系"]);
+    var known = HIMA_MAKE_BY_BRAND.get(brand);
+    if (known) { return known; }
+    if (himaUmbrella(brand)) {
+      return { group: "jie", id: "__hima_umbrella__", label: "鸿蒙智行", isAuto: true };
+    }
+    var info = extractTwoCharJieJingBrand(brand) || extractTwoCharJieJingBrand(row["品牌"]);
+    if (info) {
+      var grp = info.suffix === "界" ? "jie" : "jing";
+      var reg = state.discoveredHuaweiBrandMap && state.discoveredHuaweiBrandMap[grp];
+      if ((reg && reg.has(info.name)) || hasHuaweiAdas(row)) {
+        var entry = reg && reg.get(info.name);
+        return {
+          group: grp,
+          id: "auto:" + grp + ":" + info.name,
+          label: (entry && entry.label) || brand || info.name,
+          isAuto: true
+        };
+      }
+    }
+    if (hasHuaweiAdas(row)) {
+      return { group: "other_huawei_adas", id: "other_huawei_adas", label: "其它华为智驾车型", isAuto: false };
+    }
+    return null;
+  }
+  function matchesHimaExclusion(row, rawSetting) {
+    var status = himaOverallStatus(rawSetting);
+    if (!status.any) { return true; }
+    var cls = classifyHuaweiVehicle(row);
+    if (!cls) { return true; }
+    if (cls.group === "other_huawei_adas") {
+      return !status.spec.other_huawei_adas;
+    }
+    var group = status.spec[cls.group];
+    if (group === true) { return false; }
+    if (!group || typeof group !== "object") { return true; }
+    if (cls.id === "__hima_umbrella__") { return !group.auto; }
+    return !isHimaMakeSelected(status.spec, cls.group, cls.id, cls.isAuto);
   }
   function normBrand(b, series) {
     var text = String(b || "").trim();
@@ -11815,6 +12144,79 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
     var matches = reviewedRules("seriesLabels").filter(entry => Array.isArray(entry) &&
       entry[1] === series && entry[2] === energy && normBrand(entry[0],series) === brand);
     return matches.length === 1 ? matches[0][3] : "";
+  }
+  // Strip trailing powertrain/energy qualifiers so a single vehicle series
+  // (e.g. MG 07 + MG 07 EV, 仰望U7 + 仰望U7 EV + 仰望U7 PHEV) stays one series.
+  const SERIES_CJK_POWERTRAIN_SUFFIX_RE = /[\s\-_/·]*(?:插电式混合动力|插电式混动|插电混动版?|插混版?|纯电动版?|纯电版?|增程式|增程版?|油电混动|混动版?|燃油版?|汽油版?|新能源)$/i;
+  const SERIES_LATIN_POWERTRAIN_SUFFIX_RE = /(?:[\s\-_/·]+|(?<=[\u4e00-\u9fff0-9]))(?:e:PHEV|DM[\-\s]?i|DM[\-\s]?p|DM|C[\-\s]?DM|EM[\-\s]?P|EM[\-\s]?i|DHT[\-\s]?PHEV|Hi4[\-\s]?T|Hi4[\-\s]?Z|Hi4|PHEV|EREV|REEV|HEV|FCEV|MHEV|BEV|EV)$/i;
+  function stripSeriesPowertrainSuffix(series) {
+    var cur = String(series || "").trim();
+    while (cur) {
+      var match = SERIES_CJK_POWERTRAIN_SUFFIX_RE.exec(cur) || SERIES_LATIN_POWERTRAIN_SUFFIX_RE.exec(cur);
+      if (!match) { break; }
+      var next = cur.slice(0, match.index).trim();
+      if (!next) { break; }
+      cur = next;
+    }
+    return cur;
+  }
+  function refreshSeriesDisplayMap(rows) {
+    var statsByBrandKey = new Map();
+    (Array.isArray(rows) ? rows : []).forEach(function (row) {
+      var rawSeries = String(row && row["车系"] || "").trim();
+      if (!rawSeries || isMissingColumnObservation(rawSeries)) { return; }
+      var brand = normBrand(row && row["品牌"], rawSeries);
+      var reviewed = reviewedSeriesName(brand, rawSeries.replace(/\s+/g, ""), skuEnergy(row)) || rawSeries;
+      var stripped = stripSeriesPowertrainSuffix(reviewed);
+      var key = cleanText(stripped);
+      if (!key) { return; }
+      var brandKey = brand + "|" + key;
+      if (!statsByBrandKey.has(brandKey)) { statsByBrandKey.set(brandKey, new Map()); }
+      var variants = statsByBrandKey.get(brandKey);
+      var rec = variants.get(stripped) || { text: stripped, exactRaw: 0, total: 0 };
+      if (rawSeries === stripped) { rec.exactRaw += 1; }
+      rec.total += 1;
+      variants.set(stripped, rec);
+    });
+    var byBrandKey = new Map();
+    var byKey = new Map();
+    statsByBrandKey.forEach(function (variants, brandKey) {
+      var ranked = Array.from(variants.values()).sort(function (a, b) {
+        return (b.exactRaw - a.exactRaw) || (b.total - a.total) ||
+          (b.text.length - a.text.length) || a.text.localeCompare(b.text, "zh-Hans");
+      });
+      var winner = ranked[0].text;
+      byBrandKey.set(brandKey, winner);
+      var key = brandKey.slice(brandKey.indexOf("|") + 1);
+      if (!byKey.has(key)) { byKey.set(key, winner); }
+      else if (byKey.get(key) !== winner) { byKey.set(key, null); }
+    });
+    state.seriesDisplayByBrandKey = byBrandKey;
+    state.seriesDisplayByKey = byKey;
+  }
+  function canonicalSeriesName(brand, rawSeries, energy) {
+    var text = String(rawSeries || "").trim();
+    if (!text) { return ""; }
+    var reviewed = reviewedSeriesName(brand, text.replace(/\s+/g, ""), energy) || text;
+    var stripped = stripSeriesPowertrainSuffix(reviewed);
+    var key = cleanText(stripped);
+    if (!key) { return stripped; }
+    var brandDisplay = state.seriesDisplayByBrandKey && state.seriesDisplayByBrandKey.get(brand + "|" + key);
+    return brandDisplay || stripped;
+  }
+  function canonicalSeriesFacet(series, brand) {
+    var text = String(series || "").trim();
+    if (!text) { return ""; }
+    var stripped = stripSeriesPowertrainSuffix(text);
+    var key = cleanText(stripped);
+    if (!key) { return stripped; }
+    if (brand) {
+      var canonBrand = normBrand(brand, text);
+      var fromBrand = state.seriesDisplayByBrandKey && state.seriesDisplayByBrandKey.get(canonBrand + "|" + key);
+      if (fromBrand) { return fromBrand; }
+    }
+    var unique = state.seriesDisplayByKey && state.seriesDisplayByKey.get(key);
+    return unique || stripped;
   }
 
   function seriesIdentity(row) {
@@ -12250,7 +12652,10 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
   // Values are grouped by their field, so a series name never matches a trim
   // merely containing the same word (e.g. G6 vs G6 Plus).
   function canonicalModelFacet(term) {
-    return typeof term==="string" && term.startsWith("品牌：") ? "品牌："+normBrand(term.slice(3)) : term;
+    if (typeof term !== "string") { return term; }
+    if (term.startsWith("品牌：")) { return "品牌：" + normBrand(term.slice(3)); }
+    if (term.startsWith("车系：")) { return "车系：" + canonicalSeriesFacet(term.slice(3)); }
+    return term;
   }
 
   function modelFacetGroups(values) {
@@ -12272,7 +12677,7 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
     }
     if (name==="车系" && text) {
       const brand=normBrand(row["品牌"],text);
-      return reviewedSeriesName(brand,text.replace(/\s+/g,""),skuEnergy(row)) || text;
+      return canonicalSeriesName(brand, text, skuEnergy(row));
     }
     return name === "年款" ? text.replace(/款$/, "") : text;
   }
@@ -12539,7 +12944,8 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
       rows = rows.filter(function (row) { return normBrand(row["品牌"], row["车系"]) === targetBrand; });
     }
     if (state.series) {
-      rows = rows.filter(function (row) { return modelFacetText(row,"车系") === state.series; });
+      var targetSeries = canonicalSeriesFacet(state.series, state.brand);
+      rows = rows.filter(function (row) { return modelFacetText(row,"车系") === targetSeries; });
     }
     if (search) {
       const compact=cleanText(search), exactBrand=brandKeys.get(compact);
@@ -12547,8 +12953,12 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
         // An exact brand alias is a make query. Substring matches in an
         // unrelated badge (e.g. AMG) would swamp short Latin brand names.
         if (exactBrand) return modelFacetText(row,"品牌")===exactBrand;
+        var rawSeriesText = String(row["车系"] || "").trim();
+        var reviewedSeries = rawSeriesText ? reviewedSeriesName(normBrand(row["品牌"], rawSeriesText), rawSeriesText.replace(/\s+/g, ""), skuEnergy(row)) : "";
         if (compact && (vehicleBrandNames(modelFacetText(row,"品牌")).some(b=>cleanText(b).includes(compact)) ||
-            cleanText(modelFacetText(row,"车系")).includes(compact))) return true;
+            cleanText(modelFacetText(row,"车系")).includes(compact) ||
+            cleanText(rawSeriesText).includes(compact) ||
+            (reviewedSeries && cleanText(reviewedSeries).includes(compact)))) return true;
         if (row[AUDIO_BRAND] && enumTerms(AUDIO_BRAND,row[AUDIO_BRAND],row).some(name=>audioSearch(name).includes(search))) {
           return true;
         }
@@ -19471,6 +19881,83 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
         options.appendChild(label);
       });
       wrapper.appendChild(options);
+    } else if (condition.id === "exclude_hima") {
+      var himaStatus = himaOverallStatus(state.featureFilters.exclude_hima);
+      wrapper.dataset.expanded = state.himaPanelOpen ? "true" : "false";
+      var topRow = document.createElement("div");
+      topRow.className = "hima-filter-header";
+      var labelHima = document.createElement("label");
+      var inputHima = document.createElement("input");
+      inputHima.type = "checkbox";
+      inputHima.dataset.conditionId = condition.id;
+      inputHima.dataset.conditionType = "feature";
+      inputHima.checked = himaStatus.any;
+      inputHima.indeterminate = himaStatus.any && !himaStatus.all;
+      inputHima.dataset.partial = (himaStatus.any && !himaStatus.all) ? "true" : "false";
+      labelHima.appendChild(inputHima);
+      labelHima.appendChild(document.createTextNode(condition.label));
+      topRow.appendChild(labelHima);
+      var toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "hima-subfilter-toggle";
+      toggleBtn.dataset.himaToggle = condition.id;
+      toggleBtn.setAttribute("aria-expanded", state.himaPanelOpen ? "true" : "false");
+      toggleBtn.textContent = state.himaPanelOpen ? "收起 ▴" : "细项 ▾";
+      topRow.appendChild(toggleBtn);
+      wrapper.appendChild(topRow);
+
+      var panel = document.createElement("div");
+      panel.className = "hima-subfilter-panel";
+      panel.hidden = !state.himaPanelOpen;
+      var groupDefs = [
+        { id: "jie", label: "屏蔽“界”", hint: "自动识别新“X界”华为智驾品牌", hasMakes: true },
+        { id: "jing", label: "屏蔽“境”", hint: "自动识别新“X境”华为智驾品牌", hasMakes: true },
+        { id: "other_huawei_adas", label: "屏蔽其它华为智驾车型", hint: "含华为乾崑智驾 / HUAWEI ADS 合作车型", hasMakes: false }
+      ];
+      groupDefs.forEach(function (groupDef) {
+        var groupBox = document.createElement("div");
+        groupBox.className = "hima-subfilter-group";
+        groupBox.dataset.himaGroup = groupDef.id;
+        var gStatus = groupDef.id === "jie" ? himaStatus.jie : groupDef.id === "jing" ? himaStatus.jing : himaStatus.other;
+        var gRow = document.createElement("div");
+        gRow.className = "hima-subfilter-group-head";
+        var gLabel = document.createElement("label");
+        gLabel.className = "hima-subfilter-group-label";
+        var gInput = document.createElement("input");
+        gInput.type = "checkbox";
+        gInput.dataset.himaGroup = groupDef.id;
+        gInput.checked = gStatus.all;
+        gInput.indeterminate = gStatus.any && !gStatus.all;
+        gLabel.appendChild(gInput);
+        gLabel.appendChild(document.createTextNode(groupDef.label));
+        gRow.appendChild(gLabel);
+        if (groupDef.hint) {
+          var hint = document.createElement("span");
+          hint.className = "hima-subfilter-hint";
+          hint.textContent = groupDef.hint;
+          gRow.appendChild(hint);
+        }
+        groupBox.appendChild(gRow);
+        if (groupDef.hasMakes) {
+          var makeList = document.createElement("div");
+          makeList.className = "hima-subfilter-makes";
+          himaGroupItems(groupDef.id).forEach(function (make) {
+            var mLabel = document.createElement("label");
+            mLabel.className = "hima-subfilter-make";
+            var mInput = document.createElement("input");
+            mInput.type = "checkbox";
+            mInput.dataset.himaGroup = groupDef.id;
+            mInput.dataset.himaMake = make.id;
+            mInput.checked = isHimaMakeSelected(himaStatus.spec, groupDef.id, make.id, make.isAuto);
+            mLabel.appendChild(mInput);
+            mLabel.appendChild(document.createTextNode(make.isAuto ? (make.label + "（自动识别）") : make.label));
+            makeList.appendChild(mLabel);
+          });
+          groupBox.appendChild(makeList);
+        }
+        panel.appendChild(groupBox);
+      });
+      wrapper.appendChild(panel);
     } else {
       var label2 = document.createElement("label");
       var input2 = document.createElement("input");
@@ -19521,6 +20008,23 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
       return condition.label + " " + (condition.choices || []).filter(function (choice) {
         return selected.indexOf(choice.value) !== -1;
       }).map(function (choice) { return choice.label; }).join(" / ");
+    }
+    if (condition.id === "exclude_hima") {
+      var himaTag = himaOverallStatus(state.featureFilters.exclude_hima);
+      if (himaTag.all || !himaTag.any) { return condition.label; }
+      var parts = [];
+      [["jie", "界"], ["jing", "境"]].forEach(function (pair) {
+        var gid = pair[0], title = pair[1];
+        var gStatus = gid === "jie" ? himaTag.jie : himaTag.jing;
+        if (!gStatus.any) { return; }
+        if (gStatus.all) { parts.push(title); return; }
+        var names = himaGroupItems(gid)
+          .filter(function (item) { return isHimaMakeSelected(himaTag.spec, gid, item.id, item.isAuto); })
+          .map(function (item) { return item.label; });
+        if (names.length) { parts.push(names.join("、")); }
+      });
+      if (himaTag.other.all) { parts.push("其它华为智驾"); }
+      return parts.length ? condition.label + "：" + parts.join(" / ") : condition.label;
     }
     if (condition.type !== "range") {
       return condition.label;
@@ -19779,7 +20283,9 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
     var rowSeries = String(row && row["车系"] || "").replace(/\s+/g, " ").trim();
     var groupRows = (group && group.rows) || (row ? [row] : []);
     var singleEnergy = group ? spuDeclaredSingleEnergy(group) : "";
+    var allBev = groupRows.length > 0 && groupRows.every(function (r) { return skuEnergy(r) === "纯电动"; });
     var allPhev = groupRows.length > 0 && groupRows.every(function (r) { return skuEnergy(r) === "插电式混合动力"; });
+    var allErev = groupRows.length > 0 && groupRows.every(function (r) { return skuEnergy(r) === "增程式"; });
     var allNev = groupRows.length > 0 && groupRows.every(function (r) {
       var e = skuEnergy(r);
       return e === "纯电动" || e === "插电式混合动力" || e === "增程式";
@@ -19791,15 +20297,19 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
     if (groupName) { anchorPool.push({ text: groupName, isHeader: true }); }
     if (rowSeries && (!groupName || cleanText(rowSeries) !== cleanText(groupName))) {
       // Only allow row["车系"] to strip directly when there is no SPU header,
-      // rowSeries carries no powertrain suffix, or the SPU header proves a single energy.
+      // rowSeries carries no powertrain suffix, or every row in the group shares one proved energy.
       var rowHasSuffix = CARD_SERIES_POWERTRAIN_SUFFIX.test(rowSeries);
-      if (!groupName || !rowHasSuffix || Boolean(singleEnergy)) {
-        anchorPool.push({ text: rowSeries, isHeader: !groupName });
+      var uniformRowSuffix = !losslessOnly && rowHasSuffix && !mixedDmSubvariants &&
+        ((allBev && /(?:EV|纯电版?)$/i.test(rowSeries)) ||
+         (allPhev && /(?:PHEV|DM-?[ip]|DM|C-DM|EM-?[Pi]|插电式?混动|插混|Hi4)$/i.test(rowSeries)) ||
+         (allErev && /(?:增程版?|REEV|EREV)$/i.test(rowSeries)));
+      if (!groupName || !rowHasSuffix || Boolean(singleEnergy) || uniformRowSuffix) {
+        anchorPool.push({ text: rowSeries, isHeader: !groupName || uniformRowSuffix, requireYear: uniformRowSuffix });
       }
     }
     anchorPool.forEach(function (entry) {
       var series = entry.text;
-      push(series);
+      push(series, entry.requireYear);
       if (!losslessOnly && entry.isHeader && allNev) {
         push(series + "新能源", true);
         push(series + " 新能源", true);
@@ -19840,17 +20350,17 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
               if (hasDmI) { variants.push("DM-i"); }
               if (hasDmP) { variants.push("DM-p"); }
             }
-          } else if (singleEnergy === "插电式混合动力" && /(?:PHEV|C-DM|EM-P|插|混动|Hi4)/i.test(suffixText)) {
+          } else if ((singleEnergy === "插电式混合动力" || allPhev) && /(?:PHEV|C-DM|EM-P|插|混动|Hi4)/i.test(suffixText)) {
             variants = ["PHEV", "C-DM", "插电式混动", "插电混动", "插混", "新能源"];
-          } else if (singleEnergy === "纯电动" && /(?:EV|纯电)/i.test(suffixText)) {
+          } else if ((singleEnergy === "纯电动" || allBev) && /(?:EV|纯电)/i.test(suffixText)) {
             variants = ["EV", "纯电", "新能源"];
-          } else if (singleEnergy === "增程式" && /(?:增程|REEV)/i.test(suffixText)) {
+          } else if ((singleEnergy === "增程式" || allErev) && /(?:增程|REEV|EREV)/i.test(suffixText)) {
             variants = ["增程", "增程版", "REEV", "新能源"];
           }
           variants.forEach(function (v) {
-            push(stem + v);
-            push(stem + " " + v);
-            brands.forEach(function (b) { push(b + stem + v); push(b + " " + stem + " " + v); });
+            push(stem + v, entry.requireYear);
+            push(stem + " " + v, entry.requireYear);
+            brands.forEach(function (b) { push(b + stem + v, entry.requireYear); push(b + " " + stem + " " + v, entry.requireYear); });
           });
         }
       }
@@ -19910,6 +20420,7 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
     if (year && !/(?:19|20)\d{2}\s*款/.test(text)) {
       text = year + "款 " + text;
     }
+    text = text.replace(/^(DM-?[ip]|C-DM|EM-?[Pi]|PHEV|EREV|REEV|EV|纯电版?|混动版?|插混版?|增程版?)\s+((?:19|20)\d{2}\s*款)\s+(?=\1(?:\s|$|[0-9\u4e00-\u9fff]))/i, "$2 ");
     return text.replace(/\s+/g, " ").trim();
   }
 
@@ -20218,7 +20729,9 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
       series: state.series,
       columnFilters: state.columnFilters,
       rangeFilters: state.rangeFilters,
-      featureFilters: state.featureFilters,
+      featureFilters: Object.assign({}, state.featureFilters,
+        Object.prototype.hasOwnProperty.call(state.featureFilters, "exclude_hima")
+          ? { exclude_hima: compactHimaExclusionValue(state.featureFilters.exclude_hima) } : {}),
       sortField: state.sortField,
       sortDir: state.sortDir,
       sortLevels: state.sortLevels,
@@ -20374,7 +20887,7 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
   function applySnapshot(snapshot) {
     state.search = snapshot.search || "";
     state.brand = normBrand(snapshot.brand);
-    state.series = snapshot.series || "";
+    state.series = snapshot.series ? canonicalSeriesFacet(snapshot.series, state.brand) : "";
     const filters=snapshot.columnFilters || {};
     if (himaUmbrella(state.brand) && !filters["品牌"] && !filters["车型名称"]) {
       state.columnFilters=restoreColumnFilters({...filters,品牌:{operator:"equals",value:state.brand}});
@@ -20854,6 +21367,10 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
               if (!cb.disabled) { controls.change(cb.dataset.conditionChoice, cb.checked); }
             });
             saveChoices(condition.id, controls.selected());
+          } else if (condition.id === "exclude_hima" && dom.checkbox) {
+            if (!dom.checkbox.indeterminate) {
+              applyFeatureCheckbox(dom.checkbox, condition.id);
+            }
           } else if (dom.checkbox) {
             applyFeatureCheckbox(dom.checkbox, condition.id);
           }
@@ -20869,6 +21386,17 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
         return;
       }
       if (event.target.type !== "checkbox") { return; }
+      if (event.target.dataset && event.target.dataset.himaGroup) {
+        var himaGroup = event.target.dataset.himaGroup;
+        if (event.target.dataset.himaMake) {
+          setHimaMakeChecked(himaGroup, event.target.dataset.himaMake, event.target.checked);
+        } else {
+          setHimaGroupChecked(himaGroup, event.target.checked);
+        }
+        renderCenterFilters();
+        state.page = 1; state.cardLimit = 24; renderConditions(); renderMobileCategoryBadges(); renderResultsOnly(true);
+        return;
+      }
       var condition = (state.config.conditions || []).find(function (item) { return item.id === event.target.dataset.conditionId; });
       if (!condition) { return; }
       if (condition.type === "range") {
@@ -20880,7 +21408,7 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
         saveChoices(condition.id, controls.change(choice, event.target.checked));
       } else {
         applyFeatureCheckbox(event.target, condition.id);
-        if (condition.id==="exclude_non_plug") { renderCenterFilters(); }
+        if (condition.id==="exclude_non_plug" || condition.id==="exclude_hima") { renderCenterFilters(); }
       }
       state.page = 1; state.cardLimit = 24; renderConditions(); renderMobileCategoryBadges(); renderResultsOnly(true);
     }
@@ -20893,11 +21421,19 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
         applyRangeInputChange(event.target.dataset.conditionId, event.target, true);
       }
     }
+    function handleConditionClick(event) {
+      var toggle = event.target && (event.target.dataset && event.target.dataset.himaToggle ? event.target
+        : (typeof event.target.closest === "function" ? event.target.closest(".hima-subfilter-toggle") : null));
+      if (!toggle) { return; }
+      state.himaPanelOpen = !state.himaPanelOpen;
+      renderCenterFilters();
+    }
     [els.coreConditionList, els.centerConditionList].forEach(function (container) {
       if (!container) { return; }
       container.addEventListener("change", handleConditionChange);
       container.addEventListener("input", handleConditionInput);
       container.addEventListener("keydown", handleConditionKeydown);
+      container.addEventListener("click", handleConditionClick);
     });
     if (els.brandFilter && els.seriesFilter) {
       els.brandFilter.addEventListener("change", function (event) {
@@ -21595,6 +22131,8 @@ body:has([data-catalogue-layout] .workspace.mode-table):has(.cc-dock[data-edge="
     if (state.trimFeeds?.some(feed=>feed?.sheetProblem)) {
       state.auditStats += "  ·  车企配置明细校验失败，已保留原有车型参数";
     }
+    refreshHuaweiBrandRegistry(state.rows);
+    refreshSeriesDisplayMap(state.rows);
     enumCache.clear();
     state.numericColumns.clear();
     ranges.clear();

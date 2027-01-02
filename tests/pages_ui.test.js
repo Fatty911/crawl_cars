@@ -471,7 +471,7 @@ function loadAppForTest(Clock = Date) {
       fieldNotes: row => row[AUDIT].notes, flagged, capabilityVerdict, officialCapability, combineMakerFeeds, loadMakerFeed,
       publishedGuidePrice, officialCycleRange,
       getFilteredRows: getFilteredRows,
-      keepListingMonth, beijingMonth, refreshListingMonth, shortRangeBev,
+      keepListingMonth, beijingMonth, refreshListingMonth, shortRangeBev, admittedVehicle,
       groupRowsBySeries: groupRowsBySeries,
       sortSeriesGroups: sortSeriesGroups,
       renderCards: renderCards,
@@ -4627,7 +4627,7 @@ test("SPU card SKU titles strip redundant series prefix, unify leading year, and
     "2026款 750km 长续航版",
     "2026款 850km 极充性能版",
   ]);
-  assert.deepEqual(bySeries.get("宋L EV"), [
+  assert.deepEqual(bySeries.get("宋L"), [
     "2025款 智驾版 662km 激光雷达卓越型",
     "2025款 智驾版 602km 四驱激光雷达型",
   ]);
@@ -5823,7 +5823,7 @@ test("SKU table merges 品牌/车系/年款 into 车型名称 without duplicates
   const summaries = descendants(elements.get("tableBody"))
     .filter((n) => n.tagName === "SUMMARY")
     .map((n) => n.textContent);
-  assert.deepEqual(summaries, ["东风风神 风神L7 EV 2026款 530km 乐享型", "红旗天工05 2026款 650 Max"]);
+  assert.deepEqual(summaries, ["东风风神 风神L7 2026款 530km 乐享型", "红旗天工05 2026款 650 Max"]);
 
   // Header filter on 车型名称 matches brand / series / year even when merged
   const nameFilterInput = descendants(elements.get("tableHead"))
@@ -6127,8 +6127,8 @@ test("center requires startup and excludes fuel MT through changes, refresh, his
 test("disabling the HIMA exclusion exposes five independent makes, never the alliance as a brand",()=>{
   const {hooks:h,elements}=catalogueApp();
   const makes=[
-    ["AITO 问界","问界M7","AITO"],["智界","智界R7","LUXEED 智界"],
-    ["享界","享界S9","STELATO"],["尊界","尊界S800","MAEXTRO 尊界"],["尚界","尚界H5","SAIC 尚界"]
+    ["赛力斯·问界","问界M7","AITO"],["奇瑞·智界","智界R7","LUXEED 智界"],
+    ["北汽·享界","享界S9","STELATO"],["江淮·尊界","尊界S800","MAEXTRO 尊界"],["上汽·尚界","尚界H5","SAIC 尚界"]
   ];
   const vehicles=makes.flatMap(([make,series,alias])=>["鸿蒙智行",alias].map((品牌,i)=>({
     ...row("易车",2026,series+(i?" 豪华版":" 标准版")),品牌,车系:series
@@ -6149,12 +6149,12 @@ test("disabling the HIMA exclusion exposes five independent makes, never the all
   assert.deepEqual(options.sort(),makes.map(([make])=>"品牌："+make).sort());
   for(const [make,series,alias] of makes){
     h.state.brand=make;
-    const expected=make==="智界" ? 3 : 2;
+    const expected=make==="奇瑞·智界" ? 3 : 2;
     assert.equal(h.getFilteredRows().length,expected);
     h.state.brand="";
     h.state.columnFilters={车型名称:{operator:"oneOf",values:["品牌："+alias]}};
     assert.equal(h.getFilteredRows().length,expected);
-    assert.ok(h.getFilteredRows().every(r=>r.车系===series || (make==="智界" && r.车系.includes("智界S7"))));
+    assert.ok(h.getFilteredRows().every(r=>r.车系===series || (make==="奇瑞·智界" && r.车系.includes("智界S7"))));
     h.state.columnFilters={};
   }
   const saved=h.snapshotFilters();
@@ -6188,7 +6188,7 @@ test("five HIMA makes and rear torsion beams have independent default exclusions
   const input = i => descendants(controls[i]).find(el=>el.type==="checkbox" && el.dataset.conditionId===exclusions[i]);
   for (const i of [0,1]) assert.ok(input(i).checked && !input(i).disabled);
   h.state.rangeFilters = {};
-  h.state.featureFilters = {remote_start:true,exclude_hima:true,exclude_rear_torsion_beam:true};
+  h.state.featureFilters = {remote_start:true,exclude_hima:h.state.featureFilters.exclude_hima,exclude_rear_torsion_beam:true};
   h.renderEverything();
   assert.deepEqual(Array.from(h.getFilteredRows(),r=>r.车型名称).sort(),["示界样本","后悬未报","整体桥"].sort());
   for (const i of [0,1]) {
@@ -8130,20 +8130,21 @@ test("model filters, search and table titles share reviewed brand and powertrain
   h.initializeRows(input);
   h.clearAllFilters();
   const menu=Array.from(h.enumChoices("车型名称"));
-  assert.deepEqual(menu.filter(x=>x.startsWith("品牌：")).sort(),["品牌：名爵MG","品牌：AITO 问界","品牌：智界","品牌：奔驰"].sort());
+  assert.deepEqual(menu.filter(x=>x.startsWith("品牌：")).sort(),["品牌：名爵MG","品牌：赛力斯·问界","品牌：奇瑞·智界","品牌：奔驰"].sort());
+  assert.deepEqual(menu.filter(x=>x.startsWith("车系：MG")),["车系：MG 07"]);
   for (const term of ["品牌：MG","品牌：名爵","品牌：名爵MG","品牌：名爵 mg"]) {
     h.state.columnFilters={车型名称:{operator:"oneOf",values:[term,"车系：MG 07 EV"]}};
     assert.deepEqual(Array.from(h.getFilteredRows(),r=>h.formatTableModelDisplayName(r,[])).sort(),
-      ["610 激光雷达版","610 旗舰版","845 激光雷达版","845 旗舰版"].map(t=>"MG 07 EV 2026款 纯电 "+t).sort());
+      ["纯电 610 激光雷达版","纯电 610 旗舰版","纯电 845 激光雷达版","纯电 845 旗舰版","混动 245 旗舰版"].map(t=>"MG 07 2026款 "+t).sort());
   }
   h.state.columnFilters={};
   h.state.series="MG 07";
-  assert.deepEqual(Array.from(h.getFilteredRows(),r=>h.formatTableModelDisplayName(r,[])),["MG 07 2026款 混动 245 旗舰版"]);
-  h.state.series="MG 07 EV";assert.equal(h.getFilteredRows().length,4);
+  assert.equal(h.getFilteredRows().length,5);
+  h.state.series="MG 07 EV";assert.equal(h.getFilteredRows().length,5);
   h.state.series="";
   const saved=h.snapshotFilters();
   h.applySnapshot({...saved,columnFilters:{车型名称:{operator:"oneOf",values:["品牌：AITO","品牌：AITO问界"]}}});
-  assert.deepEqual(Array.from(h.state.columnFilters.车型名称.values),["品牌：AITO 问界"]);
+  assert.deepEqual(Array.from(h.state.columnFilters.车型名称.values),["品牌：赛力斯·问界"]);
   assert.equal(h.getFilteredRows().length,5);
   for(const r of h.getFilteredRows()) assert.match(h.formatTableModelDisplayName(r,[]),/^问界M7 2026款/);
   h.clearAllFilters();
@@ -10718,21 +10719,21 @@ test("brand normalization unifies bilingual/suffix/HIMA SPU cards and brand filt
   for (const g of groups) {
     byName.set(g.name, (byName.get(g.name) || 0) + 1);
   }
-  assert.equal(byName.get("MG 07 EV"), 1, "MG and 名爵 must share one MG 07 EV SPU");
+  assert.equal(byName.get("MG 07"), 1, "MG and 名爵 must share one unified MG 07 SPU");
   assert.equal(byName.get("问界M7"), 1, "AITO/AITO问界/鸿蒙智行 must share one 问界M7 SPU");
   assert.equal(byName.get("享界S9"), 1, "享界 and 鸿蒙智行 must share one 享界S9 SPU");
   assert.equal(byName.get("iCAR超级V23"), 1, "iCAR and iCAR汽车 must share one SPU");
   assert.equal(byName.get("雷斯特"), 1, "KGM and 双龙 must share one SPU");
   assert.equal(byName.get("TAHOE太浩"), 1, "道朗格 TAHOE太浩 unifies with 雪佛兰 TAHOE太浩");
-  assert.equal(byName.get("捷途旅行者C-DM"), 1, "捷途 捷途旅行者C-DM unifies with 捷途山海");
+  assert.equal(byName.get("捷途旅行者"), 1, "捷途 捷途旅行者C-DM unifies with 捷途山海");
   assert.ok(groups.find(g => g.name === "YUKON育空").key.includes("|道朗格|"), "YUKON育空 stays under 道朗格");
-  assert.ok(groups.find(g => g.name === "捷途X70 C-DM").key.includes("|捷途|"), "捷途X70 C-DM stays under 捷途");
+  assert.ok(groups.find(g => g.name === "捷途X70").key.includes("|捷途|"), "捷途X70 C-DM stays under 捷途");
 
   const cards = h.renderCards(groups);
-  const mgCard = cards[groups.findIndex(g => g.name === "MG 07 EV")];
-  assert.match(mgCard.meta, /品牌: 名爵MG(?!\/)/, "merged MG 07 EV card shows single bilingual brand");
+  const mgCard = cards[groups.findIndex(g => g.name === "MG 07")];
+  assert.match(mgCard.meta, /品牌: 名爵MG(?!\/)/, "merged MG 07 card shows single bilingual brand");
   const m7Card = cards[groups.findIndex(g => g.name === "问界M7")];
-  assert.match(m7Card.meta, /品牌: AITO 问界(?!\/)/, "merged 问界M7 card shows single canonical brand");
+  assert.match(m7Card.meta, /品牌: 赛力斯·问界(?!\/)/, "merged 问界M7 card shows single OEM-prefixed canonical brand");
 
   h.state.brand = "名爵";
   const mgFiltered = h.getFilteredRows();
@@ -11672,50 +11673,44 @@ test("card and table SKU naming stays uniform across powertrain-suffixed SPUs (M
   }
 
   assert.deepEqual(
-    bySpu.get("MG 07 EV").slice().sort(),
-    ["2026款 610 旗舰版", "2026款 610 旗舰版", "2026款 650 舒享版", "2026款 845 激光雷达版"],
-    "MG 07 EV SKUs must share uniform YYYY款 + trim naming without residual MG 07 or redundant 纯电"
+    bySpu.get("MG 07").slice().sort(),
+    ["2026款 610 旗舰版", "2026款 混动 245 舒享版", "2026款 纯电 610 旗舰版", "2026款 纯电 650 舒享版", "2026款 纯电 845 激光雷达版"],
+    "unified mixed-energy MG 07 SPU must keep 纯电 and 混动 distinctions without splitting into MG 07 EV"
   );
-  assert.deepEqual(bySpu.get("MG 07"), ["2026款 混动 245 舒享版"], "non-energy-suffixed MG 07 must keep 混动");
-  assert.deepEqual(bySpu.get("海狮05DM"), ["2025款 DM-i 75KM豪华型"], "DM-i hyphenated lead must strip cleanly without orphan 'i '");
-  assert.deepEqual(bySpu.get("帕萨特PHEV"), ["2026款 ePro 豪华版"], "cross-source 插电混动 lead must strip cleanly");
+  assert.equal(bySpu.has("MG 07 EV"), false, "MG 07 EV must not form a second SPU card");
+  assert.deepEqual(bySpu.get("海狮05"), ["2025款 DM-i 75KM豪华型"], "DM-i hyphenated lead must strip cleanly without duplicate DM-i or orphan 'i '");
+  assert.deepEqual(bySpu.get("帕萨特"), ["2026款 ePro 豪华版"], "cross-source 插电混动 lead must strip cleanly in single-energy SPU");
   assert.deepEqual(bySpu.get("魏牌 蓝山"), ["2027款 登峰版 五座"], "trailing 新能源 lead must strip cleanly");
   assert.deepEqual(bySpu.get("法拉利Amalfi"), ["2026款 3.9T V8 标准版"], "brand-stripped series stem before year must strip cleanly");
   assert.deepEqual(bySpu.get("奔驰GLC"), ["2026款 GLC 300 L 4MATIC 动感型"], "brand-stripped series stem without following year must preserve trim badge");
-  assert.deepEqual(bySpu.get("风神 EV"), ["2026款 EV250 舒享版"], "joined EV250 badge must stay intact");
+  assert.deepEqual(bySpu.get("风神"), ["2026款 EV250 舒享版"], "joined EV250 badge must stay intact");
   assert.deepEqual(
     bySpu.get("探岳").slice().sort(),
     ["2026款 330TSI 两驱豪华版", "探岳新能源 2026款 GTE 尊贵版"],
     "mixed gas + NEV SPU must not strip 新能源"
   );
   assert.deepEqual(
-    bySpu.get("宋Pro DM").slice().sort(),
+    bySpu.get("宋Pro").slice().sort(),
     ["DM-i 2025款 115KM 尊荣型", "DM-p 2025款 215KM 四驱旗舰型"],
     "mixed DM-i/DM-p SPU must preserve both sub-variants without collapsing titles"
   );
   assert.deepEqual(
-    bySpu.get("星海 EV").slice().sort(),
-    ["2026款 纯电 550 标准版", "2026款 纯电 650 旗舰版"],
-    "EV-named SPU with any unknown 能源类型 row must not strip 纯电"
+    bySpu.get("星海").slice().sort(),
+    ["EV 2026款 纯电 550 标准版", "EV 2026款 纯电 650 旗舰版"],
+    "SPU with any unknown 能源类型 row must not strip EV or 纯电"
   );
-  // Also verify direct synthetic multi-energy 新能源 group preserves EV and DM-i
-  const songRows = h.state.rows.filter(r => String(r["车系"] || "").startsWith("宋PLUS"));
-  const syntheticMultiEnergy = { key: "series|比亚迪|宋PLUS新能源", name: "宋PLUS新能源", rows: songRows };
-  h.state.expandedSeries.add(syntheticMultiEnergy.key);
-  h.renderCards([syntheticMultiEnergy]);
-  const multiCard = elements.get("cardList").children[0];
-  const multiTitles = multiCard.children[2].children.map(node => node.children[0].children[0].textContent).sort();
+  // Also verify unified multi-energy 宋PLUS SPU preserves EV and DM-i
   assert.deepEqual(
-    multiTitles,
+    bySpu.get("宋PLUS").slice().sort(),
     ["DM-i 2025款 112KM 尊贵型", "EV 2025款 520KM 豪华型"],
-    "multi-energy 新能源 SPU must never strip row-level EV or DM-i tags"
+    "unified multi-energy 宋PLUS SPU must never strip row-level EV or DM-i tags"
   );
 
   const mgMerged = h.state.rows.find(r => r["车系"] === "MG 07 EV" && r["车型名称"].includes("845"));
   assert.equal(
     h.formatTableModelDisplayName(mgMerged, ["车型名称"]),
-    "MG 07 EV 2026款 纯电 845 激光雷达版",
-    "table display name must not duplicate MG 07 EV MG 07"
+    "MG 07 2026款 纯电 845 激光雷达版",
+    "table display name must stay clean without duplicating MG 07"
   );
   const sealDm = h.state.rows.find(r => r["车系"] === "海狮05DM");
   assert.equal(
@@ -12703,4 +12698,212 @@ test("座舱条件保留原数据、同年款证据、可选状态和旧筛选�
   h.initializeRows([{...base,年款:"2024",车型名称:"2024款 后驱Pro"}]);
   h.state.featureFilters={powered_threaded_port:true};
   assert.equal(h.conditionMatches(h.state.rows[0],condition),false);
+});
+
+test("exclude_hima hierarchical sub-filters support OEM-prefixed 五界/三境, other Huawei ADAS, and auto-detected future X界/X境 brands", () => {
+  const { hooks: h, elements } = catalogueApp();
+  const sample = (brand, series, name, extra = {}) => ({
+    ...row("懂车帝", 2026, name),
+    品牌: brand, 车系: series, 能源类型: "纯电动", ...extra
+  });
+  h.initializeRows([
+    sample("AITO", "问界M7", "问界M7 Max"),
+    sample("智界", "智界R7", "智界R7 Ultra"),
+    sample("享界", "享界S9", "享界S9 Max"),
+    sample("尊界", "尊界S800", "尊界S800 旗舰"),
+    sample("尚界", "尚界H5", "尚界H5 Pro"),
+    sample("启境", "启境GT7", "启境GT7 Ultra"),
+    sample("奕境", "奕境X9", "奕境X9 Max"),
+    sample("华境", "华境S", "华境S 旗舰"),
+    // Future auto-detected 2-char X界 & X境 brands with Huawei ADAS (plus a sparse sibling trim on the same brand)
+    sample("星界", "星界S1", "星界S1 乾崑版", { 辅助驾驶系统: "华为乾崑智驾 ADS 4" }),
+    sample("星界", "星界S1", "星界S1 留白款", { 辅助驾驶系统: "-" }),
+    sample("瑞境", "瑞境X5", "瑞境X5 智驾版", { 智驾方案合作: "○ 华为乾崑智驾" }),
+    // Other Huawei ADAS vehicles (including 3-char *界, trim-name-only ADS, and chip MDC610)
+    sample("阿维塔", "阿维塔07", "阿维塔07 Pro", { 辅助驾驶系统: "华为乾崑智驾 ADS 4" }),
+    sample("深蓝汽车", "深蓝S07", "2026款 230Max华为乾崑ADS SE版", { 辅助驾驶系统: "-" }),
+    sample("三字界", "三字界A1", "三字界A1 智驾版", { 辅助驾驶芯片: "华为MDC610" }),
+    // Non-Huawei false-positive guards (MUST NEVER be excluded!)
+    sample("示界", "示界06", "示界06 520", { 辅助驾驶系统: "L2基础辅助" }),
+    sample("超境汽车", "共创版", "超境共创版", { 辅助驾驶系统: "L2" }),
+    sample("别克", "别克至境E7", "别克至境E7 智驾版", { 辅助驾驶系统: "Momenta" }),
+    sample("宝骏", "宝骏享境", "宝骏享境 旗舰", { 辅助驾驶系统: "灵眸智驾" }),
+    sample("大众", "揽境", "揽境 380TSI", { 手机互联映射: "HUAWEI HiCar", 音响品牌: "HUAWEI SOUND", 车载智能系统: "HarmonyOS" }),
+    sample("福特", "锐界", "锐界L", { 电动机品牌: "华为DriveONE" }),
+  ]);
+  h.state.rangeFilters = {};
+  h.state.featureFilters = { remote_start: true, exclude_hima: h.state.featureFilters.exclude_hima };
+  h.renderEverything();
+
+  const names = () => Array.from(h.getFilteredRows(), r => r["车型名称"]).sort();
+  const nonHuawei = ["示界06 520", "超境共创版", "别克至境E7 智驾版", "宝骏享境 旗舰", "揽境 380TSI", "锐界L"].sort();
+  const jingCars = ["启境GT7 Ultra", "奕境X9 Max", "华境S 旗舰", "瑞境X5 智驾版"];
+  const otherHuaweiCars = ["阿维塔07 Pro", "2026款 230Max华为乾崑ADS SE版", "三字界A1 智驾版"];
+
+  // Default state: 屏蔽“界” checked (excludes 五界 + auto-detected 星界), while 屏蔽“境” and 其它华为智驾 default unchecked
+  assert.deepEqual(
+    names(),
+    nonHuawei.concat(jingCars, otherHuaweiCars).sort(),
+    "default exclude_hima checks only 界 (五界 + auto-detected 新界) and leaves 境 & 其它华为智驾 unchecked"
+  );
+  assert.deepEqual({ ...h.state.featureFilters.exclude_hima }, { jie: true, jing: false, other_huawei_adas: false });
+
+  // Verify expandable sub-filter panel contains OEM-prefixed 五界, 三境, auto-detected 星界/瑞境, and 其它华为智驾
+  const core = elements.get("coreConditionList");
+  const himaWrapper = descendants(core).find(el => el.className === "center-condition-item" && el.dataset.conditionId === "exclude_hima");
+  assert.equal(himaWrapper.dataset.expanded, "false");
+  const toggleBtn = descendants(himaWrapper).find(el => el.className === "hima-subfilter-toggle");
+  core.dispatch("click", { target: toggleBtn });
+  const expandedWrapper = descendants(core).find(el => el.className === "center-condition-item" && el.dataset.conditionId === "exclude_hima");
+  assert.equal(expandedWrapper.dataset.expanded, "true");
+  const labelsText = descendants(expandedWrapper).filter(el => el.tagName === "LABEL").map(el => el.children.map(c => c.textContent || "").join(""));
+  for (const expectedLabel of [
+    "屏蔽鸿蒙智行", "屏蔽“界”", "赛力斯·问界", "奇瑞·智界", "北汽·享界", "江淮·尊界", "上汽·尚界", "星界（自动识别）",
+    "屏蔽“境”", "广汽·启境", "东风·奕境", "宝骏·华境", "瑞境（自动识别）", "屏蔽其它华为智驾车型"
+  ]) {
+    assert.ok(labelsText.includes(expectedLabel), "missing sub-filter label: " + expectedLabel);
+  }
+
+  const findBox = pred => descendants(core).find(el => el.type === "checkbox" && pred(el));
+  // Verify default checkbox states in panel
+  assert.equal(findBox(el => el.dataset.conditionId === "exclude_hima").checked, true);
+  assert.equal(findBox(el => el.dataset.conditionId === "exclude_hima").indeterminate, true);
+  assert.equal(findBox(el => el.dataset.himaGroup === "jie" && !el.dataset.himaMake).checked, true);
+  assert.equal(findBox(el => el.dataset.himaGroup === "jie" && !el.dataset.himaMake).indeterminate, false);
+  assert.equal(findBox(el => el.dataset.himaGroup === "jing" && !el.dataset.himaMake).checked, false);
+  assert.equal(findBox(el => el.dataset.himaGroup === "other_huawei_adas").checked, false);
+  assert.ok(descendants(elements.get("selectedTags")).some(el => el.textContent === "屏蔽鸿蒙智行：界"));
+
+  // Checking 屏蔽“境” excludes 三境 + auto-detected 瑞境
+  const jingBox = findBox(el => el.dataset.himaGroup === "jing" && !el.dataset.himaMake);
+  jingBox.checked = true;
+  core.dispatch("change", { target: jingBox });
+  assert.deepEqual(names(), nonHuawei.concat(otherHuaweiCars).sort());
+
+  // Checking 屏蔽其它华为智驾车型 excludes 阿维塔 + 深蓝乾崑 + 三字界 and collapses to full exclude_hima === true
+  const otherBox = findBox(el => el.dataset.himaGroup === "other_huawei_adas");
+  otherBox.checked = true;
+  core.dispatch("change", { target: otherBox });
+  assert.equal(h.state.featureFilters.exclude_hima, true);
+  assert.equal(findBox(el => el.dataset.conditionId === "exclude_hima").indeterminate, false);
+  assert.deepEqual(names(), nonHuawei);
+
+  // Uncheck ONLY 奇瑞·智界 -> only 智界R7 becomes visible, parent & 界 become indeterminate
+  const zhijieBox = findBox(el => el.dataset.himaGroup === "jie" && el.dataset.himaMake === "zhijie");
+  zhijieBox.checked = false;
+  core.dispatch("change", { target: zhijieBox });
+  assert.deepEqual(names(), nonHuawei.concat(["智界R7 Ultra"]).sort());
+  assert.equal(findBox(el => el.dataset.conditionId === "exclude_hima").indeterminate, true);
+  assert.equal(findBox(el => el.dataset.himaGroup === "jie" && !el.dataset.himaMake).indeterminate, true);
+  assert.equal(findBox(el => el.dataset.himaGroup === "jing" && !el.dataset.himaMake).checked, true);
+
+  // Saved snapshot & syncFiltersFromDomAndRefresh preserve partial exclude_hima selection
+  const partialSnap = h.snapshotFilters();
+  elements.get("applyFilterRefresh").dispatch("click");
+  assert.deepEqual(names(), nonHuawei.concat(["智界R7 Ultra"]).sort());
+
+  // Uncheck 屏蔽“界” then re-check every visible 界 make one-by-one -> collapses cleanly back to full 界 exclusion
+  const jieGroupBox = findBox(el => el.dataset.himaGroup === "jie" && !el.dataset.himaMake);
+  jieGroupBox.checked = false;
+  core.dispatch("change", { target: jieGroupBox });
+  assert.equal(findBox(el => el.dataset.himaGroup === "jie" && !el.dataset.himaMake).checked, false);
+  for (const makeId of ["wenjie", "zhijie", "xiangjie", "zunjie", "shangjie", "auto:jie:星界"]) {
+    const box = findBox(el => el.dataset.himaGroup === "jie" && el.dataset.himaMake === makeId);
+    box.checked = true;
+    core.dispatch("change", { target: box });
+  }
+  assert.equal(findBox(el => el.dataset.himaGroup === "jie" && !el.dataset.himaMake).checked, true);
+  assert.equal(findBox(el => el.dataset.himaGroup === "jie" && !el.dataset.himaMake).indeterminate, false);
+
+  // Re-apply saved partial snapshot -> restores exact partial filter (only 奇瑞·智界 unblocked)
+  h.applySnapshot(partialSnap);
+  assert.deepEqual(names(), nonHuawei.concat(["智界R7 Ultra"]).sort());
+
+  // restoreDefaultFilters restores 界 checked + 境 & 其它华为智驾 unchecked
+  h.restoreDefaultFilters();
+  assert.deepEqual({ ...h.state.featureFilters.exclude_hima }, { jie: true, jing: false, other_huawei_adas: false });
+  assert.equal(findBox(el => el.dataset.himaGroup === "jie" && !el.dataset.himaMake).checked, true);
+  assert.equal(findBox(el => el.dataset.himaGroup === "jing" && !el.dataset.himaMake).checked, false);
+  assert.equal(findBox(el => el.dataset.himaGroup === "other_huawei_adas").checked, false);
+});
+
+test("off-road exclusion blocks Fangchengbao 豹+digit series (豹5/豹8/future 豹9) without rejecting 方程S, 钛 series, or BYD 海豹", () => {
+  const { hooks: h } = catalogueApp();
+  const sample = (brand, series, name) => ({
+    ...row("懂车帝", 2026, name),
+    品牌: brand, 车系: series, 能源类型: "纯电动", 级别: "中大型SUV"
+  });
+  h.initializeRows([
+    sample("方程豹", "豹5", "豹5 领航版"),
+    sample("方程豹", "豹8", "豹8 智勇旗舰版"),
+    sample("方程豹", "豹9", "豹9 概念量产版"),
+    sample("方程豹", "豹５", "豹5 全角数字样本"),
+    sample("比亚迪", "方程豹 豹3", "方程豹豹3 越野版"),
+    sample("方程豹", "方程S", "方程S 730KM云辇C后驱版"),
+    sample("方程豹", "钛3", "钛3 四驱版"),
+    sample("方程豹", "钛7 EV", "钛7 后驱版"),
+    sample("比亚迪", "海豹05DM-i", "海豹05 智驾版"),
+    sample("比亚迪", "海豹07EV", "海豹07 旗舰版"),
+  ]);
+  h.clearAllFilters();
+  assert.deepEqual(
+    Array.from(h.getFilteredRows(), r => r["车型名称"]).sort(),
+    ["方程S 730KM云辇C后驱版", "钛3 四驱版", "钛7 后驱版", "海豹05 智驾版", "海豹07 旗舰版"].sort()
+  );
+  for (const r of h.state.rows) {
+    const expectBlocked = /豹[3589５]/.test(r["车系"]);
+    assert.equal(h.admittedVehicle(r, h.beijingMonth()), !expectBlocked, r["车系"]);
+  }
+});
+
+test("generic series canonicalization unifies MG07/MG07EV and other powertrain-split series without merging distinct body variants", () => {
+  const { hooks: h } = catalogueApp();
+  const sample = (brand, series, name, energy) => ({
+    ...row("汽车之家", 2026, name),
+    品牌: brand, 车系: series, 能源类型: energy
+  });
+  h.initializeRows([
+    sample("MG", "MG 07 EV", "MG 07 2026款 纯电 845 旗舰版", "纯电动"),
+    sample("名爵", "MG07EV", "MG 07 2026款 纯电 610 激光雷达版", "纯电动"),
+    sample("名爵", "MG 07", "MG 07 2026款 混动 245 旗舰版", "插电式混合动力"),
+    sample("名爵", "MG07", "MG 07 2026款 混动 245 舒享版", "插电式混合动力"),
+    sample("仰望", "仰望U7", "2026款 纯电版 1006km", "纯电动"),
+    sample("仰望", "仰望U7 EV", "2026款 四座旗舰版", "纯电动"),
+    sample("仰望", "仰望U7 PHEV", "2026款 混动旗舰版", "插电式混合动力"),
+    sample("欧拉", "欧拉5", "2026款 标准版", "纯电动"),
+    sample("欧拉", "欧拉5 EV", "2026款 480km", "纯电动"),
+    sample("欧拉", "欧拉5纯电版", "2026款 580km", "纯电动"),
+    sample("欧拉", "欧拉5燃油版", "2026款 1.5T", "汽油"),
+    sample("比亚迪", "海豹06DM", "2026款 DM-i 120km", "插电式混合动力"),
+    sample("比亚迪", "海豹06EV", "2026款 545km", "纯电动"),
+    sample("比亚迪", "海豹06GT", "2026款 GT 605km", "纯电动"),
+    sample("比亚迪", "海豹06DM-i旅行版", "2026款 旅行版 150km", "插电式混合动力"),
+    sample("本田", "皓影", "2026款 240TURBO", "汽油"),
+    sample("本田", "皓影 e:PHEV", "2026款 尊贵版", "插电式混合动力"),
+    sample("本田", "皓影新能源", "2026款 旗舰版", "插电式混合动力"),
+    sample("奥迪", "奥迪A6L", "2026款 45 TFSI", "汽油"),
+    sample("奥迪", "奥迪A6L e-tron", "2026款 先锋版", "纯电动"),
+    sample("福特", "EVOS", "2026款 2.0T", "汽油"),
+  ]);
+  h.clearAllFilters();
+  const seriesMenu = Array.from(h.enumChoices("车型名称")).filter(v => v.startsWith("车系：")).sort();
+  assert.deepEqual(seriesMenu, [
+    "车系：EVOS",
+    "车系：MG 07",
+    "车系：仰望U7",
+    "车系：奥迪A6L",
+    "车系：奥迪A6L e-tron",
+    "车系：欧拉5",
+    "车系：海豹06",
+    "车系：海豹06DM-i旅行版",
+    "车系：海豹06GT",
+    "车系：皓影",
+  ]);
+  h.state.columnFilters = { 车型名称: { operator: "oneOf", values: ["车系：MG 07"] } };
+  assert.equal(h.getFilteredRows().length, 4, "selecting 车系：MG 07 returns all EV + PHEV MG 07 trims");
+  // Legacy snapshot with 车系：MG 07 EV or 车系：MG07EV still restores cleanly to 车系：MG 07
+  const saved = h.snapshotFilters();
+  h.applySnapshot({ ...saved, columnFilters: { 车型名称: { operator: "oneOf", values: ["车系：MG07EV"] } } });
+  assert.deepEqual(Array.from(h.state.columnFilters["车型名称"].values), ["车系：MG 07"]);
+  assert.equal(h.getFilteredRows().length, 4);
 });
